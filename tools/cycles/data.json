@@ -1,0 +1,42 @@
+[
+  {
+    "path": "ocio-source/config.ocio",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/datafiles/colormanagement/config.ocio",
+    "sha256": "AA4142B29B5A472AA5CB895020AA8CB673C95A31660EEEE451F8A820694D3B16"
+  },
+  {
+    "path": "ocio-source/luts/AgX_Base_sRGB.cube",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/datafiles/colormanagement/luts/AgX_Base_sRGB.cube",
+    "sha256": "E707A36F3E90EE79BC342332FEBF91334C02CE3974CAC700ECE00CA9D4507491"
+  },
+  {
+    "path": "ocio-source/luts/Guard_Rail_Shaper_EOTF.spi1d",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/datafiles/colormanagement/luts/Guard_Rail_Shaper_EOTF.spi1d",
+    "sha256": "EF9CB510A8A7E234636FE27DEEA20C17356A447AF0F808E254F083ADBC4D37D0"
+  },
+  {
+    "path": "ocio-source/luts/luminance_compensation_bt2020.cube",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/datafiles/colormanagement/luts/luminance_compensation_bt2020.cube",
+    "sha256": "E3F5ADCD8C08F77A96BE141E8D504D58125CC80216A7A641ABC970C85840CFD2"
+  },
+  {
+    "path": "ocio-source/luts/luminance_compensation_srgb.cube",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/datafiles/colormanagement/luts/luminance_compensation_srgb.cube",
+    "sha256": "D7DFD19B54986526834135BBDEA0A38EC3531BEBA67A28B79CDA371D3D9C2796"
+  },
+  {
+    "path": "ocio-source/luts/xyz_E_to_D65.spimtx",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/datafiles/colormanagement/luts/xyz_E_to_D65.spimtx",
+    "sha256": "24C1D78B42022F9A996B0F568B3FD6CEADB70A41E58520BC720FD618559C5301"
+  },
+  {
+    "path": "cyc-notices/license.md",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/license/license.md",
+    "sha256": "61D6A00C1DE431A0EA7A84BB93162CD7E71927A3946CEA07DB7C008A44859895"
+  },
+  {
+    "path": "cyc-notices/licenses.json",
+    "url": "https://raw.githubusercontent.com/blender/blender/v4.5.0/release/license/licenses.json",
+    "sha256": "17EEFF73F55CE82BD3159C190220F3EB0F77BD96C929BBB468851CBC738C9E79"
+  }
+]

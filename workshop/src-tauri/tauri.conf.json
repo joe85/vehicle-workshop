@@ -1,0 +1,16 @@
+{
+  "productName": "Vehicle Workshop",
+  "version": "0.1.0",
+  "identifier": "local.rageconv.workshop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{"title":"Vehicle Workshop","width":1360,"height":880,"minWidth":900,"minHeight":640}],
+    "security": {"capabilities":[{"identifier":"main-window","windows":["main"],"permissions":["core:event:default"]}]}
+  },
+  "bundle": {"active":false}
+}

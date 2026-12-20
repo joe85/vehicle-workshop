@@ -1,0 +1,77 @@
+name: Release Vehicle Workshop
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the release version
+        shell: pwsh
+        run: |
+          $version = (Get-Content workshop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Expected tag v$version" }
+      - name: Compile, test and package Windows x64
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          rustup default stable
+          ./tools/build_workshop.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: work/dist/*/Vehicle-Workshop-windows-x64.zip*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+      - name: Verify the ZIP and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zip=$(find . -name Vehicle-Workshop-windows-x64.zip -type f)
+          cd "$(dirname "$zip")"
+          zip=$(basename "$zip")
+          sha256sum --check "$zip.sha256"
+          unzip -tq "$zip"
+          unzip -Z1 "$zip" | tr '\\' '/' > contents.txt
+          for file in vehicle-workshop.exe rageconv.exe cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
+            grep -Fx "Vehicle Workshop/$file" contents.txt
+          done
+          cat > release.md <<'NOTES'
+          Vehicle Workshop converts GTA V vehicle mods into GTA VI **1.0.2.1** add-ons for VISE. You can preview vehicles, manage your collection and install individual models.
+
+          **Back up your saves before testing. Do not register Workshop vehicles as your own in-game.** Deleting or uninstalling a registered vehicle can corrupt your save and prevent it from loading. Future Workshop updates may also affect your saves.
+
+          ### Getting started on Windows x64
+          1. Download **Vehicle-Workshop-windows-x64.zip** below. Extract the entire folder and run **vehicle-workshop.exe**. Keep both executables and the `cycles` and `rageconv` folders together. This experimental build is unsigned and requires WebView2 and the Microsoft Visual C++ x64 runtime.
+          2. Follow setup to locate VODKA and check VISE. Close the game and launcher before installing VISE. To return later, choose **Settings → Open setup**.
+          3. In **Settings → GTA VI game files**, choose your game folder if it was not detected. Confirm that Workshop and your launcher use the same runner.
+          4. Drop a trusted ZIP, 7z or RAR onto **Import vehicle**. Include matching files such as `demo.yft` and `demo.ytd`, plus optional `demo_hi.yft` and `demo_mid.yft`. For packs, select the vehicles to import.
+          5. With the game closed, open **All Vehicles**, select a model and choose **Install**. Launch the game normally and use the displayed spawn ID in VISE.
+
+          **Uninstall** keeps the package for reuse. **Delete** removes the imported copy, previews and package while preserving the original archive. Conversion quality varies by model. Some vehicles may have incomplete collision or damage effects.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Vehicle Workshop $GITHUB_REF_NAME" --notes-file release.md

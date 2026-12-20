@@ -1,0 +1,25 @@
+[package]
+name = "rageconv"
+version = "0.1.0"
+edition = "2021"
+description = "Convert GTA V vehicle resources into GTA VI add-ons for Vehicle Workshop"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rageconv"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+flate2 = { version = "1", default-features = false, features = ["zlib"] }
+regex = "1"
+roxmltree = "0.20"
+texture2ddecoder = "0.1.2"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+memchr = "2"
+png = "0.18"

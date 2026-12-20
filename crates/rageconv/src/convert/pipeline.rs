@@ -1,0 +1,1070 @@
+//! Port of rageconv/convert/pipeline.py: end-to-end GTA V -> GTA VI vehicle conversion and the `convert` CLI.
+use crate::ir::{ConversionReport, Fragment};
+use crate::value::{Dict, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub const LEVEL_SUFFIXES: [&str; 3] = ["_hi", "_mid", "_lo"];
+pub const LEVEL_ORDER: [&str; 3] = ["_hi", "_mid", ""];
+const LOD_LABEL: [&str; 4] = ["high", "med", "low", "vlow"];
+pub const MID_FROM_HI: &str = "temporary: _mid built from converted _hi geometry";
+
+/// Body level of a source file from its base name: 'x_hi.yft' -> '_hi', 'x.yft' -> ''.
+pub fn level_suffix(path: &str) -> String {
+    let base = Path::new(path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let stem = match base.rfind('.') {
+        Some(i) if i > 0 => base[..i].to_string(),
+        _ => base,
+    }
+    .to_lowercase();
+    for s in LEVEL_SUFFIXES {
+        if stem.ends_with(s) {
+            return s.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Registration name of a vehicle-specific texture of add-on model `model`: '<model>/<texture>', lower case.
+pub fn texture_key_name(model: &str, texture: &str) -> String {
+    format!("{model}/{texture}").to_lowercase()
+}
+
+/// GTA VI lod_dist per detail level.
+pub fn vi_level_distances(level: &str) -> Vec<f64> {
+    match level {
+        "_hi" => vec![15.0],
+        "_mid" => vec![30.0, 9998.0],
+        _ => vec![9998.0],
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LevelSpec {
+    pub level: String,
+    pub source: String,
+    pub lods: Vec<usize>,
+    pub distances: Vec<f64>,
+    pub approximation: Option<String>,
+    pub notes: Vec<String>,
+}
+
+impl LevelSpec {
+    fn new(
+        level: &str,
+        source: &str,
+        lods: Vec<usize>,
+        distances: Vec<f64>,
+        approximation: Option<&str>,
+    ) -> Self {
+        LevelSpec {
+            level: level.into(),
+            source: source.into(),
+            lods,
+            distances,
+            approximation: approximation.map(String::from),
+            notes: vec![],
+        }
+    }
+
+    /// `as_dict()` (also the golden form of the dataclass fields via `to_value`).
+    pub fn as_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "level": self.level,
+            "source": basename(&self.source),
+            "gta5_lods": self.lods.iter().map(|&k| format!("{} (LOD {k})", LOD_LABEL[k])).collect::<Vec<_>>(),
+            "vi_lod_dist": self.distances,
+            "approximation": self.approximation,
+            "notes": self.notes,
+        })
+    }
+
+    /// `as_dict()`
+    pub fn as_dict(&self) -> Value {
+        let mut d = Dict::new();
+        d.set("level", self.level.as_str());
+        d.set("source", basename(&self.source));
+        d.set("gta5_lods", Value::List(self.lods.iter().map(|&k| Value::Str(format!("{} (LOD {k})", LOD_LABEL[k]))).collect()));
+        d.set("vi_lod_dist", Value::List(self.distances.iter().map(|&x| Value::Float(x)).collect()));
+        d.set("approximation", self.approximation.clone());
+        d.set("notes", Value::List(self.notes.iter().map(|s| Value::Str(s.clone())).collect()));
+        Value::Dict(d)
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut d = crate::value::Dict::new();
+        d.set("level", self.level.as_str());
+        d.set("source", self.source.as_str());
+        d.set(
+            "lods",
+            Value::List(self.lods.iter().map(|&k| Value::Int(k as i128)).collect()),
+        );
+        d.set(
+            "distances",
+            Value::List(self.distances.iter().map(|&x| Value::Float(x)).collect()),
+        );
+        d.set("approximation", self.approximation.clone());
+        d.set(
+            "notes",
+            Value::List(self.notes.iter().map(|s| Value::Str(s.clone())).collect()),
+        );
+        Value::Obj(Box::new(crate::value::Obj {
+            class: "LevelSpec".into(),
+            fields: d,
+        }))
+    }
+}
+
+pub fn basename(p: &str) -> String {
+    Path::new(p)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| p.to_string())
+}
+
+/// Assign the LODs of the GTA V body files to the three GTA VI detail-level resources.
+/// `present_lods(path)` returns the populated LOD slots of a body file (`_present_lods`).
+pub fn plan_levels(
+    sources: &[String],
+    keep_unmapped_lods: bool,
+    present_lods: &mut dyn FnMut(&str) -> Result<Vec<usize>, String>,
+) -> Result<Vec<LevelSpec>, String> {
+    let mut by: Vec<(String, String)> = vec![];
+    for s in sources {
+        let lv = level_suffix(s);
+        if let Some((_, prev)) = by.iter().find(|(l, _)| *l == lv) {
+            let label = if lv.is_empty() {
+                "(base)".to_string()
+            } else {
+                lv.clone()
+            };
+            return Err(format!(
+                "two sources for body level {label}: {prev} and {s}"
+            ));
+        }
+        if !LEVEL_ORDER.contains(&lv.as_str()) {
+            return Err(format!("{s}: unsupported body level {lv}"));
+        }
+        by.push((lv, s.clone()));
+    }
+    if by.is_empty() {
+        return Err("no GTA V body sources".into());
+    }
+    let mut pres: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (lv, p) in &by {
+        pres.insert(lv.clone(), present_lods(p)?);
+    }
+    let get = |lv: &str| by.iter().find(|(l, _)| l == lv).map(|(_, s)| s.clone());
+    let (hi, mid, base) = (get("_hi"), get("_mid"), get(""));
+    let d_hi = vi_level_distances("_hi");
+    let d_mid = vi_level_distances("_mid");
+    let d_base = vi_level_distances("");
+    let first = |v: &Vec<usize>, n: usize| v[..n.min(v.len())].to_vec();
+    let last = |v: &Vec<usize>| v[v.len().saturating_sub(1)..].to_vec();
+    let mut out = vec![];
+    // _hi
+    let sp = if let Some(h) = &hi {
+        let p = &pres["_hi"];
+        let mut sp = LevelSpec::new("_hi", h, first(p, 1), d_hi.clone(), None);
+        if p.len() > 1 {
+            sp.notes.push(format!(
+                "GTA V _hi LOD(s) {} not used",
+                p[1..]
+                    .iter()
+                    .map(|&k| LOD_LABEL[k])
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        sp
+    } else if let Some(b) = &base {
+        LevelSpec::new(
+            "_hi",
+            b,
+            first(&pres[""], 1),
+            d_hi.clone(),
+            Some("_hi built from the GTA V base file high LOD (no GTA V _hi file supplied)"),
+        )
+    } else {
+        LevelSpec::new(
+            "_hi",
+            mid.as_ref().unwrap(),
+            first(&pres["_mid"], 1),
+            d_hi.clone(),
+            Some("_hi built from the GTA V _mid file high LOD (no _hi or base file)"),
+        )
+    };
+    out.push(sp);
+    // _mid
+    if let Some(m) = &mid {
+        let l = first(&pres["_mid"], 2);
+        let n = l.len();
+        out.push(LevelSpec::new("_mid", m, l, d_mid[..n].to_vec(), None));
+    } else if let Some(b) = &base {
+        let bl = &pres[""];
+        let lods = if bl.len() >= 3 {
+            first(bl, 2)
+        } else {
+            first(bl, 1)
+        };
+        let mut sp = LevelSpec::new("_mid", b, lods.clone(), d_mid[..lods.len()].to_vec(), None);
+        let unmapped: Vec<usize> = if bl.len() >= 3 {
+            bl[lods.len()..bl.len() - 1].to_vec()
+        } else {
+            vec![]
+        };
+        if !unmapped.is_empty() && keep_unmapped_lods {
+            sp.lods = lods.iter().chain(&unmapped).copied().collect();
+            let mut d = vec![d_mid[0], 60.0];
+            d.extend(std::iter::repeat(9998.0).take(unmapped.len()));
+            sp.distances = d;
+            sp.notes.push(format!(
+                "GTA V LOD(s) {} placed in _mid slot(s) {}.. (native GTA VI _mid uses two slots; runtime effect unknown)",
+                unmapped.iter().map(|&k| LOD_LABEL[k]).collect::<Vec<_>>().join(", "),
+                lods.len()
+            ));
+        } else if !unmapped.is_empty() {
+            sp.notes.push(format!(
+                "GTA V LOD(s) {} unmapped: no slot in the native GTA VI level layout (keep_unmapped_lods places them in _mid)",
+                unmapped.iter().map(|&k| format!("{} (LOD {k})", LOD_LABEL[k])).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if bl.len() == 1 {
+            sp.notes
+                .push("GTA V base file has one LOD: _mid and base both use it".into());
+        }
+        out.push(sp);
+    } else {
+        out.push(LevelSpec::new(
+            "_mid",
+            hi.as_ref().unwrap(),
+            first(&pres["_hi"], 1),
+            d_mid[..1].to_vec(),
+            Some(MID_FROM_HI),
+        ));
+    }
+    let mid_spec = out.last_mut().unwrap();
+    if mid_spec.lods.len() == 1 {
+        mid_spec.distances = d_mid[d_mid.len() - 1..].to_vec();
+        mid_spec
+            .notes
+            .push("Single _mid mesh covers the full streaming level".into());
+    }
+    // base
+    if let Some(b) = &base {
+        out.push(LevelSpec::new("", b, last(&pres[""]), d_base.clone(), None));
+    } else if let Some(m) = &mid {
+        out.push(LevelSpec::new(
+            "",
+            m,
+            last(&pres["_mid"]),
+            d_base.clone(),
+            Some("base built from the GTA V _mid file lowest LOD (no base file)"),
+        ));
+    } else {
+        out.push(LevelSpec::new(
+            "",
+            hi.as_ref().unwrap(),
+            last(&pres["_hi"]),
+            d_base.clone(),
+            Some("temporary: base built from converted _hi geometry"),
+        ));
+    }
+    Ok(out)
+}
+
+/// Point material texture references at the namespaced keys of the packaged textures (matched by GTA V
+/// texture name, case-insensitive). Returns the unresolved references: source name -> key text.
+pub fn rename_texture_refs(
+    frag: &mut Fragment,
+    keys: &[(String, u64)],
+    report: &mut ConversionReport,
+) -> Vec<(String, String)> {
+    let by_name: Vec<(String, u64)> = {
+        let mut m: Vec<(String, u64)> = vec![];
+        for (k, v) in keys {
+            let k = k.to_lowercase();
+            if let Some(slot) = m.iter_mut().find(|(x, _)| *x == k) {
+                slot.1 = *v;
+            } else {
+                m.push((k, *v));
+            }
+        }
+        m
+    };
+    let lookup = |name: &str| by_name.iter().find(|(k, _)| k == name).map(|(_, v)| *v);
+    let mut n = 0;
+    let mut missing: Vec<(String, String)> = vec![];
+    for sh in frag.drawable.shaders.iter_mut() {
+        let Some(mat) = sh.material.as_mut() else {
+            continue;
+        };
+        if mat.schema.name.as_deref() == Some("standard_vehicle_emissive_layer") {
+            let ds = mat
+                .schema
+                .param_by_label("DiffuseTex")
+                .and_then(|p| p.slot)
+                .expect("DiffuseTex") as usize;
+            let es = mat
+                .schema
+                .param_by_label("EmissiveTex")
+                .and_then(|p| p.slot)
+                .expect("EmissiveTex") as usize;
+            if let Some(diffuse) = mat.textures[ds].clone() {
+                let src = diffuse
+                    .get("source_texture")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if lookup(&src).is_some() && mat.textures[es].is_none() {
+                    let name = diffuse
+                        .get("source_texture")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    mat.textures[es] = Some(diffuse);
+                    report.add(
+                        "approximation",
+                        "materials",
+                        format!("EmissiveTex shares DiffuseTex {name}"),
+                    );
+                }
+            }
+        }
+        for t in mat.textures.iter_mut().flatten() {
+            let src = match t.get("source_texture") {
+                Some(Value::Str(s)) if !s.is_empty() => s.clone(),
+                Some(v) if !matches!(v, Value::None | Value::Str(_)) => py_str(v),
+                _ => continue,
+            };
+            match lookup(&src.to_lowercase()) {
+                None => {
+                    let kk = match t.get("key64") {
+                        Some(v) if v.as_int().is_some() && !matches!(v, Value::Bool(_)) => {
+                            format!("{:016X}", v.as_int().unwrap())
+                        }
+                        Some(v) => py_str(v),
+                        None => "None".into(),
+                    };
+                    if let Some(slot) = missing.iter_mut().find(|(k, _)| *k == src) {
+                        slot.1 = kk;
+                    } else {
+                        missing.push((src, kk));
+                    }
+                }
+                Some(k) => {
+                    t.set("key64", Value::Int(k as i128));
+                    t.set(
+                        "source",
+                        "V texture; key = RPF9 name hash of the add-on registration name",
+                    );
+                    n += 1;
+                }
+            }
+        }
+    }
+    report.add(
+        "info",
+        "textures",
+        format!("{n} texture references point at add-on texture keys"),
+    );
+    let mut sorted = missing.clone();
+    sorted.sort();
+    for (src, k) in &sorted {
+        report.add(
+            "unsupported",
+            "textures",
+            format!(
+                "texture {src} (key {k}) is referenced but not in the supplied .ytd files (GTA V shared texture?); \
+                 it is not packaged and stays unresolved"
+            ),
+        );
+    }
+    missing
+}
+
+/// Python `str(v)` for the scalar values used in messages.
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::None => "None".into(),
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => crate::npcompat::py_float_repr(*f),
+        Value::Str(s) => s.clone(),
+        other => crate::value::short(other),
+    }
+}
+
+/// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
+#[derive(Clone, Debug, Default)]
+pub struct ConvertArgs {
+    pub door_hinges: bool,
+    pub recover_physics: bool,
+    pub group_draw_buckets: bool,
+    pub no_panel_bounds: bool,
+    pub sources: Vec<String>,
+    pub out: String,
+    pub ytd: Vec<String>,
+    pub name: Option<String>,
+    pub levels: bool,
+    pub textures: String,
+    pub texture_binding: Option<String>,
+    pub derived_bones: String,
+    pub secondary_color: Option<[u8; 3]>,
+    pub keep_unmapped_lods: bool,
+}
+
+const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
+[--textures embedded] [--secondary-color RRGGBB] [--texture-binding {reference,object}] \
+[--group-draw-buckets] [--no-panel-bounds] \
+[--derived-bones {native,keep-hierarchy,off}] [--keep-unmapped-lods] sources [sources ...]";
+
+fn parse_rgb(text: &str) -> Result<[u8; 3], String> {
+    let v = text.strip_prefix('#').unwrap_or(text);
+    if v.len() != 6 || !v.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("expected an RGB colour such as CC6024".into());
+    }
+    let b = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).unwrap();
+    Ok([b(0), b(2), b(4)])
+}
+
+/// argparse-compatible parsing of `convert` arguments (after the subcommand name).
+pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
+    let mut a = ConvertArgs {
+        textures: "embedded".into(),
+        derived_bones: "native".into(),
+        ..Default::default()
+    };
+    let mut out = None;
+    let mut i = 0;
+    let choice = |opt: &str, v: &str, choices: &[&str]| -> Result<String, String> {
+        if choices.contains(&v) {
+            Ok(v.to_string())
+        } else {
+            let c = choices
+                .iter()
+                .map(|c| format!("'{c}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(format!(
+                "argument {opt}: invalid choice: '{v}' (choose from {c})"
+            ))
+        }
+    };
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg, None),
+        };
+        let mut value = |name: &str| -> Result<String, String> {
+            if let Some(v) = inline.clone() {
+                return Ok(v);
+            }
+            i += 1;
+            args.get(i)
+                .cloned()
+                .ok_or_else(|| format!("argument {name}: expected one argument"))
+        };
+        match flag {
+            "-o" | "--out" => out = Some(value("-o/--out")?),
+            "--ytd" => a.ytd.push(value("--ytd")?),
+            "--name" => a.name = Some(value("--name")?),
+            "--levels" => a.levels = true,
+            "--group-draw-buckets" => a.group_draw_buckets = true,
+            "--recover-physics" => a.recover_physics = true,
+            "--door-hinges" => a.door_hinges = true,
+            "--no-panel-bounds" => a.no_panel_bounds = true,
+            "--keep-unmapped-lods" => a.keep_unmapped_lods = true,
+            "--textures" => {
+                a.textures = choice("--textures", &value("--textures")?, &["pack", "embedded"])?
+            }
+            "--texture-binding" => {
+                a.texture_binding = Some(choice(
+                    "--texture-binding",
+                    &value("--texture-binding")?,
+                    &["reference", "object"],
+                )?)
+            }
+            "--derived-bones" => {
+                a.derived_bones = choice(
+                    "--derived-bones",
+                    &value("--derived-bones")?,
+                    &["native", "keep-hierarchy", "off"],
+                )?
+            }
+            "--secondary-color" => {
+                let v = value("--secondary-color")?;
+                a.secondary_color =
+                    Some(parse_rgb(&v).map_err(|e| format!("argument --secondary-color: {e}"))?)
+            }
+            s if s.starts_with('-') && s.len() > 1 => {
+                return Err(format!("unrecognized arguments: {s}"))
+            }
+            s => a.sources.push(s.to_string()),
+        }
+        i += 1;
+    }
+    if a.sources.is_empty() {
+        return Err("the following arguments are required: sources".into());
+    }
+    if let Some(name) = &a.name {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err("Use only letters, numbers, underscores and hyphens in the model name".into());
+        }
+    }
+    a.out = out.ok_or("the following arguments are required: -o/--out")?;
+    Ok(a)
+}
+
+/// CLI entry point: `rageconv convert ...`. Exit codes follow the Python CLI: 0 validation PASS, 1 FAIL or
+/// conversion error, 2 usage error.
+pub fn main_cli(args: Vec<String>) -> i32 {
+    let usage_err = |msg: &str| {
+        eprintln!("{USAGE}");
+        eprintln!("rageconv convert: error: {msg}");
+        2
+    };
+    match args.first().map(String::as_str) {
+        Some("convert") => {}
+        Some("-h") | Some("--help") | None => {
+            eprintln!(
+                "usage: rageconv convert ...  (the Rust port implements the convert command)"
+            );
+            return if args.is_empty() { 2 } else { 0 };
+        }
+        Some(other) => {
+            eprintln!("rageconv: error: the Rust port implements only `convert` (got {other:?})");
+            return 2;
+        }
+    }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return 0;
+    }
+    let a = match parse_convert_args(&args[1..]) {
+        Ok(a) => a,
+        Err(e) => return usage_err(&e),
+    };
+    cmd_convert(&a)
+}
+
+/// `ConversionResult`
+pub struct ConversionResult {
+    pub resource: Vec<u8>,
+    pub inflated_cpu: usize,
+    pub inflated_gpu: usize,
+    pub texture_keys: Vec<(String, u64)>,
+    pub report: ConversionReport,
+    pub timings: Vec<(String, f64)>,
+    pub validation: Option<crate::validate::structural::ValidationReport>,
+    pub stats: Dict,
+}
+
+/// Options of `convert` (Python keyword arguments).
+#[derive(Clone, Debug)]
+pub struct ConvertOptions {
+    pub group_draw_buckets: bool,
+    pub no_panel_bounds: bool,
+    pub door_hinges: bool,
+    pub recover_physics: bool,
+    pub window_movers: Vec<(String, [f32; 3])>,
+    pub validate: bool,
+    pub order: String,
+    pub name: Option<String>,
+    pub level: Option<String>,
+    pub lods: Option<Vec<usize>>,
+    pub lod_distances: Option<Vec<f64>>,
+    pub prune_shaders: Option<bool>,
+    pub approximation: Option<String>,
+    pub textures: String,
+    pub texture_binding: Option<String>,
+    pub derived_bones: String,
+    pub secondary_color: Option<[u8; 3]>,
+}
+
+impl Default for ConvertOptions {
+    fn default() -> Self {
+        ConvertOptions {
+            group_draw_buckets: false,
+            recover_physics: false,
+            door_hinges: false,
+            no_panel_bounds: false,
+            window_movers: vec![],
+            validate: true,
+            order: "canonical".into(),
+            name: None,
+            level: None,
+            lods: None,
+            lod_distances: None,
+            prune_shaders: None,
+            approximation: None,
+            textures: "pack".into(),
+            texture_binding: None,
+            derived_bones: "native".into(),
+            secondary_color: None,
+        }
+    }
+}
+
+fn stem_of(p: &str) -> String {
+    Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// Convert one GTA V body file into one GTA VI detail-level resource (`convert`).
+pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<ConversionResult, String> {
+    use std::time::Instant;
+    if o.textures != "pack" && o.textures != "embedded" {
+        return Err(format!("textures must be 'pack' or 'embedded', not '{}'", o.textures));
+    }
+    let binding = o.texture_binding.clone().unwrap_or_else(|| {
+        if o.textures == "embedded" { "object".into() } else { "reference".into() }
+    });
+    if binding != "reference" && binding != "object" {
+        return Err(format!("texture_binding must be 'reference' or 'object', not '{binding}'"));
+    }
+    if binding != "reference" && o.textures != "embedded" {
+        return Err("texture_binding 'object' needs textures='embedded' (pack textures are bound by reference)".into());
+    }
+    if o.textures == "embedded" && o.name.is_none() {
+        return Err("embedded textures need an add-on model name (keys live in the '<name>/<texture>' namespace)".into());
+    }
+    if o.textures == "pack" {
+        return Err("textures='pack' (external .ttpf) is not implemented by the Rust port; use --textures embedded".into());
+    }
+    let mut report = ConversionReport::default();
+    let mut t_: Vec<(String, f64)> = vec![];
+    let suffix = o.level.clone().unwrap_or_else(|| level_suffix(yft));
+    if let Some(a) = &o.approximation {
+        report.add("approximation", "levels", a.clone());
+    }
+    let t = Instant::now();
+    let mut g5 = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
+    t_.push(("read_gta5".into(), t.elapsed().as_secs_f64()));
+    for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
+        let Some(lod) = lod else { continue };
+        for (mi, model) in lod.models.iter_mut().enumerate() {
+            let skipped = omit_empty_batches(&mut model.geometries);
+            if skipped > 0 {
+                report.add("approximation", "geometry",
+                    format!("LOD {li} model {mi}: skipped {skipped} empty geometry batches (zero vertices and indices)"));
+            }
+        }
+    }
+    for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
+        report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
+    }
+    let t = Instant::now();
+    let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
+    let mut keys: Vec<(String, u64)> = vec![];
+    for tx in &texs {
+        let n = tx.name.clone().unwrap_or_else(|| "None".into());
+        let k = tx.key64.unwrap_or(0);
+        if let Some(slot) = keys.iter_mut().find(|(x, _)| *x == n) {
+            slot.1 = k;
+        } else {
+            keys.push((n, k));
+        }
+    }
+    t_.push(("textures".into(), t.elapsed().as_secs_f64()));
+    let t = Instant::now();
+    let source = Path::new(yft);
+    let folder = source.parent().unwrap_or(Path::new(""));
+    let full_stem = stem_of(yft);
+    let model = full_stem.strip_suffix(level_suffix(yft).as_str()).unwrap_or(&full_stem).to_string();
+    let bone_names: Vec<String> = {
+        let mut v: Vec<String> = g5
+            .fragment
+            .drawable
+            .skeleton
+            .as_ref()
+            .map(|s| s.bones.iter().map(|b| b.name.to_lowercase()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let boat = crate::preview_style::watercraft(folder, &model, &bone_names);
+    let fixed_wing = bone_names.iter().any(|b| b == "wing_l")
+        && bone_names.iter().any(|b| b == "wing_r")
+        && crate::preview_style::aircraft(folder, &model, &bone_names);
+    let primary = crate::preview_style::single_car_paint(folder, &model, false).map(|c| [c.0, c.1, c.2]);
+    let mut paint_swatch = None;
+    if let Some([r, g, b]) = primary {
+        let name = format!("rvc_paint_{r:02x}{g:02x}{b:02x}");
+        let hash = crate::hashes::joaat(&name) as i64;
+        if !texs.iter().any(|t| t.name_hash == Some(hash)) {
+            let key = crate::hashes::name_hash(&format!("{}/{name}", o.name.as_deref().unwrap_or(&model)).to_lowercase());
+            let quantize = |v: u8, max: u16| (v as u16 * max + 127) / 255;
+            let endpoint = quantize(r, 31) << 11 | quantize(g, 63) << 5 | quantize(b, 31);
+            let mut block = vec![0; 8];
+            block[..2].copy_from_slice(&endpoint.to_le_bytes());
+            texs.push(crate::ir::Texture {
+                name: Some(name.clone()), width: 4, height: 4, mip_count: 1,
+                dxgi_format: 72, depth: 1, dimension: 2, mips: vec![block],
+                key64: Some(key), name_hash: Some(hash), extras: Dict::new(),
+            });
+            keys.push((name.clone(), key));
+            paint_swatch = Some((name, key, hash));
+        }
+    }
+    let mut secondary = o.secondary_color;
+    if boat && secondary.is_none() {
+        secondary = crate::preview_style::single_car_paint(folder, &model, true).map(|c| [c.0, c.1, c.2]);
+    }
+    let wheels = crate::convert::wheels::extract_wheels(&g5.fragment)?;
+    let sockets = if o.derived_bones == "native" {
+        crate::convert::gunship::fit_sockets(&mut g5.fragment, &crate::convert::gunship::pilot_slots(Path::new(yft)))?
+    } else {
+        None
+    };
+    let sockets: Option<Value> = sockets.filter(|s| !s.is_empty()).map(|s| {
+        let repr = s.iter().map(|(k, v)| format!("'{k}': '{v}'")).collect::<Vec<_>>().join(", ");
+        report.add("approximation", "weapons", format!("Pilot sockets mapped to Lazer axes: {{{repr}}}"));
+        let mut d = Dict::new();
+        for (k, v) in &s {
+            d.set(k.as_str(), v.as_str());
+        }
+        Value::Dict(d)
+    });
+    let lowercase_keys: std::collections::HashSet<String> = keys.iter().map(|(k, _)| k.to_lowercase()).collect();
+    let mut assets: std::collections::HashMap<String, crate::ir::Texture> = std::collections::HashMap::new();
+    for tx in &texs {
+        assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
+    }
+    let popts = crate::gta6::from_v::PrepareOptions {
+        group_draw_buckets: o.group_draw_buckets,
+        recover_physics: o.recover_physics,
+        door_hinges: o.door_hinges,
+        no_panel_bounds: o.no_panel_bounds,
+        window_movers: o.window_movers.clone(),
+        lods: o.lods.clone(),
+        lod_distances: o.lod_distances.clone(),
+        prune_shaders: o.prune_shaders.unwrap_or(o.lods.is_some()),
+        derived_bones: o.derived_bones.clone(),
+        lowest_detail: o.level.as_deref() == Some(""),
+        available_textures: Some(lowercase_keys),
+        secondary_color: secondary,
+        texture_assets: Some(assets),
+        tank: crate::convert::tank::tank_source(Path::new(yft)),
+        primary_color: primary,
+        paint_swatch,
+        preserve_skin: boat || fixed_wing,
+        alpha_badges: boat || fixed_wing,
+    };
+    let mut frag = crate::gta6::from_v::prepare_from_gta5(&g5, &mut report, &popts)?;
+    t_.push(("translate".into(), t.elapsed().as_secs_f64()));
+    let mut external: Vec<(String, String)> = vec![];
+    if let Some(name) = &o.name {
+        let lvl = format!("{name}{suffix}");
+        frag.name = Some(lvl.clone());
+        frag.drawable.name = Some(format!("{lvl}.#ft"));
+        report.add("info", "metadata", format!("resource named {lvl} (add-on model {name})"));
+        external = rename_texture_refs(&mut frag, &keys, &mut report);
+    }
+    let t = Instant::now();
+    let mut syn = crate::gta6::synth::synthesize(&frag, &mut report)?;
+    let embed_rep = crate::textures::embed::embed_textures(&mut syn.graph, &texs, true, Some(&mut report), &binding)?
+        .as_dict();
+    let stored = syn.write(&o.order, 9)?;
+    t_.push(("synthesize_write".into(), t.elapsed().as_secs_f64()));
+    let t = Instant::now();
+    let r = crate::container::rsc8::Rsc8::parse(&stored)?;
+    t_.push(("container".into(), t.elapsed().as_secs_f64()));
+    let mut stats = syn.stats.clone();
+    stats.set("collision_audit", frag.extras.get("collision_audit").cloned().unwrap_or(Value::None));
+    if let Some(assets) = &popts.texture_assets {
+        stats.set("material_audit", crate::materials::audit::inspect(&frag.drawable, assets));
+    }
+    stats.set("level", suffix.as_str());
+    stats.set("source", basename(yft));
+    let lods_v: Vec<Value> = match &o.lods {
+        Some(l) => l.iter().enumerate().map(|(i, &k)| slot_dict(i, k)).collect(),
+        None => g5.fragment.drawable.lods.iter().enumerate().filter(|(_, l)| l.is_some()).map(|(i, _)| slot_dict(i, i)).collect(),
+    };
+    stats.set("lods", Value::List(lods_v));
+    stats.set(
+        "lod_distances",
+        Value::List(frag.drawable.lods.iter().flatten().map(|l| Value::Float(l.distance)).collect()),
+    );
+    stats.set("approximation", o.approximation.clone());
+    stats.set("wheels", wheels);
+    stats.set("derived_bones", frag.extras.get("derived_bones").cloned().unwrap_or(Value::None));
+    if let Some(name) = &o.name {
+        stats.set("model_name", name.as_str());
+        stats.set("resource_name", format!("{name}{suffix}"));
+        let mut ext = Dict::new();
+        for (k, v) in &external {
+            ext.set(k.as_str(), v.as_str());
+        }
+        stats.set("external_textures", Value::Dict(ext));
+        stats.set("texture_mode", o.textures.as_str());
+        stats.set("embedded_textures", embed_rep);
+        stats.set("texture_binding", binding.as_str());
+    }
+    if let Some(s) = sockets {
+        stats.set("pilot_sockets", s);
+    }
+    let mut validation = None;
+    if o.validate {
+        let t = Instant::now();
+        let mut ks = crate::validate::keys::default_keyset(crate::paths::root()).unwrap_or_default();
+        ks.extend(keys.iter().map(|(_, v)| *v));
+        let reg = crate::validate::registry::load();
+        validation = Some(crate::validate::structural::validate_bytes(&stored, Some(&ks), reg.as_ref(), "<bytes>"));
+        t_.push(("validate".into(), t.elapsed().as_secs_f64()));
+    }
+    let total: f64 = t_.iter().map(|(_, v)| v).sum();
+    t_.push(("total".into(), total));
+    Ok(ConversionResult {
+        inflated_cpu: r.virtual_().len(),
+        inflated_gpu: r.physical().len(),
+        resource: stored,
+        texture_keys: keys,
+        report,
+        timings: t_,
+        validation,
+        stats,
+    })
+}
+
+fn slot_dict(i: usize, k: usize) -> Value {
+    let mut d = Dict::new();
+    d.set("vi_slot", i);
+    d.set("gta5_lod", k);
+    Value::Dict(d)
+}
+
+/// Present LOD slots of a body file, dropping a trailing distant-lights-only proxy (`_present_lods`).
+pub fn present_lods(yft: &str) -> Result<Vec<usize>, String> {
+    let g5 = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
+    let d = &g5.fragment.drawable;
+    let mut slots: Vec<usize> = (0..d.lods.len()).filter(|&i| d.lods[i].is_some()).collect();
+    while slots.len() > 1 {
+        let last = d.lods[*slots.last().unwrap()].as_ref().unwrap();
+        if last.models.iter().flat_map(|m| &m.geometries).any(|g| {
+            d.shaders[g.shader_index as usize].name.as_deref() != Some("vehicle_lightsemissive")
+        }) {
+            break;
+        }
+        slots.pop();
+    }
+    Ok(slots)
+}
+
+/// Convert GTA V body files into every GTA VI detail-level resource ('_hi', '_mid', '').
+pub fn convert_levels(
+    sources: &[String],
+    ytds: &[String],
+    keep_unmapped_lods: bool,
+    base: &ConvertOptions,
+) -> Result<Vec<(String, ConversionResult, LevelSpec)>, String> {
+    let mut out = vec![];
+    for sp in plan_levels(sources, keep_unmapped_lods, &mut |p| present_lods(p))? {
+        let o = ConvertOptions {
+            level: Some(sp.level.clone()),
+            lods: Some(sp.lods.clone()),
+            lod_distances: Some(sp.distances.clone()),
+            approximation: sp.approximation.clone(),
+            ..base.clone()
+        };
+        let mut res = convert(&sp.source, ytds, &o)?;
+        for n in &sp.notes {
+            res.report.add("info", "levels", n.clone());
+        }
+        res.stats.set("level_plan", sp.as_dict());
+        out.push((sp.level.clone(), res, sp));
+    }
+    Ok(out)
+}
+
+fn counter<'a>(items: impl Iterator<Item = &'a str>) -> Dict {
+    let mut d = Dict::new();
+    for k in items {
+        let n = d.get(k).and_then(|v| v.as_int()).unwrap_or(0);
+        d.set(k, Value::Int(n + 1));
+    }
+    d
+}
+
+/// `summary(res)`
+pub fn summary(res: &ConversionResult) -> Dict {
+    let mut d = Dict::new();
+    d.set("resource_bytes", res.resource.len());
+    d.set("cpu", res.inflated_cpu);
+    d.set("gpu", res.inflated_gpu);
+    d.set("texture_pack_bytes", 0i64);
+    d.set("textures", res.texture_keys.len());
+    d.set("report", Value::Dict(counter(res.report.items.iter().map(|i| i.severity.as_str()))));
+    let v = res.validation.as_ref().map(|v| v.to_value());
+    let issues: Vec<Value> = v
+        .as_ref()
+        .and_then(|v| v.get("issues"))
+        .and_then(|i| i.as_seq())
+        .map(|s| s.iter().filter(|i| i.get("severity").and_then(|x| x.as_str()) == Some("error")).cloned().collect())
+        .unwrap_or_default();
+    d.set("validation_status", v.as_ref().and_then(|v| v.get("status")).cloned().unwrap_or(Value::None));
+    d.set("validation_errors", issues.len());
+    d.set(
+        "validation_error_codes",
+        Value::Dict(counter(issues.iter().map(|i| i.get("code").and_then(|c| c.as_str()).unwrap_or("None")))),
+    );
+    let mut t = Dict::new();
+    for (k, x) in &res.timings {
+        t.set(k.as_str(), Value::Float((x * 1000.0).round() / 1000.0));
+    }
+    d.set("timings_s", Value::Dict(t));
+    d
+}
+
+/// Write <base>.#ft and <base>.report.json.
+pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result<(), String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
+    let path = Path::new(out_dir).join(format!("{base}.#ft"));
+    std::fs::write(&path, &res.resource).map_err(|e| format!("{}: {e}", path.display()))?;
+    let st = &res.stats;
+    let g = |k: &str| st.get(k).cloned().unwrap_or(Value::None);
+    let mut d = Dict::new();
+    d.set("summary", Value::Dict(summary(res)));
+    d.set(
+        "report",
+        Value::List(
+            res.report
+                .items
+                .iter()
+                .map(|i| {
+                    let mut x = Dict::new();
+                    x.set("severity", i.severity.as_str());
+                    x.set("subsystem", i.subsystem.as_str());
+                    x.set("message", i.message.as_str());
+                    Value::Dict(x)
+                })
+                .collect(),
+        ),
+    );
+    let mut tk = Dict::new();
+    for (k, v) in &res.texture_keys {
+        tk.set(k.as_str(), format!("{v:016X}"));
+    }
+    d.set("texture_keys", Value::Dict(tk));
+    d.set("material_audit", g("material_audit"));
+    d.set("collision_audit", g("collision_audit"));
+    for k in ["model_name", "resource_name"] {
+        d.set(k, g(k));
+    }
+    d.set("external_textures", st.get("external_textures").cloned().unwrap_or(Value::Dict(Dict::new())));
+    for k in ["level", "source", "lods", "lod_distances", "level_plan", "approximation"] {
+        d.set(k, g(k));
+    }
+    d.set("texture_mode", st.get("texture_mode").cloned().unwrap_or("pack".into()));
+    d.set("embedded_textures", g("embedded_textures"));
+    d.set("texture_binding", st.get("texture_binding").cloned().unwrap_or("reference".into()));
+    d.set("derived_bones", g("derived_bones"));
+    d.set("pilot_sockets", g("pilot_sockets"));
+    if let Some(Value::Dict(w)) = st.get("wheels") {
+        for (k, v) in w.iter() {
+            d.set(k.clone(), v.clone());
+        }
+    }
+    d.set("validation", res.validation.as_ref().map(|v| v.to_value()).unwrap_or(Value::None));
+    let path = Path::new(out_dir).join(format!("{base}.report.json"));
+    std::fs::write(&path, crate::pyjson::dumps(&Value::Dict(d), Some(1))).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// Some exporters leave unused material slots as empty batches. Keep malformed
+// meshes and wholly empty models visible to the encoder's normal error checks.
+fn omit_empty_batches(geos: &mut Vec<crate::ir::Geometry>) -> usize {
+    let empty = |g: &crate::ir::Geometry| {
+        g.vertices.positions.shape.first() == Some(&0) && g.indices.shape == [0, 3]
+    };
+    let before = geos.len();
+    if geos.iter().any(|g| !empty(g)) {
+        geos.retain(|g| !empty(g));
+    }
+    before - geos.len()
+}
+
+#[test]
+fn empty_material_slot_does_not_discard_neighboring_meshes() {
+    let mut slot = crate::ir::Geometry::default();
+    slot.vertices.positions.shape = vec![0, 3];
+    slot.indices.shape = vec![0, 3];
+    let mut mesh = slot.clone();
+    mesh.vertices.positions.shape[0] = 3;
+    mesh.indices.shape[0] = 1;
+    mesh.shader_index = 7;
+    let mut malformed = mesh.clone();
+    malformed.indices.shape[0] = 0;
+    let mut geos = vec![slot.clone(), mesh, malformed];
+    assert_eq!(omit_empty_batches(&mut geos), 1);
+    assert_eq!(geos[0].shader_index, 7);
+    assert_eq!(geos[1].indices.shape, [0, 3]);
+    assert_eq!(omit_empty_batches(&mut vec![slot]), 0);
+}
+
+/// `cmd_convert`
+pub fn cmd_convert(a: &ConvertArgs) -> i32 {
+    match convert_command(a) {
+        Ok(rc) => rc,
+        Err(e) => {
+            eprintln!("rageconv: error: {e}");
+            1
+        }
+    }
+}
+
+/// Preserve conversion errors for Workshop while the CLI translates them to exit codes.
+pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
+    convert_with_movers(a, vec![])
+}
+
+pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<(String, [f32; 3])>) -> Result<i32, String> {
+    let base = ConvertOptions {
+        group_draw_buckets: a.group_draw_buckets,
+        recover_physics: a.recover_physics,
+        door_hinges: a.door_hinges,
+        no_panel_bounds: a.no_panel_bounds,
+        window_movers,
+        name: a.name.clone(),
+        textures: a.textures.clone(),
+        texture_binding: a.texture_binding.clone(),
+        derived_bones: a.derived_bones.clone(),
+        secondary_color: a.secondary_color,
+        ..Default::default()
+    };
+    if a.levels || a.sources.len() > 1 {
+        let results = convert_levels(&a.sources, &a.ytd, a.keep_unmapped_lods, &base)?;
+        let mut rc = 0;
+        for (lv, res, sp) in &results {
+            let stem = stem_of(&sp.source);
+            let b = match &a.name {
+                Some(n) => format!("{n}{lv}"),
+                None => format!("{}{lv}", stem.strip_suffix(level_suffix(&stem).as_str()).unwrap_or(&stem)),
+            };
+            write_result(&a.out, &b, res)?;
+            let status = res.validation.as_ref().map(|v| v.to_value());
+            let status = status.as_ref().and_then(|v| v.get("status")).map(py_str).unwrap_or_else(|| "None".into());
+            let lods: Vec<String> = sp.lods.iter().map(|&k| format!("{} (LOD {k})", LOD_LABEL[k])).collect();
+            let ap = sp.approximation.as_ref().map(|x| format!("  [APPROXIMATION: {x}]")).unwrap_or_default();
+            println!("{b}: {} -> validation {status}{ap}", lods.join(", "));
+            if !res.validation.as_ref().map(|v| v.passed()).unwrap_or(false) {
+                rc |= 1;
+            }
+        }
+        return Ok(rc);
+    }
+    let res = convert(&a.sources[0], &a.ytd, &base)?;
+    let b = match &a.name {
+        Some(n) => format!("{n}{}", level_suffix(&a.sources[0])),
+        None => stem_of(&a.sources[0]),
+    };
+    write_result(&a.out, &b, &res)?;
+    println!("{}", crate::pyjson::dumps(&Value::Dict(summary(&res)), Some(1)));
+    if let Some(n) = &a.name {
+        println!("resource: {b}  (add-on model name: {n})");
+    }
+    Ok(if res.validation.as_ref().map(|v| v.passed()).unwrap_or(false) { 0 } else { 1 })
+}

@@ -1,0 +1,17 @@
+diff --git a/src/app/cycles_standalone.cpp b/src/app/cycles_standalone.cpp
+index 5f3de84..8166ea0 100644
+--- a/src/app/cycles_standalone.cpp
++++ b/src/app/cycles_standalone.cpp
+@@ -560,6 +560,12 @@ int main(const int argc, const char **argv)
+ #endif
+     session_init();
+     options.session->wait();
++    // Workshop retries failed GPU renders on CPU, even if a partial tile was written.
++    if (options.session->progress.get_error()) {
++      fprintf(stderr, "%s\n", options.session->progress.get_error_message().c_str());
++      session_exit();
++      return EXIT_FAILURE;
++    }
+     session_exit();
+ #ifdef WITH_CYCLES_STANDALONE_GUI
+   }

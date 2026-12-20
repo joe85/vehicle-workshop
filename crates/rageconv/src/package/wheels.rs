@@ -1,0 +1,317 @@
+//! Preserve private wheel resources when regenerating a Workshop collection.
+use super::*;
+#[derive(serde::Deserialize)]
+struct Graph {
+    blocks: Vec<(u32, usize, usize, Vec<(usize, usize, bool)>)>,
+    roots: Vec<usize>,
+    structs: Vec<Schema>,
+}
+impl Graph {
+    fn copy(&self, d: &mut Doc, raw: &[u8]) -> Vec<usize> {
+        let base = d.blocks.len() - 1;
+        for (t, o, n, fix) in &self.blocks {
+            let mut b = raw[*o..o + n].to_vec();
+            for &(pos, i, flag) in fix {
+                set(&mut b, pos, (base + i) as u64 | if flag { FLAG } else { 0 })
+            }
+            d.blocks.push((*t, b))
+        }
+        d.schemas_from(&self.structs);
+        self.roots.iter().map(|v| base + v).collect()
+    }
+}
+const SLOTS: [u32; 2] = [0x5fbd8e4d, 0x85be39be];
+
+// Diagnostic control. Keep both private archetypes, part IDs, choices and fit
+// identical while switching only the drawables requested at spawn.
+fn bind_drawable(component: &mut [u8], template: &str, stem: &str, native: bool) -> Result<()> {
+    if component.len() != 48 || q(component, 32) != h(template) {
+        return Err("Wheel component does not reference its template".into());
+    }
+    if !native {
+        set(component, 32, h(stem));
+    }
+    Ok(())
+}
+
+#[test]
+fn wheel_control_only_changes_drawable_name() {
+    let mut source = [0x55; 48];
+    set(&mut source, 32, h("rim_template"));
+    let mut component = source;
+    bind_drawable(&mut component, "rim_template", "rim_private", true).unwrap();
+    assert_eq!(component, source);
+    bind_drawable(&mut component, "rim_template", "rim_private", false).unwrap();
+    assert_eq!(q(&component, 32), h("rim_private"));
+    set(&mut component, 32, h("rim_template"));
+    assert_eq!(component, source);
+    assert!(bind_drawable(&mut component, "unknown", "rim_private", true).is_err());
+}
+
+fn fit(d: &mut Doc, name: &str, [rim, outer, width]: [f64; 3]) -> Result<()> {
+    if !(0. < rim && rim < outer && outer < 5. && 0. < width && width < outer * 2.) {
+        return Err("Invalid wheel dimensions".into());
+    }
+    let (_, row) = d
+        .rows(0x6b510a2, 56)
+        .find(|(_, r)| q(r, 8) == h(name))
+        .ok_or("Missing wheel registry")?;
+    if u(row, 16) != 4 {
+        return Ok(());
+    }
+    let (bi, pos) = loc(q(row, 24));
+    let (t, b) = &mut d.blocks[bi];
+    if *t != 0xfa7cf588 || pos != 0 || b.len() != 112 {
+        return Err("Unexpected wheel layout".into());
+    }
+    if !["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
+        .iter()
+        .all(|k| b.chunks_exact(28).any(|r| u(r, 0) == j(k)))
+    {
+        return Ok(());
+    }
+    for r in b.chunks_exact_mut(28) {
+        let f = |o| f32::from_bits(u(r, o)) as f64;
+        let (w, rad) = (f(4), f(8));
+        for (k, v) in [
+            width,
+            outer,
+            width * f(12) / w,
+            rim,
+            f(20) * width / w,
+            f(24) * outer / rad,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            put(r, 4 + 4 * k, (v as f32).to_bits())
+        }
+    }
+    let (i, r) = d.model(name).ok_or("No model record")?;
+    let off = r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize;
+    for k in [392, 396] {
+        put(&mut d.blocks[i].1, off + k, (rim as f32).to_bits())
+    }
+    Ok(())
+}
+pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
+    let manifest = read_json(&path.join("rvr-wheels.txt"))?;
+    let native = match manifest.get("use_reference_drawables") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("Invalid wheel drawable selection")?,
+    };
+    let layouts: BTreeMap<String, [Graph; 2]> =
+        serde_json::from_str(include_str!("wheel-layout.json"))?;
+    let reg = fs::read(vi.join("wheels/hash_a95e3468b8ac9fca.zmt"))?;
+    let cat = fs::read(vi.join("wheels/_common/wheels.zmt"))?;
+    let mut slots = HashMap::new();
+    let bo = (q(&cat, 56) - 0x50000000) as usize;
+    for i in 0..u16at(&cat, 76) {
+        let at = bo + 16 * i;
+        if u(&cat, at) != 0xcaef606 {
+            continue;
+        }
+        let pos = (q(&cat, at + 8) - 0x50000000) as usize;
+        for r in cat[pos..pos + u(&cat, at + 4) as usize].chunks_exact(72) {
+            if let Some(k) = SLOTS.iter().position(|&s| s == u(r, 12)) {
+                slots.insert(u(r, 8), k);
+            }
+        }
+    }
+    let measures = manifest["resources"][format!("rim_{name}")].get("measurements");
+    let mut refs = vec![];
+    let mut assigned = [0; 2];
+    let taken: Vec<u8> = d
+        .blocks
+        .iter()
+        .flat_map(|(_, b)| b.iter().copied())
+        .collect();
+    let mut used = HashSet::new();
+    for (k, kind) in ["rim", "tyre"].iter().enumerate() {
+        let stem = format!("{kind}_{name}");
+        let template = manifest["resources"][&stem]["reference"]
+            .as_str()
+            .ok_or("No wheel reference")?;
+        let [a, b] = layouts
+            .get(template)
+            .ok_or("Unrecognized wheel reference")?;
+        let arch = a.copy(d, &reg)[0];
+        let lod = loc(q(&d.blocks[arch].1, 24)).0;
+        let hashes = loc(q(&d.blocks[lod].1, 16)).0;
+        let mut bounds = [f32::INFINITY; 6];
+        bounds[3..].fill(f32::NEG_INFINITY);
+        for (i, suffix) in ["_hi", "_mid", ""].iter().enumerate() {
+            let id = format!("{stem}{suffix}");
+            let file = format!("{id}.zdr");
+            let bytes = fs::read(path.join("addon").join(&file))?;
+            if bytes.len() < 92
+                || !bytes.starts_with(b"RSC8\xb1")
+                || manifest["hashes"][&file] != digest(&bytes)
+            {
+                return Err(format!("Invalid wheel file {file}").into());
+            }
+            for (axis, x) in bounds.iter_mut().enumerate() {
+                let v = f32::from_bits(u(&bytes, 64 + axis * 4 + if axis >= 3 { 4 } else { 0 }));
+                *x = if axis < 3 { x.min(v) } else { x.max(v) }
+            }
+            set(&mut d.blocks[hashes].1, i * 8, h(&id));
+        }
+        let row = &mut d.blocks[arch].1;
+        set(row, 8, h(&stem));
+        for (axis, v) in bounds.into_iter().enumerate() {
+            put(
+                row,
+                80 + axis * 4 + if axis >= 3 { 4 } else { 0 },
+                v.to_bits(),
+            )
+        }
+        let roots = b.copy(d, &cat);
+        let (part, comp) = (roots[0], roots[1]);
+        if u(&d.blocks[part].1, 12) != SLOTS[k] {
+            return Err("Mismatched wheel slots".into());
+        }
+        let mut fresh = |id| -> Result<u32> {
+            let s = format!("{name}_{id:08x}");
+            (0..256)
+                .map(|i| {
+                    if i == 0 {
+                        j(&s)
+                    } else {
+                        j(&format!("{s}_{i}"))
+                    }
+                })
+                .find(|v| {
+                    *v != 0
+                        && memchr::memmem::find(&taken, &v.to_le_bytes()).is_none()
+                        && used.insert(*v)
+                })
+                .ok_or("Wheel ID conflict".into())
+        };
+        let private = fresh(u(&d.blocks[comp].1, 8))?;
+        let pid = fresh(j(template))?;
+        assigned[k] = if measures.is_some() {
+            let key = j(&stem);
+            if slots.contains_key(&key)
+                || !used.insert(key)
+                || memchr::memmem::find(&taken, &key.to_le_bytes()).is_some()
+            {
+                return Err("Wheel part conflict".into());
+            }
+            key
+        } else {
+            pid
+        };
+        let ids = loc(q(&d.blocks[part].1, 40)).0;
+        put(&mut d.blocks[part].1, 8, assigned[k]);
+        put(&mut d.blocks[ids].1, 0, private);
+        put(&mut d.blocks[comp].1, 8, private);
+        bind_drawable(&mut d.blocks[comp].1, template, &stem, native)?;
+        refs.extend([arch as u64, comp as u64, part as u64])
+    }
+    let (gb, g) = d
+        .rows(0x78814510, 208)
+        .find(|(_, r)| q(r, 24) == h(name))
+        .ok_or("Missing wheel group")?;
+    let go = g.as_ptr() as usize - d.blocks[gb].1.as_ptr() as usize;
+    let mut group = g.to_vec();
+    let parent = u(&group, 8);
+    let mut count = 0;
+    for (t, size, offset) in [(0x51019114, 144, 16), (0xfc1c7000, 240, 12)] {
+        let items: Vec<_> = d
+            .rows(t, size)
+            .filter(|(_, r)| u(r, offset) == parent)
+            .map(|(i, r)| {
+                (
+                    i,
+                    r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize,
+                    r.to_vec(),
+                )
+            })
+            .collect();
+        for (bi, pos, mut row) in items {
+            if size == 144 {
+                let mut ids = d.ids(&row, 32);
+                let mut seen = [0; 2];
+                for id in &mut ids {
+                    if let Some(&k) = slots.get(id) {
+                        *id = assigned[k];
+                        seen[k] += 1
+                    }
+                }
+                if !complete_pair(&mut ids, seen, assigned, measures.is_some())? {
+                    continue;
+                }
+                d.replace(&mut row, 32, 0x4a, 4, 4, &pack(ids));
+                count += 1;
+            } else if measures.is_some() {
+                let mut groups: Vec<u8> = d
+                    .array(&row, 48, 64)
+                    .chunks_exact(64)
+                    .filter(|g| !SLOTS.contains(&u(g, 0)))
+                    .flatten()
+                    .copied()
+                    .collect();
+                for (slot, id) in SLOTS.into_iter().zip(assigned) {
+                    let mut choice = [0; 64];
+                    put(&mut choice, 0, slot);
+                    d.replace(
+                        &mut choice,
+                        8,
+                        0x6442e507,
+                        8,
+                        8,
+                        &pack([id, 100f32.to_bits()]),
+                    );
+                    let mut list = [0; 16];
+                    d.replace(&mut list, 0, 0x11, 1, 1, &[0]);
+                    d.replace(&mut choice, 24, 0xb4e27fcc, 16, 16, &list);
+                    groups.extend(choice)
+                }
+                d.replace(&mut row, 48, 0x3aace08d, 64, 16, &groups)
+            }
+            d.blocks[bi].1[pos..pos + size].copy_from_slice(&row)
+        }
+        if size == 144 && measures.is_some() {
+            let mut ids = d.ids(&group, 40);
+            ids.extend(assigned);
+            d.replace(&mut group, 40, 0x4a, 4, 4, &pack(ids));
+            d.blocks[gb].1[go..go + 208].copy_from_slice(&group);
+            fit(d, name, serde_json::from_value(measures.unwrap().clone())?)?
+        }
+    }
+    if count == 0 {
+        return Err("Missing wheel profiles".into());
+    }
+    d.root(&refs);
+    let mut report =
+        json!({"parts":{"rim":assigned[0],"tyre":assigned[1]},"refs":refs,"measurements":measures});
+    if native {
+        report["use_reference_drawables"] = json!(true);
+    }
+    Ok(report)
+}
+
+// Measured pairs replace both group choices. Some native profiles list
+// only one slot even when the group supplies both.
+fn complete_pair(ids: &mut Vec<u32>, seen: [usize; 2], assigned: [u32; 2], measured: bool) -> Result<bool> {
+    match seen {
+        [0, 0] => return Ok(false),
+        [1, 1] => {}
+        [1, 0] if measured => ids.push(assigned[1]),
+        [0, 1] if measured => ids.push(assigned[0]),
+        _ => return Err("Ambiguous wheel pair".into()),
+    }
+    Ok(true)
+}
+
+#[test]
+fn measured_wheels_complete_only_partial_profiles() {
+    for (seen, first, missing) in [([1, 0], 7, 8), ([0, 1], 8, 7)] {
+        let mut ids = vec![first];
+        assert!(complete_pair(&mut ids, seen, [7, 8], false).is_err());
+        assert!(complete_pair(&mut ids, seen, [7, 8], true).unwrap());
+        assert_eq!(ids, [first, missing]);
+    }
+    assert!(!complete_pair(&mut vec![], [0, 0], [7, 8], true).unwrap());
+    assert!(complete_pair(&mut vec![], [2, 1], [7, 8], true).is_err());
+}

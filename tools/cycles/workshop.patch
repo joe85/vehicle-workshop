@@ -1,0 +1,72 @@
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index a04fd60..4474126 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -91,7 +91,7 @@ if(WITH_CYCLES_STANDALONE)
+   add_executable(cycles ${SRC} ${INC} ${INC_SYS})
+   unset(SRC)
+ 
+-  target_link_libraries(cycles PRIVATE ${LIB})
++  target_link_libraries(cycles PRIVATE ${LIB} OpenColorIO::OpenColorIO)
+ 
+   if(APPLE)
+     if(WITH_CYCLES_STANDALONE_GUI)
+diff --git a/src/app/cycles_xml.cpp b/src/app/cycles_xml.cpp
+index b50d7fd..b3534ec 100644
+--- a/src/app/cycles_xml.cpp
++++ b/src/app/cycles_xml.cpp
+@@ -533,6 +533,15 @@ static void xml_read_mesh(const XMLReadState &state, const xml_node node)
+       }
+     }
+ 
++    // Workshop: a second UV set for vehicle tire grime. XML meshes are triangulated.
++    vector<float> dirt_uv;
++    if (xml_read_float_array(dirt_uv, node, "DirtUV") && dirt_uv.size() == 6 * num_triangles) {
++      Attribute *attr = mesh->attributes.add(ustring("DirtUV"), TypeFloat2, ATTR_ELEMENT_CORNER);
++      float2 *uv = attr->data_for_write<float2>();
++      for (size_t i = 0; i < dirt_uv.size() / 2; ++i) {
++        uv[i] = make_float2(dirt_uv[i * 2], dirt_uv[i * 2 + 1]);
++      }
++    }
+     /* Tangent signs */
+     if (xml_read_float_array(TS, node, Attribute::standard_name(ATTR_STD_UV_TANGENT_SIGN))) {
+       Attribute *attr = mesh->attributes.add(ATTR_STD_UV_TANGENT_SIGN);
+diff --git a/src/app/oiio_output_driver.cpp b/src/app/oiio_output_driver.cpp
+index f6f5548..9b3c06f 100644
+--- a/src/app/oiio_output_driver.cpp
++++ b/src/app/oiio_output_driver.cpp
+@@ -11,6 +11,8 @@
+ #include <OpenImageIO/imagebuf.h>
+ #include <OpenImageIO/imagebufalgo.h>
+ 
++#include <OpenColorIO/OpenColorIO.h>
++
+ CCL_NAMESPACE_BEGIN
+ 
+ OIIOOutputDriver::OIIOOutputDriver(const string_view filepath,
+@@ -59,15 +61,16 @@ void OIIOOutputDriver::write_render_tile(const Tile &tile)
+                               -width * 4 * sizeof(float),
+                               AutoStride);
+ 
+-  /* Apply gamma correction for (some) non-linear file formats.
+-   * TODO: use OpenColorIO view transform if available. */
+-  if (ColorSpaceManager::detect_known_colorspace(
+-          u_colorspace_auto, "", image_output->format_name(), true) == u_colorspace_srgb)
+-  {
+-    const float g = 1.0f / 2.2f;
+-    OIIO::ImageBufAlgo::pow(image_buffer, image_buffer, {g, g, g, 1.0f});
+-  }
+-
++  // Workshop: match the Blender 4.5 preview display and exposure.
++  namespace OCIO = OCIO_NAMESPACE;
++  auto look = OCIO::LookTransform::Create();
++  look->setSrc("Linear Rec.709");
++  look->setDst("AgX Base sRGB");
++  look->setLooks("AgX - Medium High Contrast");
++  const auto processor = OCIO::GetCurrentConfig()->getProcessor(look)->getDefaultCPUProcessor();
++  OIIO::ImageBufAlgo::mul(image_buffer, image_buffer, {0.582367f, 0.582367f, 0.582367f, 1.f});
++  OCIO::PackedImageDesc desc(pixels.data(), width, height, 4);
++  processor->apply(desc);
+   /* Write to disk and close */
+   image_buffer.set_write_format(TypeDesc::FLOAT);
+   image_buffer.write(image_output.get());

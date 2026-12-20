@@ -1,0 +1,9 @@
+Cycles by the Blender Foundation and contributors, Apache License 2.0.
+https://github.com/blender/cycles/tree/21981b16bd43ffe5012c689155d9c470d7ab811c
+Workshop changes the standalone XML reader and output driver for secondary UVs
+and AgX display conversion. The standalone renderer also reports render
+failures via its exit status. See workshop.patch, errors.patch, AUTHORS and LICENSE.txt.
+Windows dependencies from https://projects.blender.org/blender/lib-windows_x64
+revision 877c39f494ea17402a1d9ce8cc078bddb754cc74.
+Color configuration and lookup tables from Blender v4.5.0 release/datafiles/colormanagement.
+The license/blender directory contains the credits for that Blender release.

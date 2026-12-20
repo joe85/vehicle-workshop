@@ -1,0 +1,607 @@
+//! Native gallery worker. Prefer the bundled Cycles engine.
+mod cycles;
+pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+use rageconv::{ir::*, preview_style as style, textures::decode::decode_rgba};
+use std::{collections::HashMap, fs, path::Path};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Point = [f32; 3];
+const W: usize = 1920;
+const H: usize = W / 2;
+fn dot(a: Point, b: Point) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+struct Material {
+    color: Point,
+    tex: Option<(usize, usize, Vec<u8>)>,
+    glass: bool,
+    inner: bool,
+    paint: bool,
+    gloss: f32,
+    tire: bool,
+    lit: bool,
+}
+fn material(
+    s: &Shader,
+    assets: &HashMap<String, Texture>,
+    paints: &(String, String),
+    aircraft: bool,
+) -> Material {
+    let key = s.name.as_deref().unwrap_or("");
+    let sampler = |k: &str| {
+        s.params
+            .iter()
+            .find(|p| p.name.as_deref() == Some(k))
+            .and_then(|p| p.value.get("name")?.as_str())
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    let mut name = s
+        .params
+        .iter()
+        .filter_map(|p| {
+            let key = p.name.as_deref()?;
+            if !key.to_ascii_lowercase().contains("diffuse") {
+                return None;
+            }
+            Some(p.value.get("name")?.as_str()?.to_lowercase())
+        })
+        .next()
+        .unwrap_or_default();
+    let selector = s
+        .params
+        .iter()
+        .find(|p| p.name.as_deref() == Some("matDiffuseColor"))
+        .and_then(|p| p.value.as_nd())
+        .map(|a| a.as_f64_vec())
+        .unwrap_or_default();
+    let supplied = std::collections::HashSet::from([name.clone()])
+        .into_iter()
+        .filter(|s| assets.contains_key(s))
+        .collect();
+    let paint = key.contains("paint")
+        || (key.ends_with("shuts")
+            && !rageconv::materials::mapping::textured_shut(
+                Some(&name),
+                Some(&supplied),
+                &selector,
+            ));
+    let glass = key.contains("glass")
+        && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied));
+    let secondary = s.params.iter().any(|p| {
+        p.name.as_deref() == Some("matDiffuseColor")
+            && p.value
+                .as_nd()
+                .is_some_and(|a| a.as_f64_vec().starts_with(&[2., 2., 2.]))
+    });
+    let rgb =
+        u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
+    let chrome = !paint
+        && matches!(
+            name.as_str(),
+            "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
+        );
+    let color = if paint {
+        name = sampler("DiffuseSampler2");
+        if !name.contains("_sign_") || !assets.contains_key(&name) {
+            name =
+                rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
+                    decode_rgba(b, w as usize, h as usize, f)
+                        .map(|v| v.data)
+                        .map_err(|_| "Unsupported format".into())
+                })
+                .unwrap_or_default()
+        }
+        [16, 8, 0].map(|a| ((rgb >> a) & 255u32) as f32)
+    } else if glass {
+        [38., 48., 58.]
+    } else if chrome {
+        [160., 162., 164.]
+    } else if key.contains("tire") {
+        [29., 30., 33.]
+    } else {
+        [53., 55., 58.]
+    };
+    let tex = assets
+        .get(&name)
+        .filter(|_| !glass && !chrome)
+        .and_then(|t| {
+            let (w, h) = (t.width as usize, t.height as usize);
+            if w == 0 || h == 0 || w.max(h) > 8192 {
+                return None;
+            }
+            let i = if w.max(h) > 2048 && t.mips.len() > 1 {
+                1
+            } else {
+                0
+            };
+            let (w, h) = ((w >> i).max(1), (h >> i).max(1));
+            Some((
+                w,
+                h,
+                decode_rgba(t.mips.get(i)?, w, h, t.dxgi_format).ok()?.data,
+            ))
+        });
+    Material {
+        color,
+        tex,
+        glass,
+        inner: glass && key.contains("inner"),
+        paint,
+        gloss: if glass || chrome {
+            1.
+        } else if paint && aircraft {
+            0.065
+        } else if paint {
+            0.78
+        } else if key.contains("wheel") && !key.contains("tire") {
+            0.48
+        } else {
+            0.12
+        },
+        tire: key.contains("tire"),
+        lit: key.contains("emissive") || key.contains("lightsemissive"),
+    }
+}
+#[derive(Clone, Copy)]
+struct Vertex {
+    dirt_uv: [f32; 2],
+    tangent: [f32; 4],
+    light: [u8; 5],
+    visibility: f32,
+    p: Point,
+    n: Point,
+    uv: [f32; 2],
+}
+struct Draw {
+    verts: Vec<Vertex>,
+    faces: Vec<[usize; 3]>,
+    mat: usize,
+}
+
+// GTA can use the back of an exterior panel as a door shut. Both preview
+// engines draw both sides, so coincident reverse faces fight the livery.
+fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader]) {
+    let name = |d: &Draw| shaders[d.mat].name.as_deref().unwrap_or("");
+    if !body.iter().any(|d| name(d) == "vehicle_shuts") {
+        return;
+    }
+    // Separate material batches can have unrelated vertex numbers. Compare
+    // exact positions, preserving winding but ignoring the starting corner.
+    let key = |verts: &[Vertex], face: [usize; 3]| {
+        let [a, b, c] = face.map(|i| verts[i].p.map(|v| if v == 0. { 0 } else { v.to_bits() }));
+        [a, b, c].min([b, c, a]).min([c, a, b])
+    };
+    let mut paint = std::collections::HashSet::new();
+    for d in body.iter().filter(|d| name(d).starts_with("vehicle_paint")) {
+        paint.extend(d.faces.iter().map(|&face| key(&d.verts, face)));
+    }
+    for d in body.iter_mut().filter(|d| name(d) == "vehicle_shuts") {
+        d.faces
+            .retain(|&[a, b, c]| !paint.contains(&key(&d.verts, [a, c, b])));
+    }
+    body.retain(|d| !d.faces.is_empty());
+}
+
+#[test]
+fn only_reverse_paint_copies_are_removed_from_door_shuts() {
+    let shaders = ["vehicle_paint3", "vehicle_shuts", "vehicle_decal"].map(|name| Shader {
+        name: Some(name.into()),
+        ..Shader::default()
+    });
+    let vertex = |p| Vertex {
+        p,
+        n: [0.; 3],
+        uv: [0.; 2],
+        dirt_uv: [0.; 2],
+        tangent: [0.; 4],
+        light: [0; 5],
+        visibility: 1.,
+    };
+    let [a, b, c, d] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(vertex);
+    let mut body = vec![
+        Draw {
+            mat: 1,
+            verts: vec![b, a, c, d],
+            faces: vec![[0, 1, 2], [0, 1, 3], [1, 0, 2]],
+        },
+        Draw {
+            mat: 0,
+            verts: vec![a, b, c],
+            faces: vec![[0, 1, 2]],
+        },
+        Draw {
+            mat: 2,
+            verts: vec![a, b, c],
+            faces: vec![[0, 2, 1]],
+        },
+    ];
+    preview_panels(&mut body, &shaders);
+    assert_eq!(body[0].faces, [[0, 1, 3], [1, 0, 2]]);
+    assert_eq!(body[1].faces, [[0, 1, 2]]);
+    assert_eq!(body[2].faces, [[0, 2, 1]]);
+}
+fn meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
+    d.lods
+        .iter()
+        .flatten()
+        .find(|l| !l.models.is_empty())
+        .into_iter()
+        .flat_map(|l| &l.models)
+        .flat_map(|m| &m.geometries)
+}
+fn geometry(g: &Geometry, offset: Point, mirror: bool) -> Draw {
+    let v = &g.vertices;
+    let p = v.positions.as_f64_vec();
+    let n = v
+        .normals
+        .as_ref()
+        .map(|a| a.as_f64_vec())
+        .unwrap_or_default();
+    let uv = v
+        .uvs
+        .first()
+        .and_then(Option::as_ref)
+        .map(|a| a.as_f64_vec())
+        .unwrap_or_default();
+    let dirt = v
+        .uvs
+        .get(1)
+        .and_then(Option::as_ref)
+        .map(|a| a.as_f64_vec())
+        .unwrap_or_default();
+    let tangent = v
+        .tangents
+        .as_ref()
+        .map(|a| a.as_f64_vec())
+        .unwrap_or_default();
+    let scale = if mirror { [-1., -1., 1.] } else { [1.; 3] };
+    let verts = p
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(i, row)| Vertex {
+            light: [255; 5],
+            visibility: 1.,
+            p: std::array::from_fn(|k| offset[k] + scale[k] * row[k] as f32),
+            n: std::array::from_fn(|k| scale[k] * n.get(3 * i + k).copied().unwrap_or(0.) as f32),
+            uv: std::array::from_fn(|k| uv.get(2 * i + k).copied().unwrap_or(0.) as f32),
+            dirt_uv: std::array::from_fn(|k| {
+                dirt.get(2 * i + k)
+                    .or_else(|| uv.get(2 * i + k))
+                    .copied()
+                    .unwrap_or_default() as f32
+            }),
+            tangent: std::array::from_fn(|k| {
+                tangent.get(4 * i + k).copied().unwrap_or_default() as f32
+                    * scale.get(k).copied().unwrap_or(1.)
+            }),
+        })
+        .collect();
+    let faces = g
+        .indices
+        .as_f64_vec()
+        .chunks_exact(3)
+        .map(|f| [f[0] as usize, f[1] as usize, f[2] as usize])
+        .filter(|f| f.iter().all(|&i| i < v.count()))
+        .collect();
+    Draw {
+        verts,
+        faces,
+        mat: g.shader_index as usize,
+    }
+}
+// The bay spacing and equipment scale with the vehicle's projected metres.
+fn hangar(x: f32, y: f32, scale: f32, shade: f32) -> [u8; 3] {
+    let wall = H as f32 * 0.53;
+    let metre = (scale * 0.64).clamp(14., 135.);
+    let bay = (metre * 7.).clamp(210., 740.);
+    let u = (x + bay * 0.5).rem_euclid(bay) - bay * 0.5;
+    let beam = bay * 0.024;
+    let amber = [245, 178, 76];
+    let steel = [56, 67, 78];
+    if y < wall {
+        let dx = (x + W as f32 * 0.39).abs() / metre;
+        let z = (wall - y) / metre;
+        if dx < 0.64 && z < 1.15 {
+            if z < 0.16 {
+                if (dx - 0.45).abs() < 0.08 {
+                    return steel;
+                }
+            } else if z > 1.05 {
+                return steel;
+            } else if dx < 0.54 && z % 0.166 < 0.036 {
+                return [89, 54, 49];
+            } else {
+                return [190, 57, 39];
+            }
+        }
+        if (y - 174.).abs() < 9. || u.abs() > bay * 0.5 - beam {
+            if y > wall - metre * 1.45 {
+                return amber;
+            }
+            return steel;
+        }
+        if y < 165. {
+            if (y - 82.).abs() < 3. || u.rem_euclid(bay * 0.25) < 5. {
+                return steel;
+            }
+            let light = 221. + 18. * (y / 165.) + 16. * (1. - (u / bay * 2.).powi(2));
+            return [light as u8, (light + 6.) as u8, 255];
+        }
+        if (y - 228.).abs() < 4. && u.abs() < bay * 0.31 {
+            return [255, 249, 223];
+        }
+        let glow = 75. * (-((y - 229.) / 92.).powi(2) - (u / (bay * 0.43)).powi(4)).exp();
+        let foot = 36. * (-(wall - y) / 27.).exp();
+        let v = 105. + glow - 38. * (u / bay * 2.).powi(6) - foot;
+        return [v as u8, (v + 9.) as u8, (v + 17.) as u8];
+    }
+    let depth = (y - wall) / (H as f32 - wall);
+    let perspective = 1. + depth * 1.7;
+    let across = x / perspective;
+    let line = (across.abs() - W as f32 * 0.25).abs();
+    if (line < 3.5 || (line - 8.).abs() < 0.9 || (y - wall - 35.).abs() < 2.) && shade > 0.85 {
+        return amber;
+    }
+    let grid = (across.rem_euclid(bay * 0.66) < 1.6) || (depth / perspective * 7.).fract() < 0.009;
+    let pool = 24. * (-((u / bay) * 2.65).powi(2) - ((depth - 0.32) / 0.36).powi(2)).exp();
+    let v = (149. + 47. * depth + pool - 42. * (-depth * 24.).exp() - if grid { 19. } else { 0. })
+        * shade;
+    [v as u8, (v + 4.) as u8, (v + 9.) as u8]
+}
+fn bay(x: f32, y: f32, shade: f32) -> [u8; 3] {
+    let h = H as f32 * 0.43;
+    let depth = (y - h) / (H as f32 - h);
+    if depth < 0. {
+        let ridge = (0.6 + 0.4 * (x * 0.007).sin())
+            * (32. + 6. * (x * 0.028).cos() + 3. * (x * 0.063).sin());
+        if h - y < ridge {
+            return [122, 159, 168];
+        }
+        return [(212. + depth * 116.) as u8, (234. + depth * 57.) as u8, 250];
+    }
+    let phase = (depth + 0.11).ln() * 110.;
+    let wave = (phase + 1.8 * (x * 0.026 + phase * 0.13).cos()).sin()
+        + 0.6 * (phase * 2.3 + 2.7 * (x * 0.05 + phase * 0.07).sin()).sin()
+        + 0.34 * (x * 0.13 + phase * 3.6).cos();
+    let spark = (wave - 1.42).max(0.) * 230.;
+    let v = wave * 16. + spark + depth * 26.;
+    [
+        (shade * (34. + v)) as u8,
+        (shade * (109. + v)) as u8,
+        (shade * (142. + v)) as u8,
+    ]
+}
+mod studio;
+fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
+    let mut png = png::Encoder::new(
+        fs::File::create(path)?,
+        (W / scale) as u32,
+        (H / scale) as u32,
+    );
+    png.set_color(png::ColorType::Rgb);
+    png.set_compression(png::Compression::Fast);
+    let mut out = png.write_header()?;
+    if scale == 1 {
+        out.write_image_data(img)?
+    } else {
+        let mut card = vec![];
+        for y in (0..H).step_by(scale) {
+            for x in (0..W).step_by(scale) {
+                for k in 0..3 {
+                    let mut sum = 0;
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            sum += img[((y + dy) * W + x + dx) * 3 + k] as usize
+                        }
+                    }
+                    card.push((sum / (scale * scale)) as u8)
+                }
+            }
+        }
+        out.write_image_data(&card)?
+    }
+    out.finish()?;
+    Ok(())
+}
+fn preview_fragment(source: &Path) -> Result<Fragment> {
+    let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
+    // Match conversion before either renderer computes wheel contact or framing.
+    for extra in rageconv::convert::extras::omit_grounded_extras(&mut fragment, source)? {
+        eprintln!("Omitted script extra below both tires: {extra}");
+    }
+    Ok(fragment)
+}
+
+#[test]
+#[ignore = "Set FXSHRIKE_YFT to the imported fxshrike_hi.yft beside vehicles.meta"]
+fn preview_filters_grounded_bike_extras_before_rendering() {
+    let path = std::path::PathBuf::from(std::env::var_os("FXSHRIKE_YFT").unwrap());
+    let mut expected = rageconv::gta5::read_yft(&path).unwrap().fragment;
+    let triangles = |f: &Fragment| {
+        meshes(&f.drawable)
+            .map(|g| g.indices.as_f64_vec().len() / 3)
+            .sum::<usize>()
+    };
+    let original = triangles(&expected);
+    let hidden = rageconv::convert::extras::omit_grounded_extras(&mut expected, &path).unwrap();
+    assert_eq!(hidden, ["extra_7"]);
+    assert!(triangles(&expected) < original);
+    assert_eq!(
+        triangles(&preview_fragment(&path).unwrap()),
+        triangles(&expected)
+    );
+}
+
+pub fn run(folder: &Path) -> Result<()> {
+    let model = folder
+        .file_name()
+        .and_then(|x| x.to_str())
+        .ok_or("No model name")?;
+    let hi = folder.join(format!("{model}_hi.yft"));
+    let source = if hi.is_file() {
+        hi
+    } else {
+        folder.join(format!("{model}.yft"))
+    };
+    let f = preview_fragment(&source)?;
+    let d = &f.drawable;
+    let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
+    let names: Vec<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
+    let kind = if style::aircraft(folder, model, &names) {
+        "aircraft"
+    } else if style::motorcycle(folder, model, &names) {
+        "bike"
+    } else if style::watercraft(folder, model, &names) {
+        "boat"
+    } else {
+        "car"
+    };
+    let mut assets = HashMap::new();
+    for t in &d.embedded_textures {
+        if let Some(name) = &t.name {
+            assets.insert(name.to_lowercase(), t.clone());
+        }
+    }
+    let mut paths = fs::read_dir(folder)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort_by_key(|p| {
+        (
+            p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(model)),
+            p.clone(),
+        )
+    });
+    for p in paths {
+        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ytd")) {
+            for tex in rageconv::gta5::read_ytd(p)?.textures.into_iter().flatten() {
+                if let Some(n) = &tex.name {
+                    assets.insert(n.to_lowercase(), tex);
+                }
+            }
+        }
+    }
+    let paints = style::paints(folder, model, None, &names);
+    let mats: Vec<_> = d
+        .shaders
+        .iter()
+        .map(|s| material(s, &assets, &paints, kind == "aircraft"))
+        .collect();
+    let mut draws: Vec<_> = meshes(d)
+        .filter(|g| {
+            d.shaders
+                .get(g.shader_index as usize)
+                .is_some_and(|s| !s.name.as_deref().unwrap_or("").contains("rotor"))
+        })
+        .map(|g| geometry(g, [0.; 3], false))
+        .collect();
+    preview_panels(&mut draws, &d.shaders);
+    let worlds = rageconv::skeleton::derive::worlds_any(bones)?;
+    let mut wheels = vec![];
+    for ch in &f.children {
+        let Some(draw) = &ch.drawable else { continue };
+        if meshes(draw).any(|g| {
+            d.shaders
+                .get(g.shader_index as usize)
+                .and_then(|s| s.name.as_ref())
+                .is_some_and(|s| s.contains("tire"))
+        }) {
+            if let Some(i) = bones.iter().position(|b| b.tag == ch.bone_tag) {
+                wheels.push((&names[i], draw))
+            }
+        }
+    }
+    for (n, w) in names.iter().zip(worlds) {
+        if !(n.starts_with("wheel_l") || n.starts_with("wheel_r")) || n.len() < 8 {
+            continue;
+        }
+        if let Some((key, draw)) = wheels.iter().min_by_key(|(key, _)| {
+            if *key == n {
+                0
+            } else if key.get(7..) == n.get(7..) {
+                1
+            } else {
+                2
+            }
+        }) {
+            for g in meshes(draw) {
+                draws.push(geometry(
+                    g,
+                    [w[0][3] as f32, w[1][3] as f32, w[2][3] as f32],
+                    n.as_bytes().get(6) != key.as_bytes().get(6),
+                ))
+            }
+        }
+    }
+    draws.retain(|d| d.mat < mats.len() && !d.faces.is_empty());
+    if draws.is_empty() {
+        return Err("No preview geometry".into());
+    }
+    studio::ground(&mut draws, &mats, kind);
+    draws.sort_by_key(|d| mats[d.mat].glass);
+    let tmp = tempfile::tempdir_in(folder)?;
+    if kind != "car" {
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for v in draws.iter().flat_map(|d| &d.verts) {
+            for i in 0..3 {
+                low[i] = low[i].min(v.p[i]);
+                high[i] = high[i].max(v.p[i])
+            }
+        }
+        let metres: [f32; 3] = std::array::from_fn(|i| high[i] - low[i]);
+        fs::write(
+            tmp.path().join("dimensions.json"),
+            serde_json::to_vec(&serde_json::json!({"kind":kind,"metres":metres}))?,
+        )?;
+    }
+    let views = [
+        ("quarter", -39.),
+        ("side", -90.),
+        ("rear", -141.),
+        ("front", 0.),
+    ];
+    let engine = std::env::current_exe()?
+        .with_file_name("cycles")
+        .join("cycles.exe");
+    if engine.is_file() && std::env::var("RAGECONV_RENDERER").as_deref() != Ok("rust") {
+        cycles::gallery(
+            &engine,
+            tmp.path(),
+            &mut draws,
+            &mats,
+            &d.shaders,
+            &assets,
+            style::preview_dirt(folder, model) as f32,
+            kind,
+            &views,
+        )?;
+    } else {
+        let floor = studio::Floor::new(&draws, &mats);
+        studio::bake_visibility(&mut draws, &mats);
+        // Share geometry and textures across views. Leave CPU headroom for Workshop.
+        let workers = (std::thread::available_parallelism().map_or(1, usize::from) / 2).clamp(1, 4);
+        let render = |angle| studio::render(&draws, &mats, angle, kind, &floor);
+        for batch in views.chunks(workers) {
+            std::thread::scope(|scope| -> Result<()> {
+                let jobs: Vec<_> = batch
+                    .iter()
+                    .map(|&(view, angle)| (view, scope.spawn(move || render(angle))))
+                    .collect();
+                for (view, job) in jobs {
+                    let img = job.join().map_err(|_| "Gallery render failed")?;
+                    save(&tmp.path().join(format!("{view}.png")), &img, 1)?;
+                    save(&tmp.path().join(format!("{view}-card.png")), &img, 3)?;
+                }
+                Ok(())
+            })?;
+        }
+    }
+    let gallery = folder.join("preview");
+    fs::create_dir_all(&gallery)?;
+    for f in fs::read_dir(tmp.path())? {
+        let f = f?;
+        fs::rename(f.path(), gallery.join(f.file_name()))?
+    }
+    fs::copy(gallery.join("quarter-card.png"), folder.join("preview.png"))?;
+    Ok(())
+}

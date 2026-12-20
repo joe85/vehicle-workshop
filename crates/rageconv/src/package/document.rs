@@ -1,0 +1,305 @@
+//! PRD0 append-only editor for the pinned 1.0.2.1 metadata document.
+//! Blocks are one-based. Relative pointers encode an offset above 20 index bits.
+use super::*;
+pub const FLAG: u64 = 1 << 63;
+pub fn loc(p: u64) -> (usize, usize) {
+    ((p & 0xfffff) as usize, ((p & !FLAG) >> 20) as usize)
+}
+pub fn u16at(b: &[u8], o: usize) -> usize {
+    u16::from_le_bytes(b[o..o + 2].try_into().unwrap()) as usize
+}
+pub fn u(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+pub fn q(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+pub fn put(b: &mut [u8], o: usize, x: u32) {
+    b[o..o + 4].copy_from_slice(&x.to_le_bytes())
+}
+pub fn set(b: &mut [u8], o: usize, x: u64) {
+    b[o..o + 8].copy_from_slice(&x.to_le_bytes())
+}
+pub fn words(b: &[u8]) -> Vec<u32> {
+    b.chunks_exact(4).map(|v| u(v, 0)).collect()
+}
+pub fn pack<I: IntoIterator<Item = u32>>(ids: I) -> Vec<u8> {
+    ids.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+pub type Schema = (u32, u32, u64, u32, u16, Vec<[u32; 4]>);
+const BASE: u64 = 0x50000000;
+const MODEL: u32 = 0xe59aa857;
+pub struct Doc {
+    root_idx: usize,
+    pub data: Vec<u8>,
+    pub blocks: Vec<(u32, Vec<u8>)>,
+    used: usize,
+    schemas: Vec<Schema>,
+    known: HashSet<u32>,
+}
+impl Doc {
+    pub fn stock(data: Vec<u8>) -> Result<Self> {
+        if digest(&data) != "717a52e0b179bbf69d17e1f9d8a330000bc6868a20069e616e0f0629a556d83b" {
+            return Err("Unsupported GTA VI vehicle metadata".into());
+        }
+        Self::new(data, 68, 26072480)
+    }
+    pub fn new(data: Vec<u8>, root_idx: usize, used: usize) -> Result<Self> {
+        let bo = (q(&data, 56) - BASE) as usize;
+        let so = (q(&data, 40) - BASE) as usize;
+        let mut blocks = vec![(0, vec![])];
+        for i in 0..u16at(&data, 76) {
+            let r = bo + i * 16;
+            let at = (q(&data, r + 8) - BASE) as usize;
+            blocks.push((
+                u(&data, r),
+                data[at..at + u(&data, r + 4) as usize].to_vec(),
+            ))
+        }
+        let known = (0..u16at(&data, 72))
+            .map(|i| u(&data, so + i * 32))
+            .collect();
+        Ok(Self {
+            data,
+            blocks,
+            root_idx,
+            used,
+            schemas: vec![],
+            known,
+        })
+    }
+    pub fn rows(&self, t: u32, n: usize) -> impl Iterator<Item = (usize, &[u8])> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(move |(_, b)| b.0 == t)
+            .flat_map(move |(i, b)| b.1.chunks_exact(n).map(move |r| (i, r)))
+    }
+    pub fn append(&mut self, i: usize, b: &[u8], align: usize) -> u64 {
+        let dst = &mut self.blocks[i].1;
+        let start = dst.len().next_multiple_of(align);
+        dst.resize(start, 0);
+        dst.extend(b);
+        (start as u64) << 20 | i as u64
+    }
+    pub fn array(&self, r: &[u8], o: usize, n: usize) -> &[u8] {
+        let len = u(r, o) as usize * n;
+        if len == 0 {
+            return &[];
+        }
+        let (i, a) = loc(q(r, o + 8));
+        &self.blocks[i].1[a..a + len]
+    }
+    pub fn ids(&self, r: &[u8], o: usize) -> Vec<u32> {
+        words(self.array(r, o, 4))
+    }
+    pub fn replace(&mut self, r: &mut [u8], o: usize, t: u32, n: usize, align: usize, b: &[u8]) {
+        if b.is_empty() {
+            r[o..o + 16].fill(0);
+            return;
+        }
+        let p = q(r, o + 8);
+        let (mut i, _) = loc(p);
+        if self.blocks[i].0 != t {
+            i = self.blocks.iter().position(|a| a.0 == t).unwrap()
+        }
+        let v = self.append(i, b, align) | (p & FLAG);
+        put(r, o, (b.len() / n) as u32);
+        put(r, o + 4, u(r, o));
+        set(r, o + 8, v)
+    }
+    pub fn root(&mut self, refs: &[u64]) {
+        let n = u(&self.blocks[self.root_idx].1, 40);
+        let (v, a) = loc(q(&self.blocks[self.root_idx].1, 48));
+        assert_eq!(a, 0);
+        assert_eq!(self.blocks[v].1.len(), n as usize * 8);
+        for &p in refs {
+            self.blocks[v].1.extend(p.to_le_bytes())
+        }
+        for o in [40, 44] {
+            put(&mut self.blocks[self.root_idx].1, o, n + refs.len() as u32)
+        }
+    }
+    pub fn model(&self, name: &str) -> Option<(usize, &[u8])> {
+        self.rows(MODEL, 1152).find(|(_, r)| {
+            let (i, a) = loc(q(r, 8));
+            let b = &self.blocks[i].1[a..];
+            b.starts_with(name.as_bytes()) && b.get(name.len()) == Some(&0)
+        })
+    }
+    pub fn insert(&mut self, template: &str, name: &str, private: bool) -> Result<()> {
+        if self.model(name).is_some() {
+            return Err(format!("Duplicate model {name}").into());
+        }
+        let (i, r) = self.model(template).ok_or("Missing template")?;
+        let mut r = r.to_vec();
+        let p = self.append(loc(q(&r, 8)).0, format!("{name}\0").as_bytes(), 1);
+        set(&mut r, 8, p);
+        if template == "rhino" && u(&r, 252) == 0 {
+            put(&mut r, 252, j("rhino"))
+        }
+        let mut spans: BTreeMap<usize, Vec<(usize, usize, usize)>> = BTreeMap::new();
+        for o in [64, 80, 96, 128, 144] {
+            let (b, start) = loc(q(&r, o + 8));
+            let n = u(&r, o + 4) as usize;
+            if b != 0 && n > 0 {
+                spans.entry(b).or_default().push((o, start, start + 4 * n))
+            }
+        }
+        let mut found = false;
+        for (b, items) in spans {
+            let lo = items.iter().map(|v| v.1).min().unwrap();
+            let hi = items.iter().map(|v| v.2).max().unwrap();
+            let mut a = self.blocks[b].1[lo..hi].to_vec();
+            for &(o, start, _) in &items {
+                if o != 64 {
+                    continue;
+                }
+                for k in 0..u(&r, o) as usize {
+                    let at = start - lo + k * 4;
+                    if u(&a, at) == j(&format!("{template}/vehicleinfostr")) {
+                        put(&mut a, at, j(&format!("{name}_vehicleinfostr")));
+                        found = true
+                    } else if private && u(&a, at) == j(&format!("{template}/handlinginfo")) {
+                        put(&mut a, at, j(&format!("{name}_handlinginfo")))
+                    }
+                }
+            }
+            let p = self.append(b, &a, 4);
+            for (o, start, _) in items {
+                let flag = q(&r, o + 8) & FLAG;
+                set(&mut r, o + 8, (p + (((start - lo) as u64) << 20)) | flag)
+            }
+        }
+        if !found {
+            return Err("Missing vehicle identity dependency".into());
+        }
+        if private {
+            put(&mut r, 172, j(name))
+        }
+        let p = self.append(i, &r, 16);
+        self.root(&[p]);
+        self.flush();
+        Ok(())
+    }
+    pub fn schemas_from(&mut self, defs: &[Schema]) {
+        for s in defs {
+            if self.known.insert(s.0) {
+                self.schemas.push(s.clone())
+            }
+        }
+    }
+    pub fn registry(&mut self, d: &Layout, name: &str, raw: &[u8]) {
+        let base = self.blocks.len() - 1;
+        let private = self.root_idx != 68;
+        for (k, (t, o, len, fix)) in d.blocks.iter().enumerate() {
+            let mut b = raw[*o..o + len].to_vec();
+            for (at, op) in fix {
+                let p = if let Some(s) = op.strip_prefix("name") {
+                    h(&format!("{name}{s}"))
+                } else {
+                    let n = op
+                        .trim_start_matches(char::is_alphabetic)
+                        .parse::<usize>()
+                        .unwrap();
+                    (base + n) as u64 | if op.starts_with("flag") { FLAG } else { 0 }
+                };
+                set(&mut b, *at, p)
+            }
+            self.blocks.push((if private { d.types[k] } else { *t }, b))
+        }
+        for s in if private { &d.local } else { &d.structs } {
+            if self.known.insert(s.0) {
+                self.schemas.push(s.clone())
+            }
+        }
+        let mut refs = d.refs;
+        if private {
+            refs.reverse()
+        }
+        self.root(&refs.map(|i| (base + i) as u64));
+        self.flush()
+    }
+    // Relocate only resized blocks. The root and block numbers remain stable.
+    pub fn flush(&mut self) {
+        let img = &mut self.data;
+        let mut end = self.used;
+        let mut alloc = |n: usize| {
+            let at = end.next_multiple_of(16);
+            end = at + n;
+            at
+        };
+        let mut bo = (q(img, 56) - BASE) as usize;
+        let nb = u16at(img, 76);
+        let mut rows = vec![];
+        for (i, (t, b)) in self.blocks.iter().skip(1).enumerate() {
+            let r = bo + 16 * i;
+            let mut at = None;
+            if i < nb {
+                let old = (q(img, r + 8) - BASE) as usize;
+                let size = u(img, r + 4) as usize;
+                if size == b.len() {
+                    at = Some(old)
+                } else {
+                    img[old..old + size].fill(0)
+                }
+            }
+            let at = at.unwrap_or_else(|| alloc(b.len()));
+            if at + b.len() > img.len() {
+                img.resize(at + b.len(), 0)
+            }
+            img[at..at + b.len()].copy_from_slice(b);
+            rows.extend(t.to_le_bytes());
+            rows.extend((b.len() as u32).to_le_bytes());
+            rows.extend((BASE + at as u64).to_le_bytes())
+        }
+        if nb + 1 != self.blocks.len() {
+            img[bo..bo + 16 * nb].fill(0);
+            bo = alloc(rows.len());
+            set(img, 56, BASE + bo as u64);
+            img[76..78].copy_from_slice(&((self.blocks.len() - 1) as u16).to_le_bytes());
+            if bo + rows.len() > img.len() {
+                img.resize(bo + rows.len(), 0)
+            }
+        }
+        img[bo..bo + rows.len()].copy_from_slice(&rows);
+        if !self.schemas.is_empty() {
+            let old = (q(img, 40) - BASE) as usize;
+            let ns = u16at(img, 72);
+            let count = ns + self.schemas.len();
+            let so = alloc(32 * count);
+            img.resize(img.len().max(so + 32 * count), 0);
+            img.copy_within(old..old + 32 * ns, so);
+            img[old..old + 32 * ns].fill(0);
+            for (k, (t, sig, flags, size, unk, fields)) in self.schemas.drain(..).enumerate() {
+                let row = so + 32 * (ns + k);
+                let fo = alloc(16 * fields.len());
+                let bytes = pack(fields.iter().flatten().copied());
+                img.resize(img.len().max(fo + bytes.len()), 0);
+                img[fo..fo + bytes.len()].copy_from_slice(&bytes);
+                put(img, row, t);
+                put(img, row + 4, sig);
+                set(img, row + 8, flags);
+                set(
+                    img,
+                    row + 16,
+                    if fields.is_empty() {
+                        0
+                    } else {
+                        BASE + fo as u64
+                    },
+                );
+                put(img, row + 24, size);
+                put(img, row + 28, unk as u32 | (fields.len() as u32) << 16);
+            }
+            set(img, 40, BASE + so as u64);
+            img[72..74].copy_from_slice(&(count as u16).to_le_bytes())
+        }
+        let page = (q(img, 8) - BASE) as usize;
+        if img.len() % 65536 != 0 {
+            img.resize(img.len().next_multiple_of(65536), 0);
+            img[page + 8] = 1
+        }
+        self.used = end;
+    }
+}

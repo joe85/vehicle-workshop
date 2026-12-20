@@ -1,0 +1,1510 @@
+{
+ "candidates_checked": 1327627,
+ "grammar_runs": [
+  {
+   "run": "G1",
+   "tokens": 1,
+   "vocab": 1177,
+   "suffixes": [
+    ""
+   ],
+   "targets": 165,
+   "candidates": 1177,
+   "expected_chance_matches": 0.0,
+   "hits": 0
+  },
+  {
+   "run": "G2",
+   "tokens": 2,
+   "vocab": 1177,
+   "suffixes": [
+    ""
+   ],
+   "targets": 165,
+   "candidates": 2770658,
+   "expected_chance_matches": 0.1064,
+   "hits": 10
+  },
+  {
+   "run": "G3",
+   "tokens": 2,
+   "vocab": 1177,
+   "suffixes": [
+    "tex",
+    "texture",
+    "sampler",
+    "map",
+    "_tex",
+    "_texture"
+   ],
+   "targets": 27,
+   "candidates": 16623948,
+   "expected_chance_matches": 0.1045,
+   "hits": 5
+  },
+  {
+   "run": "G4",
+   "tokens": 3,
+   "vocab": 160,
+   "suffixes": [
+    ""
+   ],
+   "targets": 138,
+   "candidates": 8192000,
+   "expected_chance_matches": 0.2632,
+   "hits": 5
+  }
+ ],
+ "grammar_inferred": {
+  "gta6_params": 15,
+  "gta5_params": 0
+ },
+ "inferred": {
+  "0f3b9d55": [
+   {
+    "name": "maxmudintensity",
+    "run": "G4",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.2632
+   }
+  ],
+  "1ab4ab97": [
+   {
+    "name": "altdiffusetex",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "29265d05": [
+   {
+    "name": "blendoffset",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "3a06948c": [
+   {
+    "name": "glassscratchamount",
+    "run": "G4",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.2632
+   }
+  ],
+  "49b14848": [
+   {
+    "name": "altspectexture",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "528efdc1": [
+   {
+    "name": "paintshader",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "67b37bf1": [
+   {
+    "name": "dirtroughness",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "7485dafb": [
+   {
+    "name": "dirtdiffusetex",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "815bad47": [
+   {
+    "name": "scratchtexture",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "9bc95890": [
+   {
+    "name": "maxdirtintensity",
+    "run": "G4",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.2632
+   }
+  ],
+  "ba3b95db": [
+   {
+    "name": "blendintensity",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "cc155f4b": [
+   {
+    "name": "dirtnoisetex",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ],
+  "d87b4f49": [
+   {
+    "name": "puddleheightbias",
+    "run": "G4",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.2632
+   }
+  ],
+  "e9d92747": [
+   {
+    "name": "dirttilescale",
+    "run": "G4",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.2632
+   }
+  ],
+  "eb05325e": [
+   {
+    "name": "altbumptexture",
+    "run": "G2",
+    "kind_consistent": true,
+    "expected_chance_matches": 0.1064
+   }
+  ]
+ },
+ "coverage": {
+  "gta6_shaders": {
+   "resolved": 11,
+   "total": 11
+  },
+  "gta6_params": {
+   "resolved": 18,
+   "total": 183
+  },
+  "gta6_texture_joaat": {
+   "resolved": 2,
+   "total": 59
+  },
+  "gta5_shaders": {
+   "resolved": 14,
+   "total": 14
+  },
+  "gta5_params": {
+   "resolved": 64,
+   "total": 65
+  }
+ },
+ "hashes": {
+  "0041e541": [
+   {
+    "name": "DamageTextureOffset",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "03b27476": [
+   {
+    "name": "standard_vehicle_2lyr_reflector",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "0572eb1b": [
+   {
+    "name": "FontNormalScale",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "0a853c1a": [
+   {
+    "name": "vehicle_shuts",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "0f8bd089": [
+   {
+    "name": "vehicle_dash_emissive",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "10645319": [
+   {
+    "name": "banshee_lights_glass",
+    "sources": [
+     "gta5-fixture:texture-name",
+     "gta5-fixture:banshee.ytd-string"
+    ]
+   }
+  ],
+  "134dd308": [
+   {
+    "name": "veh_gen_dials",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "150ee289": [
+   {
+    "name": "RefractionBumpTexture",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "168b499d": [
+   {
+    "name": "DamageMultiplier",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "184d4d47": [
+   {
+    "name": "TrilinearClamp",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "1d5f09ce": [
+   {
+    "name": "vehicle_tire",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "1e77bf4c": [
+   {
+    "name": "BumpTex",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "1f385efc": [
+   {
+    "name": "PlateBgTex",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "1fa3ecee": [
+   {
+    "name": "vehicle_detail2",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "24c5ab07": [
+   {
+    "name": "gCSMShadowTextureSamp",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "28e1926b": [
+   {
+    "name": "Specular2Color",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "29648098": [
+   {
+    "name": "standard_vehicle_emissive_animated_bones",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "2a13d29a": [
+   {
+    "name": "Black",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(strings)",
+     "gta6re:strings_gta6.txt",
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "2a92aee4": [
+   {
+    "name": "vehicle_interior2",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "2b55378f": [
+   {
+    "name": "bDebugDisplayDamageMap",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "2c81cca4": [
+   {
+    "name": "vehicle_generic_tyrewallblack",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "2c8d7182": [
+   {
+    "name": "TintPaletteTex",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "2f79d1b3": [
+   {
+    "name": "vehicle_generic_smallspecmap",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "309920e8": [
+   {
+    "name": "Anisotropic4XClamp",
+    "sources": [
+     "gta6re:sgd5_names.txt"
+    ]
+   }
+  ],
+  "339b7281": [
+   {
+    "name": "LetterIndex2",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "389206d1": [
+   {
+    "name": "standard_vehicle_alpha",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "3a36b1a7": [
+   {
+    "name": "vehicle_generic_glasswindows2",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "3ca6cba7": [
+   {
+    "name": "generic_leather2_n",
+    "sources": [
+     "gta5-fixture:texture-name",
+     "gta5-fixture:banshee.ytd-string"
+    ]
+   }
+  ],
+  "412da645": [
+   {
+    "name": "standard_vehicle",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(strings)",
+     "gta6re:runtime_names.txt(j)",
+     "gta6re:strings_gta6.txt"
+    ]
+   }
+  ],
+  "420c9c30": [
+   {
+    "name": "DiffuseRampTexture",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "442fd9ad": [
+   {
+    "name": "vehicle_generic_detail_stitch",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "44546346": [
+   {
+    "name": "DirtColor",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "455bbba5": [
+   {
+    "name": "DistEpsilonScaleMin",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "469ebe36": [
+   {
+    "name": "standard_vehicle_2lyr_decal",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "476ac73a": [
+   {
+    "name": "standard_vehicle_2lyr_lod",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "4893b8fd": [
+   {
+    "name": "SpecularRampTexture",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "4aa38282": [
+   {
+    "name": "standard_vehicle_2lyr",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "4b51b5b9": [
+   {
+    "name": "vehicle_generic_glassdirt",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "4d2b05e7": [
+   {
+    "name": "standard_vehicle_2lyr_cutout",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "4dadde1a": [
+   {
+    "name": "NumLetters",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "4dc15bf2": [
+   {
+    "name": "Reflectivity",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "50022388": [
+   {
+    "name": "PlateBgSampler",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "505f2850": [
+   {
+    "name": "DamagedWheelOffsets",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "52894254": [
+   {
+    "name": "DustIntensity",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "57fd87b6": [
+   {
+    "name": "vehicle_decal",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "59495f93": [
+   {
+    "name": "LetterSize",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "5a693bbe": [
+   {
+    "name": "standard_vehicle_emissive_layer",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "5a6f9a63": [
+   {
+    "name": "fontoutlineminmaxdepthenabled",
+    "sources": [
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "5dc44eb2": [
+   {
+    "name": "tyreDeformParams",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "5eebed48": [
+   {
+    "name": "emissivemultiplier",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(dict)",
+     "gta6re:strings_gta6.txt",
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "601e5d15": [
+   {
+    "name": "DistMapCenterVal",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "6692ce9d": [
+   {
+    "name": "bDebugDisplayDamageScale",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "69477392": [
+   {
+    "name": "vehicle_generic_detail2_normal",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "6aee612a": [
+   {
+    "name": "LetterIndex1",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "6c3fb130": [
+   {
+    "name": "PlateBgBumpTex",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "6e12f49e": [
+   {
+    "name": "LicensePlateFontTint",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "703389db": [
+   {
+    "name": "banshee_detail_dash",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "7152ee16": [
+   {
+    "name": "vehicle_generic_plate_font_n",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "738ca901": [
+   {
+    "name": "MipLinearWrap",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "739e3d0d": [
+   {
+    "name": "SpecularTex2",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "74e790d8": [
+   {
+    "name": "carbon_mesh_shader_spec",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "754bee1f": [
+   {
+    "name": "vehicle_generic_detail_spec",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "79045347": [
+   {
+    "name": "MipLinearClamp",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "79218a98": [
+   {
+    "name": "vehicle_dash_emissive_opaque",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "7b8c45df": [
+   {
+    "name": "envEffThickness0",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "7c98d207": [
+   {
+    "name": "vehicle_vehglass",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "84f7d5d9": [
+   {
+    "name": "BoundRadius",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "8a7a2bef": [
+   {
+    "name": "vehicle_licenseplate",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "8ad5a37d": [
+   {
+    "name": "plate01_n",
+    "sources": [
+     "codewalker:MetaNames.cs",
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "8b8582ac": [
+   {
+    "name": "translucency",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(original)",
+     "gta6re:runtime_names.txt(j)",
+     "gta6re:strings_gta6.txt",
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "8d2ad546": [
+   {
+    "name": "vit_decades_90s_10s_set_2",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(strings)",
+     "gta6re:strings_gta6.txt"
+    ]
+   }
+  ],
+  "8dc1631c": [
+   {
+    "name": "DetailTex",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "8e0d63ee": [
+   {
+    "name": "EmissiveTex",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "8e84df1f": [
+   {
+    "name": "depthbuffertex",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "90e8bb3f": [
+   {
+    "name": "vehicle_generic_carbon",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "92db11fb": [
+   {
+    "name": "SpecularMapIntensityMask",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "962db2b5": [
+   {
+    "name": "script_rt_dials_banshee",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "99ad6fc9": [
+   {
+    "name": "standard_vehicle_2lyr_tyre_inst",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "9efdaaa3": [
+   {
+    "name": "vehicle_genericmud_car",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "a1f60489": [
+   {
+    "name": "specular",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(dict)",
+     "gta6re:strings_gta6.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "a6f4cf58": [
+   {
+    "name": "DirtTex",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "a8fc76aa": [
+   {
+    "name": "banshee_badges_normal",
+    "sources": [
+     "gta5-fixture:texture-name",
+     "gta5-fixture:banshee.ytd-string"
+    ]
+   }
+  ],
+  "a98e2243": [
+   {
+    "name": "SpecularColor",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:strings_gta6.txt",
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "b1880b3b": [
+   {
+    "name": "FontOutlineColor",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:strings_gta6.txt",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "b3c19d6b": [
+   {
+    "name": "LicensePlateFontExtents",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "b51e2e8f": [
+   {
+    "name": "detailSettings",
+    "sources": [
+     "gta6re:psin_names.txt",
+     "gta6re:strings_gta6.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "b5fe3acb": [
+   {
+    "name": "fresnel",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(original)",
+     "gta6re:strings_gta6.txt",
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "ba539749": [
+   {
+    "name": "dinghyblack",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "bd71bdbf": [
+   {
+    "name": "windshield_wipermask",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "bfea3272": [
+   {
+    "name": "vehicle_generic_detail2",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "c0c2fe4c": [
+   {
+    "name": "diffusecolor2",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "c194ef36": [
+   {
+    "name": "DiffuseColor",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "c3dc4a69": [
+   {
+    "name": "banshee_detail",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "c3faac1f": [
+   {
+    "name": "banshee_badges",
+    "sources": [
+     "gta5-fixture:texture-name",
+     "gta5-fixture:banshee.ytd-string"
+    ]
+   }
+  ],
+  "c5cdbdd2": [
+   {
+    "name": "standard_vehicle_2lyr_wheel_inst",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "c6f46e79": [
+   {
+    "name": "SpecularTex",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "c788fa2a": [
+   {
+    "name": "envEffScale0",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "c8e8c282": [
+   {
+    "name": "DiffuseTex",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "c8fdc17d": [
+   {
+    "name": "vehicle_generic_tyrewall_spec",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "c93c43af": [
+   {
+    "name": "vehicle_generic_doorshut",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "c9866cc2": [
+   {
+    "name": "vehicle_vehglass_inner",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "ca0fc9ac": [
+   {
+    "name": "banshee_interior",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "ca3af504": [
+   {
+    "name": "FontNormalMap",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "ca4299e4": [
+   {
+    "name": "DetailSampler",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "ca588abf": [
+   {
+    "name": "FontTexture",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "cbc6c5b3": [
+   {
+    "name": "blendSoftness",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "gta6re:psin_names.txt",
+     "gta6re:strings_gta6.txt"
+    ]
+   }
+  ],
+  "d04e2161": [
+   {
+    "name": "vehicle_generic_tyrewall_dirt",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "d152de83": [
+   {
+    "name": "vehicle_generic_doorshut_normal",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "d5588afc": [
+   {
+    "name": "DamageSampler",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "d963b58b": [
+   {
+    "name": "vehicle_mesh",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "dac8f5e7": [
+   {
+    "name": "envEffTexTileUV",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "dba71fcc": [
+   {
+    "name": "matdiffusespecularrampenabled",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "dcb40a47": [
+   {
+    "name": "vehicle_generic_tyrewall_normal",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "de5db449": [
+   {
+    "name": "banshee_detail_dash_spec",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "df186a0e": [
+   {
+    "name": "damagetexture",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShaderParams.cs"
+    ]
+   }
+  ],
+  "e03e9169": [
+   {
+    "name": "vehicle_generic_alloy_silver_spec",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "e22025c8": [
+   {
+    "name": "plate01",
+    "sources": [
+     "codewalker:MetaNames.cs",
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "e297f9da": [
+   {
+    "name": "DiffuseColorTint",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "e44690bb": [
+   {
+    "name": "TrilinearWrap",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "e515a6e7": [
+   {
+    "name": "vehicle_lightsemissive",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "e549d61d": [
+   {
+    "name": "matwheelprevworldviewproj0",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "e9437406": [
+   {
+    "name": "HardAlphaBlend",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "ec1f8409": [
+   {
+    "name": "vehicle_generic_plate_font",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "ec247f19": [
+   {
+    "name": "DirtLevelMod",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "ed9932f5": [
+   {
+    "name": "vehicle_generic_int_objects",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "f08653a5": [
+   {
+    "name": "TintOverride",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "f1fe2b71": [
+   {
+    "name": "DiffuseSampler",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "f2fa116a": [
+   {
+    "name": "blank_normal",
+    "sources": [
+     "gta5-fixture:texture-name"
+    ]
+   }
+  ],
+  "f38696b0": [
+   {
+    "name": "tyreDeformParams2",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "f51adfe6": [
+   {
+    "name": "matWorldViewProj0",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "f6712b81": [
+   {
+    "name": "bumpiness",
+    "sources": [
+     "gta6re:sgd5_names.txt",
+     "gta6re:psin_names.txt",
+     "gta6re:hash_names.tsv(original)",
+     "gta6re:strings_gta6.txt",
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "f948e930": [
+   {
+    "name": "dimmerSetPacked",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "f9fb7331": [
+   {
+    "name": "vehicle_paint1",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ],
+  "fa9cc069": [
+   {
+    "name": "standard_vehicle_glass",
+    "sources": [
+     "gta6re:runtime_names.txt(j)"
+    ]
+   }
+  ],
+  "fb382d27": [
+   {
+    "name": "PuddleMaskScale",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)"
+    ]
+   }
+  ],
+  "fc82db6c": [
+   {
+    "name": "matWheelWorld0",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(param)"
+    ]
+   }
+  ],
+  "fdd796cf": [
+   {
+    "name": "TintPaletteSelector",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(param)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "ff11711d": [
+   {
+    "name": "specMapIntMask",
+    "sources": [
+     "gta6re:drawable_formats.md(param list)",
+     "codewalker:ShadersGen9Conversion.xml(legacy param)",
+     "codewalker:ShaderParams.cs",
+     "codewalker:MetaNames.cs"
+    ]
+   }
+  ],
+  "ffe6fbea": [
+   {
+    "name": "vehicle_badges",
+    "sources": [
+     "codewalker:ShadersGen9Conversion.xml(shader)",
+     "codewalker:strings.txt"
+    ]
+   }
+  ]
+ }
+}

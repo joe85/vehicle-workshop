@@ -1,0 +1,735 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
+import { Channel, invoke } from "@tauri-apps/api/core"
+import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
+import { getCurrentWebview } from "@tauri-apps/api/webview"
+import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, Search, Settings, Trash2, Upload, X } from "lucide-react"
+import { Stock, stockCategories } from "./Stock"
+import "./style.css"
+import { Gallery, views, type Angle } from "./Gallery"
+
+type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; source?:string; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
+type Dashboard = {runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
+type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
+const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
+const nameKey = (car:Vehicle) => "workshop.name."+(car.source?"import."+car.source:"package."+car.name)
+
+const installKey=(root:string,name:string)=>"workshop.installed."+JSON.stringify([root,name])
+
+function combineVehicles(rows:Vehicle[],root:string){
+  const cars=new Map<string,Vehicle>()
+  for(const row of rows.filter(c=>c.package)){
+    // Package creation predates a reinstall because Workshop parks the same folder.
+    if(row.installed){
+      const saved=Number(localStorage.getItem(installKey(root,row.name)))
+      cars.set(row.name,{...row,installed_at:Math.max(row.imported_at,Number.isFinite(saved)?saved:0)})
+    }else if(!cars.has(row.name))cars.set(row.name,row)
+  }
+  for(const source of rows.filter(c=>!c.package)){
+    const name=source.name+"_gta5"
+    const pkg=cars.get(name)
+    cars.set(name,{...(pkg??source),name,source:source.name,imported_at:source.imported_at||pkg?.imported_at||0,
+      image:source.image??pkg?.image??null,
+      dimensions:source.dimensions,
+      usePackageGallery:!source.image&&!!pkg?.image})
+  }
+  return [...cars.values()]
+}
+
+type ArchiveChoice = {options:[string,boolean][]; finish:(names:string[])=>void}
+
+function ImportChooser({options,finish}:ArchiveChoice){
+  const dialog=useRef<HTMLDialogElement>(null)
+  const available=options.filter(([,exists])=>!exists).map(([name])=>name)
+  const [checked,setChecked]=useState(()=>new Set(available))
+  const all=checked.size===available.length
+  useLayoutEffect(()=>{dialog.current?.showModal()},[])
+  return <dialog className="importChooser" ref={dialog} aria-labelledby="chooseVehicles"
+    onCancel={e=>{e.preventDefault();finish([])}}>
+    <article>
+      <h2 id="chooseVehicles">Choose vehicles to import</h2>
+      <div className="choiceSummary">
+        <span>{checked.size} of {options.length} selected</span>
+        {!!available.length&&<button onClick={()=>setChecked(new Set(all?[]:available))}>{all?"Clear all":"Select all"}</button>}
+      </div>
+      <div className="choiceRows">{options.map(([name,exists])=>
+        <label key={name}>
+          <input type="checkbox" disabled={exists} checked={checked.has(name)}
+            onChange={e=>{
+              const next=new Set(checked)
+              if(e.target.checked)next.add(name);else next.delete(name)
+              setChecked(next)
+            }}/>
+          <span>{name}</span>{exists&&<small>Already imported</small>}
+        </label>)}</div>
+      <div className="choiceActions">
+        <button onClick={()=>finish([])}>Cancel</button>
+        <button disabled={!checked.size} onClick={()=>finish(available.filter(n=>checked.has(n)))}><Upload size={17}/>Import</button>
+      </div>
+    </article>
+  </dialog>
+}
+
+function preventPageSelection(event:KeyboardEvent){
+  if(!(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="a") return
+  const target=event.target
+  if(target instanceof HTMLElement && (target.isContentEditable || target.matches("input,textarea"))) return
+  event.preventDefault()
+}
+
+// A temporary top-layer image can travel outside the dialog's scroll bounds.
+function expandCard(source:HTMLImageElement, dialog:HTMLDialogElement){
+  const stage=dialog.querySelector<HTMLElement>(".stage")
+  if(!stage || !source.complete || !source.naturalWidth || !source.showPopover) return
+  const start=source.getBoundingClientRect()
+  const end=stage.getBoundingClientRect()
+  if(!start.width || !end.width) return
+  const flight=source.cloneNode(false) as HTMLImageElement
+  flight.className="carFlight"
+  flight.alt=""
+  flight.popover="manual"
+  Object.assign(flight.style,{left:end.left+"px",top:end.top+"px",width:end.width+"px",height:end.height+"px"})
+  dialog.append(flight)
+  flight.showPopover()
+  const timing={duration:410,easing:"cubic-bezier(.2,.78,.18,1)"}
+  const motion=flight.animate([
+    {transform:`translate(${start.left-end.left}px,${start.top-end.top}px) scale(${start.width/end.width},${start.height/end.height})`,opacity:1},
+    {transform:"none",opacity:1,offset:.84},
+    {transform:"none",opacity:0}
+  ],timing)
+  const cleanup=()=>{flight.remove();motion.cancel()}
+  motion.onfinish=cleanup
+  return cleanup
+}
+
+const angleKey="workshop.gallery.angle"
+const rendererKey="workshop.gallery.renderer"
+type Renderer="auto"|"cpu"|"rust"
+function readRenderer():Renderer {
+  const saved=localStorage.getItem(rendererKey)
+  return saved==="cpu"||saved==="rust"?saved:"auto"
+}
+function RendererOptions(){
+  const [renderer,setRenderer]=useState(readRenderer)
+  const [failed,setFailed]=useState(false)
+  const save=(choice:Renderer)=>{
+    try{ localStorage.setItem(rendererKey,choice); setRenderer(choice); setFailed(false) }
+    catch{ setFailed(true) }
+  }
+  return <article>
+    <h3 id="rendererLabel">Preview renderer</h3>
+    <p>Applies to new previews. Use Regenerate previews in a vehicle’s gallery to refresh existing images.</p>
+    <div className="rendererChoices" role="radiogroup" aria-labelledby="rendererLabel">
+      <label><input type="radio" name="renderer" checked={renderer!=="rust"} onChange={()=>save("auto")}/>
+        <span>Cycles<small>Ray-traced lighting, reflections and shadows</small></span></label>
+      <label><input type="radio" name="renderer" checked={renderer==="rust"} onChange={()=>save("rust")}/>
+        <span>Rust<small>Lightweight previews with simpler lighting</small></span></label>
+    </div>
+    {renderer!=="rust"&&<label className="gpuChoice"><input type="checkbox" checked={renderer==="auto"}
+      onChange={e=>save(e.target.checked?"auto":"cpu")}/>Use a compatible GPU when available
+      <small>{renderer==="auto"?"Falls back to CPU automatically":"CPU only"}</small></label>}
+    {failed&&<p role="alert">Workshop could not save your renderer preference.</p>}
+  </article>
+}
+const readAngle=()=>views.find(v=>v.view===localStorage.getItem(angleKey))?.view??"quarter"
+
+function PreviewOptions({sample,angle,onChange}:{sample?:Vehicle;angle:Angle;onChange:(a:Angle)=>void}){
+  const [photos,setPhotos]=useState<Record<string,string>>({})
+  const installed=!sample?.source||!!sample.usePackageGallery
+  const name=installed?sample?.name:sample?.source
+  useEffect(()=>{
+    if(!name)return
+    let active=true
+    const urls:string[]=[]
+    setPhotos({})
+    for(const {view} of views){
+      invoke<ArrayBuffer>("gallery_image",{name,installed,view}).then(bytes=>{
+        if(!active)return
+        const url=URL.createObjectURL(new Blob([bytes],{type:"image/png"}))
+        urls.push(url)
+        setPhotos(prev=>({...prev,[view]:url}))
+      }).catch(()=>{}) // A single-image import still offers all four preferences.
+    }
+    return ()=>{active=false;urls.forEach(url=>URL.revokeObjectURL(url))}
+  },[name,installed])
+  return <article><h3 id="angleLabel">Gallery Preview</h3>
+    <p>Choose the view shown on vehicle cards and when you open a gallery.</p>
+    <div className="previewOptions" role="radiogroup" aria-labelledby="angleLabel">
+      {views.map(({view,label})=><label key={view}>
+        {photos[view]?<img src={photos[view]} alt=""/>:<div className="placeholder"><CarFront/></div>}
+        <span><input type="radio" name="previewAngle" checked={angle===view} onChange={()=>onChange(view)}/>{label}</span>
+      </label>)}
+    </div>
+  </article>
+}
+
+function Workshop(){
+  const [angle,setAngle]=useState<Angle>(readAngle)
+  const [motion,setMotion]=useState(()=>localStorage.getItem("workshop.motion")!=="off")
+  useLayoutEffect(()=>{
+    document.body.classList.toggle("motion",motion)
+  },[motion])
+  const [page,setPage]=useState<Page>("Import vehicle")
+  const [stockOpen,setStockOpen]=useState(false)
+  const [category,setCategory]=useState("")
+  function filterStock(value:string){
+    setCategory(value)
+    document.querySelector("main")?.scrollTo(0,0)
+  }
+  useLayoutEffect(()=>{
+    if(page==="Stock Vehicles"&&stockOpen)
+      document.querySelector('#stockCategories [aria-pressed="true"]')?.scrollIntoView({block:"nearest"})
+  },[page,stockOpen,category])
+  const [data,setData]=useState<Dashboard>()
+  const [collection,setCollection]=useState("")
+  const welcome=useRef<HTMLDialogElement>(null)
+  const [setupError,setSetupError]=useState("")
+  const [success,setSuccess]=useState("")
+  useEffect(()=>{
+    if(!success)return
+    const timer=window.setTimeout(()=>setSuccess(""),7000)
+    return ()=>window.clearTimeout(timer)
+  },[success])
+  function setupAction(label:string,command?:string){
+    void run(label,async()=>{
+      if(command)await invoke(command,{folder:data?.runner})
+      await refresh()
+    },setSetupError)
+  }
+  function finishWelcome(){
+    if(busy)return
+    try{localStorage.setItem("workshop.welcome.v1","done")}catch{}
+    welcome.current?.close()
+  }
+  const [query,setQuery]=useState("")
+  const [drag,setDrag]=useState(false)
+  const [busy,setBusy]=useState("")
+  const [choice,setChoice]=useState<ArchiveChoice>()
+  const [error,setError]=useState("")
+  const [importError,setImportError]=useState("")
+  const [vehicleError,setVehicleError]=useState<{name:string;message:string}>()
+  const [selection,select]=useState<string>()
+  const [names,setNames]=useState<Record<string,string>>({})
+  const [draft,setDraft]=useState<string|null>(null)
+  const title=(car:Vehicle)=>names[nameKey(car)] || defaultTitle(car)
+  function rename(car:Vehicle, value:string){
+    const key=nameKey(car)
+    const alias=value.trim()===defaultTitle(car)?"":value.trim()
+    try{
+      if(alias) localStorage.setItem(key,alias)
+      else localStorage.removeItem(key)
+      setNames(prev=>({...prev,[key]:alias}))
+      setDraft(null)
+      setVehicleError(undefined)
+    }catch{
+      setVehicleError({name:car.name,message:"Workshop could not save the display name on this device."})
+    }
+  }
+  const lock=useRef(false)
+  const cars=data?.cars??[]
+  const installed=cars.filter(c=>c.installed)
+  const selected=cars.find(c=>c.name===selection)
+  const [confirmRemoval,setConfirmRemoval]=useState(false)
+  const deleteDialog=useRef<HTMLDialogElement>(null)
+  const replaceGallery=useRef<HTMLDialogElement>(null)
+  const [deleting,setDeleting]=useState(false)
+  const [changing,setChanging]=useState("")
+  const [stages,setStages]=useState<Record<string,string>>({})
+  const [prepErrors,setPrepErrors]=useState<Record<string,string>>({})
+  const preparations=useRef(new Map<string,Promise<string>>())
+  const prepQueue=useRef(Promise.resolve())
+  const activePrep=useRef<Promise<string>|null>(null)
+  const cancelling=useRef<string|null>(null)
+  const activePreview=useRef<string|null>(null)
+  const deletionGate=useRef<Promise<void>|null>(null)
+  const [queue,setQueue]=useState<QueueItem[]>([])
+  function syncQueue(){
+    const items:QueueItem[]=[]
+    for(const [name,task] of preparations.current){
+      items.push({name,kind:"Preparation",running:activePrep.current===task})
+    }
+    for(const source of pending.current.keys()){
+      items.push({name:source+"_gta5",kind:"Preview",running:activePreview.current===source})
+    }
+    setQueue(items)
+  }
+  function stage(name:string,text:string){
+    setStages(prev=>({...prev,[name]:text}))
+  }
+  async function packageJob(root:string,name:string,action:"prepare"|"install"|"uninstall"|"delete"){
+    const progress=new Channel<string>()
+    progress.onmessage=message=>{if(cancelling.current!==name)stage(name,message)}
+    await invoke<void>("change_package",{root,name,action,progress})
+    if(action==="prepare")return
+    try{
+      if(action==="install")localStorage.setItem(installKey(root,name),String(Date.now()))
+      else localStorage.removeItem(installKey(root,name))
+    }catch{ /* A successful install can still use the package folder date. */ }
+  }
+  function prepare(car:Vehicle,root:string){
+    const name=car.name
+    if(car.package||car.missing.length||preparations.current.has(name))return
+    setPrepErrors(prev=>({...prev,[name]:""}))
+    const task:Promise<string>=prepQueue.current.then(async()=>{
+      while(deletionGate.current)await deletionGate.current
+      if(preparations.current.get(name)!==task)return ""
+      activePrep.current=task
+      syncQueue()
+      stage(name,"Preparing vehicle")
+      try{
+        await packageJob(root,name,"prepare")
+        stage(name,"Ready to install")
+        return ""
+      }catch(e){
+        if(cancelling.current===name)return ""
+        stage(name,"Preparation failed")
+        setPrepErrors(prev=>({...prev,[name]:String(e)}))
+        return String(e)
+      }finally{preparations.current.delete(name);activePrep.current=null;syncQueue()}
+    })
+    preparations.current.set(name,task)
+    syncQueue()
+    prepQueue.current=task.then(()=>{})
+  }
+  const previewQueue=useRef(Promise.resolve())
+  const pending=useRef(new Map<string,Promise<void>>())
+  const [rendering,setRendering]=useState("")
+  const [previewErrors,setPreviewErrors]=useState<Record<string,string>>({})
+  const matches=(c:Vehicle)=>(title(c)+" "+c.name).toLowerCase().includes(query.trim().toLowerCase())
+  async function refresh():Promise<Dashboard>{
+    const view=readAngle()
+    const state=await invoke<Dashboard>("scan",{view})
+    if(view!==readAngle())return refresh()
+    state.cars=combineVehicles(state.cars,state.root)
+    setNames(Object.fromEntries(state.cars.map(c=>[nameKey(c),localStorage.getItem(nameKey(c))??localStorage.getItem("workshop.name.package."+c.name)??""])))
+    setData(state)
+    return state
+  }
+  // Imports open immediately. Reopening an older import also fills in a missing preview.
+  // Keep preview jobs serialized even when the dialog closes mid-render.
+  const previewSource=data?.previews && selected && (!selected.image||rendering===selected.source) && !selected.missing.length ? selected.source : undefined
+  function queuePreview(name:string){
+    if(pending.current.has(name))return
+    setPreviewErrors(prev=>({...prev,[name]:""}))
+    const task:Promise<void>=previewQueue.current.then(async()=>{
+      while(deletionGate.current)await deletionGate.current
+      if(pending.current.get(name)!==task)return
+      activePreview.current=name
+      syncQueue()
+      setRendering(name)
+      try{
+        await invoke("render_preview",{name,renderer:readRenderer()})
+        await refresh()
+      }catch(e){
+        if(cancelling.current!==name+"_gta5")setPreviewErrors(prev=>({...prev,[name]:String(e)}))
+      }finally{
+        pending.current.delete(name)
+        activePreview.current=null
+        syncQueue()
+        setRendering("")
+      }
+    })
+    previewQueue.current=task
+    pending.current.set(name,task)
+    syncQueue()
+  }
+  useEffect(()=>{if(previewSource)queuePreview(previewSource)},[previewSource])
+  async function run(label:string,action:()=>Promise<void>,report:(message:string)=>void=setError){
+    if(lock.current)return
+    lock.current=true;setBusy(label);report("")
+    try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
+  }
+  function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
+  function changePackage(car:Vehicle){
+    if(!data)return
+    if(car.installed&&!confirmRemoval){setConfirmRemoval(true);return}
+    void run(car.installed?"Uninstalling…":"Installing…",async()=>{
+      setConfirmRemoval(false)
+      setSuccess("")
+      setChanging(car.name)
+      try{
+        const failure=await preparations.current.get(car.name)
+        if(failure)return
+        setPrepErrors(prev=>({...prev,[car.name]:""}))
+        stage(car.name,"Checking vehicle files")
+        await packageJob(data.root,car.name,car.installed?"uninstall":"install")
+        const current=await refresh()
+        if(!car.installed){
+          if(current.root!==data.root||!current.cars.some(c=>c.name===car.name&&c.installed))
+            throw new Error("Workshop couldn't confirm the installation. Refresh Installed vehicles.")
+          setSuccess(title(car)+" installed · Spawn as "+car.name)
+        }
+      }finally{setChanging("");stage(car.name,"")}
+    },message=>setVehicleError({name:car.name,message}))
+  }
+  function deleteVehicle(car:Vehicle){
+    if(!data)return
+    void run("Deleting…",async()=>{
+      setDeleting(true)
+      cancelling.current=car.name
+      let resume!:()=>void
+      deletionGate.current=new Promise<void>(resolve=>{resume=resolve})
+      try{
+        await invoke("cancel_vehicle_jobs",{name:car.name})
+        // Wait for cancelled workers to release files. Only an installed
+        // vehicle can also appear in another preparation's fleet snapshot.
+        const prep=activePrep.current
+        await Promise.all([car.installed||prep===preparations.current.get(car.name)?prep:null,
+          car.source&&activePreview.current===car.source&&pending.current.get(car.source)])
+        if(data.packaging)await packageJob(data.root,car.name,"delete")
+        else await invoke("remove_import",{name:car.source})
+        preparations.current.delete(car.name)
+        if(car.source)pending.current.delete(car.source)
+        syncQueue()
+        select(undefined)
+        localStorage.removeItem("workshop.name.package."+car.name)
+        if(car.source)localStorage.removeItem("workshop.name.import."+car.source)
+        setStages(prev=>{const next={...prev};delete next[car.name];return next})
+        setPrepErrors(prev=>{const next={...prev};delete next[car.name];return next})
+        setPreviewErrors(prev=>{const next={...prev};if(car.source)delete next[car.source];return next})
+        await refresh()
+      }finally{
+        cancelling.current=null
+        deletionGate.current=null
+        resume()
+        setDeleting(false)
+        deleteDialog.current?.close()
+      }
+    },message=>setVehicleError({name:car.name,message}))
+  }
+  function load(path?:string){
+    void run("Opening archive",async()=>{
+      const zip=path??await invoke<string|null>("choose",{folder:false})
+      if(!zip)return
+      navigate("Import vehicle")
+      setBusy("Finding vehicles…")
+      const options=await invoke<[string,boolean][]>("inspect_archive",{path:zip})
+      const names=options.length===1?[options[0][0]]:await new Promise<string[]>(resolve=>{
+        setChoice({options,finish:names=>{setChoice(undefined);resolve(names)}})
+      })
+      setBusy("Importing vehicles…")
+      const added=await invoke<string[]>("import_selected",{names})
+      if(!added.length)return
+      const state=await refresh()
+      for(const name of added){
+        const imported=state.cars.find(c=>c.source===name)
+        if(!imported)continue
+        if(state.packaging)prepare(imported,state.root)
+        if(state.previews&&!imported.missing.length)queuePreview(name)
+        if(added.length===1)select(imported.name)
+      }
+    },setImportError)
+  }
+  useEffect(()=>{
+    let firstLaunch=true
+    try{firstLaunch=localStorage.getItem("workshop.welcome.v1")!=="done"}catch{}
+    if(firstLaunch)welcome.current?.showModal()
+    void refresh().catch(e=>{setError(String(e));setSetupError(String(e))})
+    window.addEventListener("keydown",preventPageSelection,true)
+    const off=getCurrentWebview().onDragDropEvent(({payload})=>{
+      if(welcome.current?.open)return
+      setDrag(payload.type==="enter"||payload.type==="over")
+      if(payload.type==="drop"){
+        if(payload.paths.length===1)load(payload.paths[0])
+        else if(!lock.current){
+          navigate("Import vehicle")
+          setImportError("Drop one ZIP, 7z or RAR archive at a time.")
+        }
+      }
+    })
+    return ()=>{
+      window.removeEventListener("keydown",preventPageSelection,true)
+      void off.then(fn=>fn())
+    }
+  },[])
+  const dialog=useRef<HTMLDialogElement>(null)
+  const origin=useRef<HTMLImageElement|null>(null)
+  useLayoutEffect(()=>{
+    setDraft(null)
+    setConfirmRemoval(false)
+    const source=origin.current
+    origin.current=null
+    if(selection && dialog.current) {
+      dialog.current.showModal()
+      dialog.current.scrollTo(0,0)
+      if(source && motion) return expandCard(source, dialog.current)
+    } else dialog.current?.close()
+  },[selection])
+  const nav=[["Import vehicle",Upload],["All Vehicles",LayoutGrid],["Installed vehicles",CarFront],["Stock Vehicles",Library],["Settings",Settings]] as const
+  const visible=(page==="All Vehicles"?cars:installed).filter(matches)
+  const running=queue.filter(item=>item.running)
+  const waiting=queue.filter(item=>!item.running)
+  function taskList(label:string,items:QueueItem[]){
+    if(!items.length)return null
+    return <section className="taskGroup">
+      <h3>{label} <span>{items.length}</span></h3>
+      {items.map(({name,kind,running})=>{
+        const car=cars.find(c=>c.name===name)
+        const preview=kind==="Preview"
+        const status=running?(preview?"Rendering previews…":stages[name]||"Preparing vehicle…"):"Queued"
+        return <button className="taskRow" key={kind+name} disabled={!car||!!busy}
+          onClick={()=>select(name)}>
+          <span className="taskIcon">{preview?<Camera size={21}/>:<Package size={21}/>}</span>
+          <span className="taskName"><strong>{car?title(car):name}</strong><small>{kind} · {name}</small></span>
+          <span className={running?"taskStatus working":"taskStatus"}>
+            {running?<LoaderCircle className="spin" size={17}/>:<Clock3 size={16}/>}{status}
+          </span>
+          <ChevronRight size={17}/>
+        </button>
+      })}
+    </section>
+  }
+  const dateKey=page==="All Vehicles"?"imported_at":"installed_at"
+  visible.sort((a,b)=>(b[dateKey]??0)-(a[dateKey]??0)||a.name.localeCompare(b.name))
+  function thumbnail(c:Vehicle){
+    if(c.image&&rendering!==c.source)return <img src={c.image} alt=""/>
+    if(!data?.previews||!c.source||c.missing.length)return <div className="placeholder"><CarFront size={60} strokeWidth={1.1}/></div>
+    const active=rendering===c.source
+    const queued=pending.current.has(c.source)
+    return <span className="placeholder renderCard" role="status">
+      {active||queued?<LoaderCircle className="spin" size={32}/>:<CarFront size={36}/>}
+      {active?"Rendering previews…":queued?"Preview queued…":previewErrors[c.source]?"Preview failed · Open to retry":"Open to render previews"}
+    </span>
+  }
+  const cards=(list:Vehicle[])=><div className="grid">{list.map(c=>
+    <button className="card" key={c.folder} onClick={e=>{
+      origin.current=e.currentTarget.querySelector("img")
+      select(c.name)
+    }}>
+      {thumbnail(c)}
+      <span className="info"><strong>{title(c)}</strong><ChevronRight size={18}/>
+        <small><i className={c.missing.length||prepErrors[c.name]?"warn":c.installed?"green":"gold"}/>{stages[c.name]||(changing===c.name?busy:c.missing.length?"Missing files":c.installed?"Installed":c.package?"Not installed":"Imported")}<em/>{c.name}</small></span>
+    </button>)}</div>
+  const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label="Dismiss"><X size={17}/></button></div>
+  const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
+  const toast=success&&<div className="installedToast" role="status"><CheckCheck size={22}/><strong>{success}</strong>
+    <button onClick={()=>setSuccess("")} aria-label="Dismiss installation notice"><X size={17}/></button></div>
+  return <><aside>
+    <div className="brand"><img src="/garage.svg" alt=""/><strong>Vehicle Workshop</strong><span>VI Vehicle Manager</span></div>
+    <nav>{nav.map(([label,Icon])=>label==="Stock Vehicles"?
+      <div key={label} className="stockNav">
+        <button className={page===label?"active":""} aria-expanded={page===label&&stockOpen}
+          aria-controls="stockCategories" onClick={()=>{
+            if(page!==label){navigate(label);setStockOpen(true)}
+            else setStockOpen(open=>!open)
+          }}>
+          <Icon size={21}/>{label}<ChevronRight className="stockArrow" size={18}/>
+        </button>
+        <div id="stockCategories" hidden={page!==label||!stockOpen}>
+          {stockCategories.map(({value,label,count})=>
+            <button key={value} aria-pressed={category===value} onClick={()=>filterStock(value)}>
+              {label}<span>{count}</span>
+            </button>)}
+        </div>
+      </div>:
+      <button key={label} onClick={()=>navigate(label)} className={page===label?"active":""}>
+        <Icon size={21}/>{label}{label==="All Vehicles"?<b>{cars.length}</b>:label==="Installed vehicles"&&<b>{installed.length}</b>}
+      </button>)}</nav>
+    <nav className="queueNav" aria-label="Background tasks">
+      <button className={page==="Queue"?"active":""} aria-current={page==="Queue"?"page":undefined}
+        onClick={()=>navigate("Queue")}>
+        {running.length?<LoaderCircle className="spin" size={21}/>:<ListOrdered size={21}/>}
+        Queue{!!queue.length&&<b>{queue.length}</b>}
+      </button>
+    </nav>
+    <footer>Vehicle Workshop <span>v0.1.0</span></footer>
+  </aside>
+  <main>
+    {!selected&&notice(error,()=>setError(""))}
+    {!selected&&page==="Import vehicle"&&notice(importError,()=>setImportError(""))}
+    {page==="Queue"?<section className="queuePage">
+      <h2>Queue</h2>
+      <p role="status">{queue.length?running.length+" running · "+waiting.length+" waiting":"No background tasks"}</p>
+      {taskList("In progress",running)}
+      {taskList("Waiting",waiting)}
+      {!queue.length&&<article className="emptyQueue">
+        <CheckCheck size={38} strokeWidth={1.6}/>
+        <h3>Queue is empty</h3>
+        <p>Preview renders and vehicle preparation will appear here when you import a vehicle.</p>
+        <button className="outline" onClick={()=>navigate("Import vehicle")}><Upload size={17}/>Import vehicle</button>
+      </article>}
+    </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
+      <h2>Settings</h2>
+      <article><h3>VODKA and VISE</h3><p>{data?.runner?data.launcher?"VISE detected":"VISE unavailable":"VODKA folder needed"}</p>
+        <code>{data?.runner}</code>
+        <button className="outline" disabled={!!busy} onClick={()=>{setSetupError("");welcome.current?.showModal()}}>Open setup</button>
+      </article>
+      <article><h3>GTA VI game files</h3><p>Workshop reads local registration data from GTA VI 1.0.2.1.</p>
+        <button className="outline" disabled={!!busy} onClick={()=>run("Choosing game",async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>Choose game folder</button></article>
+      <article><h3>Conversion</h3><p>VISE packaging {data?.packaging?"available":"unavailable"} · Gallery rendering {data?.previews?"available":"unavailable"}</p></article>
+      <RendererOptions/>
+      <PreviewOptions sample={cars.find(c=>c.image&&c.package)??cars.find(c=>c.image)} angle={angle} onChange={view=>{
+        try{
+          localStorage.setItem(angleKey,view)
+          setAngle(view)
+          void refresh().catch(e=>setError(String(e)))
+        }catch{setError("Workshop could not save the gallery preference.")}
+      }}/>
+      <article><label className="motionSetting"><input type="checkbox" checked={motion}
+        onChange={e=>{setMotion(e.target.checked);localStorage.setItem("workshop.motion",e.target.checked?"on":"off")}}/>
+        Animate vehicle previews</label></article>
+      <article><h3>VISE vehicles folder</h3><p>{data?.launcher===data?.root?data?.manual?"Using the selected VODKA installation.":"Using your regular VODKA launcher.":data?.launcher?"Custom folder active. VODKA vehicles folder is "+data.launcher:"Regular launcher unavailable. Check VODKA and the VISE streaming plugin."}</p>
+        <code>{data?.root}</code><button className="outline" onClick={()=>run("Choosing folder",async()=>{await invoke("choose",{folder:true});await refresh()})}><FolderOpen size={18}/>Choose folder</button>
+        {data?.launcher && data.root!==data.launcher && <button className="outline" disabled={!!busy} onClick={()=>run("Detecting launcher",async()=>{await invoke("use_launcher");await refresh()})}>Use regular launcher</button>}
+      </article>
+      {data?.launcher && data.launcher===data.root && <article><h3>Install a prepared collection</h3>
+        <p>Close the game and launcher. Choose a trusted Workshop mods folder with vehicles and registration. Requires an empty VISE stream folder.</p>
+        <button className="outline" disabled={!!busy} onClick={()=>run("Installing collection...",async()=>{
+          setSuccess("")
+          setCollection("")
+          const count=await invoke<number|null>("install_collection",{root:data.root})
+          if(count!==null){
+            const current=await refresh()
+            if(current.root!==data.root||current.cars.filter(c=>c.installed).length<count)throw new Error("Check Installed vehicles to confirm this collection.")
+            setCollection("Installed "+count+" vehicles. Start VODKA normally.")
+            setSuccess(count+" vehicles installed in VODKA")
+          }
+        })}>Install collection</button>
+        {collection&&<p role="status">{collection}</p>}
+      </article>}
+      <article><h3>Import library</h3><p>Extracted source files and previews stay separate from your game.</p><code>{data?.library}</code></article>
+      <article><details><summary>Stock photo reader · Third-party notices</summary><pre style={{whiteSpace:"pre-wrap"}}>{pictureNotices}</pre></details></article>
+    </>:<>
+    {page==="Import vehicle"&&<section className="hero">
+      <div className="drop">
+        {busy?<LoaderCircle className="spin" size={54}/>:<Upload size={58} strokeWidth={1.65}/>}
+        <h1>{busy||"Drop a ZIP, 7z or RAR here"}</h1>
+        <button disabled={!!busy} className="outline" onClick={()=>load()}>Browse files</button>
+        <p>GTA V add-on RPF or loose vehicle files.</p>
+      </div>
+      <div className="art"><div className="neon">Import A Vehicle</div>
+        <div className="caption"><strong>READY TO IMPORT</strong><span>Local library · No game files changed</span></div>
+      </div>
+    </section>}
+    {page==="Import vehicle"&&cars.some(c=>c.source&&!c.installed)&&<>
+      <div className="bar"><h2>Imports</h2></div>{cards(cars.filter(c=>c.source&&!c.installed))}
+    </>}
+    <div className="bar"><h2>{page==="All Vehicles"?page:"Installed vehicles"}</h2>
+      <label><Search size={18}/><input aria-label={page==="All Vehicles"?"Search all vehicles":"Search installed vehicles"} placeholder="Search vehicles..." value={query} onChange={e=>setQuery(e.target.value)}/></label>
+      <button className="refresh" title="Refresh from disk" aria-label="Refresh from disk" onClick={()=>run("Refreshing",async()=>{await refresh()})}><RefreshCw size={17}/></button>
+      {page==="Import vehicle"&&<button className="outline" onClick={()=>{setPage("Installed vehicles");document.querySelector("main")?.scrollTo(0,0)}}>View all <ChevronRight size={16}/></button>}
+    </div>
+    {data&&!data.packaging&&<p>To install vehicles, go to Settings → GTA VI game files and choose your GTA VI 1.0.2.1 folder.</p>}
+    {data?.packaging&&!data.online&&<p>Vehicles folder unavailable. Choose the VISE folder in Settings.</p>}
+    {visible.length?cards(visible.slice(0,page==="Import vehicle"?3:undefined)):<p>{data?"No matching vehicles.":"Reading packages…"}</p>}
+    </>}
+  </main>
+  {choice&&<ImportChooser {...choice}/>}
+  <dialog className="details" ref={dialog} aria-label={selected?title(selected):undefined}
+    onCancel={e=>{if(deleting)e.preventDefault();else if(draft!==null && e.target===e.currentTarget){e.preventDefault();setDraft(null)}}}
+    onClose={e=>{if(e.target===e.currentTarget)select(undefined)}}>
+    {selected&&<>
+      {toast}
+      <button className="close" aria-label="Close" onClick={()=>select(undefined)}><X/></button>
+      <article>
+        {draft===null?<div className="vehicleTitle">
+          <h2 title={title(selected)}>{title(selected)}</h2>
+          <button className="editName" onClick={()=>setDraft(title(selected))}><Pencil size={16}/>Edit name</button>
+          {data?.previews&&selected.source&&selected.image&&!selected.missing.length&&!confirmRemoval&&
+            <button className="editName" title="Regenerate previews" aria-label="Regenerate previews"
+              disabled={!!busy||pending.current.has(selected.source)} onClick={()=>replaceGallery.current?.showModal()}>
+              <RefreshCw size={16} className={pending.current.has(selected.source)?"spin":""}/>
+            </button>}
+          {!confirmRemoval&&<button className="deleteVehicle" disabled={!!busy||(!!selected.package&&(!data?.online||!data?.packaging))}
+            onClick={()=>deleteDialog.current?.showModal()}><Trash2 size={16}/>Delete</button>}
+          {confirmRemoval&&<button className="cancelRemoval" onClick={()=>setConfirmRemoval(false)}>Cancel</button>}
+          {data?.packaging&&<button className={selected.installed?"outline action remove":"action install"}
+            disabled={!!busy||!data?.online||(!selected.installed&&!!selected.missing.length)}
+            onClick={()=>changePackage(selected)}>
+            {changing===selected.name?<><LoaderCircle className="spin" size={17}/>{busy}</>:selected.installed?confirmRemoval?"Confirm uninstall":"Uninstall":"Install"}
+          </button>}
+        </div>:<form className="vehicleTitle" onSubmit={e=>{e.preventDefault();rename(selected,draft)}}>
+          <input aria-label="Display name" autoFocus onFocus={e=>e.target.select()} maxLength={80}
+            value={draft} onChange={e=>setDraft(e.target.value)}/>
+          <button className="outline" disabled={!draft.trim()}>Save</button>
+          <button type="button" onClick={()=>setDraft(null)}>Cancel</button>
+          {names[nameKey(selected)]&&<button type="button" onClick={()=>rename(selected,"")}>Reset name</button>}
+        </form>}
+        <p>{confirmRemoval?"Remove from VISE? The package will be saved for reinstall.":!data?.packaging?selected.name:!data.online?"Select a VISE vehicles folder in Settings.":(selected.installed?"Installed":"Not installed")+" · "+selected.name}</p>
+        {(preparing||changing===selected.name)&&<div className="packageStage" role="status">
+          <LoaderCircle className="spin" size={16}/>
+          {stages[selected.name]||"Waiting to install…"}
+        </div>}
+        {prepErrors[selected.name]&&<div role="alert">{prepErrors[selected.name]}</div>}
+        {selected.image&&selected.source&&previewErrors[selected.source]&&<div role="alert">{previewErrors[selected.source]}</div>}
+        {vehicleError?.name===selected.name&&notice(vehicleError.message,()=>setVehicleError(undefined))}
+        {previewSource ? previewErrors[previewSource]
+          ? <div role="alert">{previewErrors[previewSource]} Reopen this vehicle to retry.</div>
+          : <div className="gallery">
+              <div className="stage rendering" role="status"><LoaderCircle className="spin" size={36}/>
+                {rendering===previewSource?"Rendering previews…":"Preview queued…"}
+              </div>
+              <div className="angles pending" aria-hidden="true"><div/><div/><div/></div>
+            </div>
+          : !selected.image&&!data?.previews?null:<Gallery key={selected.name} preferred={angle} car={{name:selected.usePackageGallery?selected.name:selected.source??selected.name,
+              installed:!selected.source||!!selected.usePackageGallery,image:selected.image}} title={title(selected)}/>}
+        {selected.dimensions && <p className="measurements" title="Approximate dimensions of the visible model">
+          Length {selected.dimensions.metres[1].toFixed(2)} m · {selected.dimensions.kind==="aircraft"?"Span":"Width"} {selected.dimensions.metres[0].toFixed(2)} m · Height {selected.dimensions.metres[2].toFixed(2)} m
+        </p>}
+        <h2 className="fileHeader">{selected.installed?"Installed files":selected.package?"Saved package":"Source files"}</h2>
+        {selected.missing.length>0&&<p className="missing">Missing {selected.missing.join(", ")}</p>}
+        <code>{selected.folder}</code>
+        <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
+      </article>
+      <dialog className="deleteDialog" ref={replaceGallery} aria-labelledby="replaceTitle">
+        <article>
+          <h2 id="replaceTitle">Regenerate previews?</h2>
+          <p>Workshop will replace all four gallery views for {title(selected)}. This includes any saved Blender renders. Your installed vehicle will stay unchanged.</p>
+          <div className="choiceActions">
+            <button onClick={()=>replaceGallery.current?.close()}>Cancel</button>
+            <button onClick={()=>{replaceGallery.current?.close();if(selected.source)queuePreview(selected.source)}}>Regenerate</button>
+          </div>
+        </article>
+      </dialog>
+      <dialog className="deleteDialog" ref={deleteDialog} aria-labelledby="deleteTitle"
+        onCancel={e=>{if(deleting)e.preventDefault()}}>
+        <article>
+          <h2 id="deleteTitle">Delete {title(selected)}?</h2>
+          <p>{selected.installed?"Workshop will uninstall "+selected.name+" from VISE. ":""}This permanently removes the imported files, previews, converted package and saved name. Your original archive will stay untouched.</p>
+          <p>This cannot be undone.</p>
+          {deleting&&<p role="status">{activePrep.current===preparations.current.get(selected.name)||activePreview.current===selected.source?"Stopping vehicle jobs…":"Removing vehicle…"}</p>}
+          <div className="choiceActions">
+            <button disabled={deleting} onClick={()=>deleteDialog.current?.close()}>Cancel</button>
+            <button disabled={deleting} onClick={()=>deleteVehicle(selected)}>
+              {deleting?<LoaderCircle className="spin" size={17}/>:<Trash2 size={17}/>}
+              {deleting?"Deleting…":"Delete permanently"}
+            </button>
+          </div>
+        </article>
+      </dialog>
+    </>}
+  </dialog>
+  {!selected&&toast}
+  <dialog className="welcome" ref={welcome} aria-labelledby="welcomeTitle" onCancel={e=>{e.preventDefault();finishWelcome()}}>
+    <header><img src="/garage.svg" alt=""/><h1 id="welcomeTitle">Welcome to Vehicle Workshop</h1>
+      <p>Get ready to bring your vehicles into GTA VI.</p></header>
+    <article>
+      {!data?<p>Checking your installation…</p>:<>
+        <div className="setupLine"><strong>VODKA</strong><span>{data.runner?data.manual?"Selected":"Detected":"Folder needed"}</span></div>
+        {data.runner?<code>{data.runner}</code>:<p>Choose the installation folder containing vodka.exe.</p>}
+        <div className="setupActions">
+          <button className="outline" disabled={!!busy} onClick={()=>setupAction("Choosing folder…","choose_runner")}><FolderOpen size={17}/>{data.runner?"Change folder":"Locate VODKA"}</button>
+          {data.manual&&<button disabled={!!busy} onClick={()=>setupAction("Detecting…","use_launcher")}>Use launcher settings</button>}
+        </div>
+        {data.manual&&<p>Workshop will use this folder. Select the same runner in your VODKA launcher.</p>}
+        {data.runner&&<>
+          <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
+          {data.launcher?<p>{data.root===data.launcher?"Vehicle streaming is available.":"A custom vehicles folder is active. Review it in Settings."}</p>:<>
+            <p>Close VODKA and its launcher. Workshop will download VISE 0.9.0 from GitHub, verify it and run its installer with the VISE menu in the folder above.</p>
+            <button className="setupPrimary" disabled={!!busy} onClick={()=>setupAction("Installing VISE…","install_vise")}>Download &amp; install VISE</button>
+          </>}
+        </>}
+      </>}
+      {busy&&<p role="status"><LoaderCircle className="spin" size={16}/> {busy}</p>}
+      {notice(setupError,()=>setSetupError(""))}
+      <footer><button disabled={!!busy} onClick={()=>setupAction("Checking…")}><RefreshCw size={16}/>Check again</button>
+        <button className={data?.launcher?"setupPrimary":"outline"} disabled={!!busy} onClick={finishWelcome}>{data?.launcher?"Open Workshop":"Skip for now"}<ChevronRight size={16}/></button>
+      </footer>
+    </article>
+  </dialog>
+  {drag&&<div className="overlay"><Upload size={60}/>Drop a ZIP, 7z or RAR here</div>}
+  </>
+}
+
+createRoot(document.getElementById("root")!).render(<Workshop/>)

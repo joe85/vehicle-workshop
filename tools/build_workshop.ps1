@@ -1,0 +1,53 @@
+[CmdletBinding()]
+param([switch]$SkipNpmInstall, [string]$CyclesDirectory)
+$ErrorActionPreference = 'Stop'
+function Invoke-WorkshopBuildStep {
+    param([string]$Program, [string[]]$Arguments)
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program $Arguments failed ($LASTEXITCODE)" }
+}
+$previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+Push-Location (Split-Path $PSScriptRoot -Parent)
+try {
+    $root = (Get-Location).Path
+    # Keep developer home paths out of distributed Rust panic messages and PE debug directories.
+    $flags = @("--remap-path-prefix=$env:USERPROFILE=~", '-Clink-arg=/PDBALTPATH:%_PDB%')
+    if ($previousFlags) { $flags = @($previousFlags) + $flags }
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+    $cli = Join-Path $root 'target'
+    if (!$CyclesDirectory) {
+        Invoke-WorkshopBuildStep pwsh @('-NoProfile','-File',"$PSScriptRoot/cycles/build.ps1")
+        $CyclesDirectory = "$cli/release/cycles"
+    }
+    foreach ($file in 'cycles.exe','color/config.ocio','OpenImageDenoise_device_cpu.dll','NOTICE') {
+        if (!(Test-Path -LiteralPath "$CyclesDirectory/$file")) { throw "Missing Cycles file $file" }
+    }
+    $app = Join-Path $root 'workshop/src-tauri/target'
+    Invoke-WorkshopBuildStep cargo @('build','--release','--locked','--target-dir',$cli)
+    Invoke-WorkshopBuildStep cargo @('test','--release','--locked','--workspace','--target-dir',$cli)
+    Push-Location workshop
+    try {
+        if (!$SkipNpmInstall) { Invoke-WorkshopBuildStep npm.cmd @('ci','--no-audit','--no-fund') }
+        Invoke-WorkshopBuildStep npm.cmd @('run','build')
+        $flags = @('--release','--locked','--features','tauri/custom-protocol','--manifest-path','src-tauri/Cargo.toml','--target-dir',$app)
+        Invoke-WorkshopBuildStep cargo (@('build') + $flags)
+        Invoke-WorkshopBuildStep cargo (@('test') + $flags)
+    } finally { Pop-Location }
+    $output = Join-Path $root ('work/dist/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    $folder = (New-Item -ItemType Directory -Path "$output/Vehicle Workshop").FullName
+    Copy-Item -LiteralPath $CyclesDirectory -Destination "$folder/cycles" -Recurse
+    Copy-Item -LiteralPath "$cli/release/rageconv.exe","$app/release/vehicle-workshop.exe" -Destination $folder
+    foreach ($dir in @('rageconv/materials/data','rageconv/validate/data','rageconv/gta6/data')) {
+        if (Test-Path -LiteralPath $dir) {
+            New-Item -ItemType Directory -Path "$folder/$dir" | Out-Null
+            Get-ChildItem -LiteralPath $dir -File | Where-Object Extension -in '.json','.txt' |
+                Copy-Item -Destination "$folder/$dir"
+        }
+    }
+    Copy-Item -LiteralPath 'MESHOPTIMIZER-LICENSE.md','workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md' -Destination $folder
+    $zip = "$output/Vehicle-Workshop-windows-x64.zip"
+    Compress-Archive -LiteralPath $folder -DestinationPath $zip
+    (Get-FileHash -LiteralPath $zip).Hash + '  Vehicle-Workshop-windows-x64.zip' |
+        Set-Content -Encoding ascii -Path "$zip.sha256"
+    Write-Output $zip
+} finally { $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags; Pop-Location }

@@ -1,0 +1,294 @@
+//! Copy the native component family while filtering optional donor body panels.
+use super::*;
+
+type Ids = HashMap<u32, u32>;
+fn remap(d: &mut Doc, row: &mut [u8], offsets: &[usize], map: &Ids) {
+    for &o in offsets {
+        let ids = d.ids(row, o);
+        let new: Vec<_> = ids.iter().map(|x| *map.get(x).unwrap_or(x)).collect();
+        if new != ids {
+            d.replace(row, o, 0x4a, 4, 4, &pack(new))
+        }
+    }
+}
+fn choices(d: &mut Doc, child: &mut [u8], body: u32, new: u32, visual: &HashSet<u32>) {
+    let mut groups = d.array(child, 48, 64).to_vec();
+    let null = j("null");
+    let mut changed = false;
+    for group in groups.chunks_exact_mut(64) {
+        let pairs: Vec<_> = d
+            .array(group, 8, 8)
+            .chunks_exact(8)
+            .map(|w| (u(w, 0), u(w, 4)))
+            .collect();
+        let mut keep: Vec<_> = pairs
+            .iter()
+            .filter(|(id, _)| !visual.contains(id))
+            .map(|&(id, w)| (if id == body { new } else { id }, w))
+            .collect();
+        if keep == pairs {
+            continue;
+        }
+        changed = true;
+        let gone = keep.len() != pairs.len();
+        if gone && keep.iter().all(|p| p.0 == null) {
+            keep = vec![(null, 100f32.to_bits())]
+        }
+        d.replace(
+            group,
+            8,
+            0x6442e507,
+            8,
+            8,
+            &pack(keep.iter().flat_map(|&(a, b)| [a, b])),
+        );
+        if !gone {
+            continue;
+        }
+        let lookup: HashMap<_, _> = keep
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.0, i as u8))
+            .collect();
+        let default = *lookup.get(&null).unwrap_or(&0);
+        let mut lists = d.array(group, 24, 16).to_vec();
+        for item in lists.chunks_exact_mut(16) {
+            let before = d.array(item, 0, 1);
+            let indices: Vec<u8> = before
+                .iter()
+                .map(|&v| {
+                    pairs
+                        .get(v as usize)
+                        .and_then(|(id, _)| lookup.get(if *id == body { &new } else { id }))
+                        .copied()
+                        .unwrap_or(default)
+                })
+                .collect();
+            if before != indices {
+                d.replace(item, 0, 0x11, 1, 1, &indices)
+            }
+        }
+        if lists != d.array(group, 24, 16) {
+            d.replace(group, 24, 0xb4e27fcc, 16, 16, &lists)
+        }
+    }
+    if changed {
+        d.replace(child, 48, 0x3aace08d, 64, 16, &groups)
+    }
+}
+// Field 0xfb1f80ff ("handling") is distinct from the model hash and
+// gameName. Keep explicit alternate setups and unset fields intact.
+fn handling(row: &mut [u8], offset: usize, keys: Option<(u32, u32)>) {
+    if let Some((old, new)) = keys {
+        if old != 0 && u(row, offset) == old {
+            put(row, offset, new);
+        }
+    }
+}
+
+pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) -> Result<()> {
+    let keys = if private_handling {
+        let old = u(d.model(template).ok_or("Missing donor model")?.1, 172);
+        let new = u(d.model(name).ok_or("Missing imported model")?.1, 172);
+        if new != j(name) {
+            return Err("Private handling ID missing from model".into());
+        }
+        Some((old, new))
+    } else {
+        None
+    };
+    let (t, m) = (h(template), h(name));
+    let profiles = 0x51019114;
+    let parents: HashSet<_> = d.rows(profiles, 144).map(|(_, r)| u(r, 16)).collect();
+    let (gb, group) = d
+        .rows(0x78814510, 208)
+        .find(|(_, r)| {
+            q(r, 24) == t
+                && parents.contains(&u(r, 8))
+                && (template != "dinghy" || u(r, 8) == 0x9188c58f)
+        })
+        .ok_or("Missing component group")?;
+    let mut group = group.to_vec();
+    let parent = u(&group, 8);
+    let mut children: Vec<_> = d
+        .rows(0xfc1c7000, 240)
+        .filter(|(_, r)| u(r, 12) == parent)
+        .map(|(i, r)| (i, r.to_vec()))
+        .collect();
+    let mut profiles: Vec<_> = d
+        .rows(profiles, 144)
+        .filter(|(_, r)| u(r, 16) == parent)
+        .map(|(i, r)| (i, r.to_vec()))
+        .collect();
+    let (cb, component) = d
+        .rows(0x77f2b89e, 48)
+        .find(|(_, r)| q(r, 32) == t)
+        .ok_or("Missing drawable")?;
+    let body = u(component, 8);
+    let mut component = component.to_vec();
+    let (pb, part) = d
+        .rows(0xcaef606, 72)
+        .find(|(_, r)| d.ids(r, 32).contains(&body))
+        .ok_or("Missing body part")?;
+    let old = u(part, 8);
+    let mut part = part.to_vec();
+    let mut visual: HashSet<_> = d
+        .rows(0xcaef606, 72)
+        .filter(|(_, r)| u(r, 32) > 0)
+        .map(|(_, r)| u(r, 8))
+        .collect();
+    let sets: HashMap<_, _> = d
+        .rows(0xf5e9d7df, 32)
+        .map(|(_, r)| (u(r, 8), d.ids(r, 16)))
+        .collect();
+    loop {
+        let n = visual.len();
+        for (_, r) in d.rows(0xcaef606, 72) {
+            if d.ids(r, 48)
+                .iter()
+                .filter_map(|k| sets.get(k))
+                .flatten()
+                .any(|k| visual.contains(k))
+            {
+                visual.insert(u(r, 8));
+            }
+        }
+        if n == visual.len() {
+            break;
+        }
+    }
+    visual.remove(&old);
+    let mut map = Ids::new();
+    let taken: Vec<u8> = d
+        .blocks
+        .iter()
+        .flat_map(|(_, bytes)| bytes.iter().copied())
+        .collect();
+    for id in [body, old, parent]
+        .into_iter()
+        .chain(children.iter().chain(&profiles).map(|(_, r)| u(r, 8)))
+    {
+        let stem = format!("{name}_{id:08x}");
+        let v = (0..256)
+            .map(|i| {
+                if i == 0 {
+                    j(&stem)
+                } else {
+                    j(&format!("{stem}_{i}"))
+                }
+            })
+            .find(|v| {
+                *v != 0
+                    && !map.values().any(|x| x == v)
+                    && memchr::memmem::find(&taken, &v.to_le_bytes()).is_none()
+            })
+            .ok_or("No unused component ID")?;
+        map.insert(id, v);
+    }
+    let new = map[&old];
+    let filtered = |ids: Vec<u32>| {
+        pack(
+            ids.into_iter()
+                .filter(|x| !visual.contains(x))
+                .map(|x| if x == old { new } else { x }),
+        )
+    };
+    put(&mut component, 8, map[&body]);
+    set(&mut component, 32, m);
+    let mut refs = vec![d.append(cb, &component, 16)];
+    put(&mut part, 8, new);
+    d.replace(&mut part, 32, 0x4a, 4, 4, &map[&body].to_le_bytes());
+    refs.push(d.append(pb, &part, 8));
+    put(&mut group, 8, map[&parent]);
+    set(&mut group, 24, m);
+    handling(&mut group, 32, keys);
+    let cat = filtered(d.ids(&group, 40));
+    d.replace(&mut group, 40, 0x4a, 4, 4, &cat);
+    remap(d, &mut group, &[56, 72, 88, 144, 168], &map);
+    for (_, r) in &mut children {
+        let id = map[&u(r, 8)];
+        put(r, 8, id);
+        put(r, 12, map[&parent]);
+        set(r, 24, m);
+        handling(r, 16, keys);
+        if let Some(&v) = map.get(&u(r, 124)) {
+            put(r, 124, v)
+        }
+        choices(d, r, old, new, &visual);
+        remap(d, r, &[32, 64, 160, 176], &map);
+    }
+    for (_, r) in &mut profiles {
+        let id = map[&u(r, 8)];
+        put(r, 8, id);
+        put(r, 16, map[&parent]);
+        handling(r, 20, keys);
+        let items = filtered(d.ids(r, 32));
+        d.replace(r, 32, 0x4a, 4, 4, &items);
+        remap(d, r, &[48], &map)
+    }
+    for (i, r) in profiles.iter().chain(&children) {
+        refs.push(d.append(*i, r, 16))
+    }
+    refs.push(d.append(gb, &group, 16));
+    d.root(&refs);
+    Ok(())
+}
+
+/// Check links by following the final keys, independently of the clone's ID map.
+pub fn verify_private(d: &Doc, template: &str, name: &str) -> Result<()> {
+    let model = d.model(name).ok_or("Missing private model")?.1;
+    let old = u(d.model(template).ok_or("Missing donor")?.1, 172);
+    let deps = d.ids(model, 64);
+    if u(model, 172) != j(name)
+        || !deps.contains(&j(&format!("{name}_handlinginfo")))
+        || !deps.contains(&j(&format!("{name}_vehicleinfostr")))
+    {
+        return Err(format!("{name}: broken private model dependencies").into());
+    }
+    let mut groups = d.rows(0x78814510, 208).filter(|(_, g)| q(g, 24) == h(name));
+    let group = groups.next().ok_or("Missing private group")?.1;
+    let parent = u(group, 8);
+    let stale = |key| old != 0 && key == old;
+    if groups.next().is_some() || stale(u(group, 32)) {
+        return Err(format!("{name}: ambiguous group or inherited handling").into());
+    }
+    let catalog = d.ids(group, 40);
+    let body = d
+        .rows(0x77f2b89e, 48)
+        .find(|(_, c)| q(c, 32) == h(name))
+        .ok_or("Missing private component")?
+        .1;
+    if !d
+        .rows(0x0caef606, 72)
+        .any(|(_, part)| catalog.contains(&u(part, 8)) && d.ids(part, 32) == [u(body, 8)])
+    {
+        return Err(format!("{name}: catalog does not resolve to the private body").into());
+    }
+    for (ty, size, link, key) in [(0xfc1c7000, 240, 12, 16), (0x51019114, 144, 16, 20)] {
+        let mut count = 0;
+        for (_, row) in d.rows(ty, size).filter(|(_, r)| u(r, link) == parent) {
+            if stale(u(row, key)) || (ty == 0xfc1c7000 && q(row, 24) != h(name)) {
+                return Err(format!("{name}: stale family link in {:08x}", u(row, 8)).into());
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Err(format!("{name}: missing family records {ty:08x}").into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn handling_only_replaces_inherited_nonzero_keys() {
+    for (key, keys, expected) in [
+        (0, Some((0, 2)), 0),
+        (1, Some((1, 2)), 2),
+        (3, Some((1, 2)), 3),
+        (1, None, 1),
+    ] {
+        let mut row = pack([42, key, 7]);
+        handling(&mut row, 4, keys);
+        assert_eq!(words(&row), [42, expected, 7]);
+    }
+}

@@ -1,0 +1,570 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Serialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tauri::Manager;
+mod archive;
+mod stock;
+mod references;
+#[cfg(test)]
+use archive::extract;
+type PendingArchive = std::sync::Mutex<Option<archive::Catalog>>;
+mod jobs;
+mod converter;
+mod launcher;
+mod setup;
+
+type Result<T> = std::result::Result<T, String>;
+
+const LIMIT: u64 = 1024 * 1024 * 1024;
+
+#[derive(serde::Deserialize, Serialize, Debug)]
+struct Dimensions {
+    kind: String,
+    metres: [f64; 3],
+}
+
+fn dimensions(folder: &Path) -> Option<Dimensions> {
+    let path = folder.join("preview/dimensions.json");
+    if fs::metadata(&path).ok()?.len() > 1024 {
+        return None;
+    }
+    let dims: Dimensions = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (matches!(dims.kind.as_str(), "aircraft" | "bike" | "boat")
+        && dims.metres.iter().all(|v| v.is_finite() && *v > 0.0))
+    .then_some(dims)
+}
+
+#[derive(Serialize, Debug)]
+struct Vehicle {
+    dimensions: Option<Dimensions>,
+    name: String,
+    imported_at: u64,
+    files: Vec<String>,
+    missing: Vec<String>,
+    image: Option<String>,
+    folder: PathBuf,
+    installed: bool,
+    package: bool,
+}
+#[derive(Serialize)]
+struct Dashboard {
+    launcher: Option<PathBuf>,
+    runner: Option<PathBuf>,
+    manual: bool,
+    packaging: bool,
+    previews: bool,
+    root: PathBuf,
+    library: PathBuf,
+    online: bool,
+    cars: Vec<Vehicle>,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn project() -> PathBuf {
+    if let Some(dir) = converter::portable_dir() {
+        return dir;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.ancestors()
+        .find(|p| p.join("workshop/src-tauri/Cargo.toml").is_file())
+        .unwrap_or_else(|| exe.parent().unwrap_or(Path::new(".")))
+        .to_owned()
+}
+fn safe(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("").to_ascii_lowercase();
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        && !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        && !(stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+fn preview(path: &Path) -> Option<String> {
+    if fs::symlink_metadata(path).ok()?.len() > 4_000_000 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    bytes
+        .starts_with(b"\x89PNG\r\n\x1a\n")
+        .then(|| format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+fn entries(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect()
+}
+// Imports are created locally during extraction. Rendering changes the folder's
+// modification time, while its creation time survives the staging rename.
+fn created_ms(folder: &Path) -> u64 {
+    fs::metadata(folder)
+        .and_then(|meta| meta.created())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_millis() as u64)
+}
+fn installed(folder: PathBuf, thumbs: &Path) -> Option<Vehicle> {
+    let ini = fs::read_to_string(folder.join("rvr-package.ini")).ok()?;
+    let mut section = "";
+    let mut name = None;
+    let mut files = vec![];
+    for line in ini.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            match section {
+                "[package]" if key.trim() == "name" && safe(val.trim()) => {
+                    name = Some(val.trim().to_string())
+                }
+                "[files]" if safe(key.trim()) => files.push(key.trim().to_string()),
+                _ => {}
+            }
+        }
+    }
+    let name = name?;
+    let mut missing: Vec<_> = files
+        .iter()
+        .filter(|f| !folder.join("addon").join(f).is_file())
+        .cloned()
+        .collect();
+    if files.is_empty() {
+        missing.push("Empty file list".into())
+    }
+    let image = preview(&thumbs.join(format!("{name}.png")));
+    Some(Vehicle {
+        imported_at: created_ms(&folder),
+        name,
+        folder,
+        files,
+        missing,
+        image,
+        dimensions: None,
+        installed: true,
+        package: true,
+    })
+}
+fn imported(folder: PathBuf) -> Option<Vehicle> {
+    let name = folder.file_name()?.to_str()?.to_string();
+    if !safe(&name) {
+        return None;
+    }
+    let mut files: Vec<_> = fs::read_dir(&folder)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".meta"))
+        .collect();
+    files.sort();
+    if !files.iter().any(|f| f.ends_with(".yft")) {
+        return None;
+    }
+    let mut missing = vec![];
+    if !files.contains(&format!("{name}.ytd")) {
+        missing.push(format!("{name}.ytd"))
+    }
+    let image = preview(&folder.join("preview.png"));
+    Some(Vehicle {
+        dimensions: dimensions(&folder),
+        imported_at: created_ms(&folder),
+        name,
+        folder,
+        files,
+        missing,
+        image,
+        installed: false,
+        package: false,
+    })
+}
+fn data(app: &tauri::AppHandle) -> Result<PathBuf> {
+    let p = app.path().app_local_data_dir().map_err(err)?;
+    fs::create_dir_all(&p).map_err(err)?;
+    Ok(p)
+}
+fn vehicles_root(dir: &Path) -> PathBuf {
+    fs::read_to_string(dir.join("vehicles-path.txt"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| setup::target(dir).unwrap_or_else(|| dir.join("unconfigured")))
+}
+#[tauri::command]
+fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
+    let dir = data(&app)?;
+    let root = vehicles_root(&dir);
+    let library = dir.join("imports");
+    let thumbs = project().join("work/showroom/vehicles");
+    let mut cars: Vec<_> = entries(&root)
+        .into_iter()
+        .filter_map(|p| installed(p, &thumbs))
+        .collect();
+    if let Some(mods) = root.parent().and_then(Path::parent) {
+        for mut car in entries(&mods.join(".workshop/vehicles"))
+            .into_iter()
+            .filter_map(|p| installed(p, &thumbs))
+        {
+            car.installed = false;
+            cars.push(car);
+        }
+    }
+    cars.extend(entries(&library).into_iter().filter_map(imported));
+    if let Some(angle) = view
+        .as_deref()
+        .filter(|v| matches!(*v, "front" | "side" | "rear"))
+    {
+        for car in &mut cars {
+            let base = if car.package {
+                thumbs.join(&car.name)
+            } else {
+                car.folder.join("preview")
+            };
+            // Old galleries have only full-size views. Single-image vehicles keep their card.
+            if let Some(image) = preview(&base.join(format!("{angle}-card.png")))
+                .or_else(|| preview(&base.join(format!("{angle}.png"))))
+            {
+                car.image = Some(image);
+            }
+        }
+    }
+    cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
+    Ok(Dashboard {
+        launcher: setup::target(&dir),
+        runner: setup::runner(&dir),
+        manual: dir.join("runner-path.txt").is_file(),
+        packaging: converter::binary().is_file() && references::game(&dir).is_some(),
+        previews: converter::binary().is_file(),
+        online: fs::read_dir(&root).is_ok() || setup::target(&dir).as_ref() == Some(&root),
+        root,
+        library,
+        cars,
+    })
+}
+
+#[tauri::command]
+async fn change_package(
+    app: tauri::AppHandle,
+    name: String,
+    action: String,
+    progress: tauri::ipc::Channel<String>,
+    root: PathBuf,
+) -> Result<()> {
+    let dir = data(&app)?;
+    let valid_import = action == "delete" && name.strip_suffix("_gta5").is_some_and(safe);
+    if !(safe(&name) || valid_import)
+        || root != vehicles_root(&dir)
+        || !matches!(
+            action.as_str(),
+            "prepare" | "install" | "uninstall" | "delete"
+        )
+    {
+        return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
+    }
+    if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
+        launcher::initialize(&root).map_err(err)?;
+    }
+    let job = if action == "prepare" {
+        Some(jobs::Job::new(&name, "prepare")?)
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = progress.send("Checking local GTA VI resources".to_owned());
+        let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        use std::io::{BufRead, BufReader, Read, Seek};
+        use std::process::Stdio;
+        let mut errors = tempfile::tempfile().map_err(err)?;
+        cmd.stderr(errors.try_clone().map_err(err)?)
+            .stdout(Stdio::piped());
+        let mut child = match &job {
+            Some(job) => job.spawn(&mut cmd)?,
+            None => cmd.spawn().map_err(err)?,
+        };
+        for line in BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if let Some(stage) = line.strip_prefix("workshop:") {
+                let _ = progress.send(stage.to_owned());
+            }
+        }
+        if !child.wait().map_err(err)?.success() {
+            errors.rewind().map_err(err)?;
+            let mut bytes = Vec::new();
+            errors.read_to_end(&mut bytes).map_err(err)?;
+            return Err(String::from_utf8_lossy(&bytes)
+                .lines()
+                .last()
+                .unwrap_or("Package update failed")
+                .into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn use_launcher(app: tauri::AppHandle) -> Result<()> {
+    launcher::detect().map_err(err)?;
+    setup::clear_manual(&data(&app)?)?;
+    let path = data(&app)?.join("vehicles-path.txt");
+    if path.is_file() { fs::remove_file(path).map_err(err)?; }
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Option<usize>> {
+    if vehicles_root(&data(&app)?) != root {
+        return Err("Refresh Workshop after changing folders.".into());
+    }
+    let Some(source) = rfd::AsyncFileDialog::new()
+        .set_title("Select the prepared collection's mods folder to install")
+        .pick_folder().await else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        if setup::target(&data(&app)?).as_ref() != Some(&root) { return Err("Launcher target changed.".into()); }
+        launcher::install_selected(source.path(), &root).map(Some).map_err(err)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
+async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> {
+    let dialog = rfd::AsyncFileDialog::new();
+    if folder {
+        if let Some(f) = dialog
+            .set_title("Select the VISE vehicles folder")
+            .pick_folder()
+            .await
+        {
+            fs::write(
+                data(&app)?.join("vehicles-path.txt"),
+                f.path().to_string_lossy().as_bytes(),
+            )
+            .map_err(err)?;
+            return Ok(Some(f.path().into()));
+        }
+        Ok(None)
+    } else {
+        Ok(dialog
+            .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+            .pick_file()
+            .await
+            .map(|f| f.path().into()))
+    }
+}
+
+#[tauri::command]
+async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(String, bool)>> {
+    let library = data(&app)?.join("imports");
+    tauri::async_runtime::spawn_blocking(move || {
+        let catalog = archive::inspect(&path)?;
+        let options = catalog
+            .names()
+            .into_iter()
+            .map(|name| {
+                let exists = library.join(&name).exists();
+                (name, exists)
+            })
+            .collect();
+        *app.state::<PendingArchive>().lock().map_err(err)? = Some(catalog);
+        Ok(options)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn import_selected(app: tauri::AppHandle, names: Vec<String>) -> Result<Vec<String>> {
+    let library = data(&app)?.join("imports");
+    let catalog = app
+        .state::<PendingArchive>()
+        .lock()
+        .map_err(err)?
+        .take()
+        .ok_or("Open an archive before importing.")?;
+    tauri::async_runtime::spawn_blocking(move || catalog.publish(&library, names))
+        .await
+        .map_err(err)?
+}
+#[tauri::command]
+async fn render_preview(app: tauri::AppHandle, name: String, renderer: Option<String>) -> Result<()> {
+    let renderer = renderer.unwrap_or_else(|| "auto".into());
+    if !matches!(renderer.as_str(), "auto" | "cpu" | "rust") {
+        return Err("Unknown preview renderer".into());
+    }
+    let dir = data(&app)?;
+    let folder = converter::source(&dir.join("imports"), &name)?;
+    let job = jobs::Job::new(&format!("{name}_gta5"), "preview")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(converter::binary());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.current_dir(project()).env("RAGECONV_ROOT",project()).arg("gallery").arg(folder)
+            .env("RAGECONV_RENDERER", renderer)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let output = job.spawn(&mut cmd)?.wait_with_output().map_err(err)?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("Preview failed").to_owned());
+        }
+        Ok(())
+    }).await.map_err(err)?
+}
+// Return binary PNGs on demand. A dashboard refresh only reads the small cards.
+#[tauri::command]
+async fn gallery_image(
+    app: tauri::AppHandle,
+    name: String,
+    installed: bool,
+    view: String,
+) -> Result<tauri::ipc::Response> {
+    if !safe(&name) || !matches!(view.as_str(), "quarter" | "front" | "side" | "rear") {
+        return Err("Invalid preview selection".into());
+    }
+    let base = if installed {
+        project().join("work/showroom/vehicles").join(name)
+    } else {
+        data(&app)?.join("imports").join(name).join("preview")
+    };
+    let path = base.join(format!("{view}.png"));
+    let info = fs::symlink_metadata(&path).map_err(err)?;
+    if !info.is_file() || info.len() > 32_000_000 {
+        return Err("Invalid gallery file".into());
+    }
+    let bytes = fs::read(path).map_err(err)?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Invalid preview PNG".into());
+    }
+    Ok(tauri::ipc::Response::new(bytes))
+}
+fn main() {
+    tauri::Builder::default()
+        .manage(PendingArchive::default())
+        .invoke_handler(tauri::generate_handler![
+            scan,
+            render_preview,
+            use_launcher,
+            setup::choose_runner,
+            setup::install_vise,
+            install_collection,
+            converter::remove_import,
+            stock::stock_image,
+            stock::stock_store,
+            choose,
+            inspect_archive,
+            import_selected,
+            change_package,
+            jobs::cancel_vehicle_jobs,
+            gallery_image
+        ])
+        .run(tauri::generate_context!())
+        .expect("Vehicle Workshop failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    #[ignore = "requires a local vehicle archive and empty test library"]
+    fn import_fixture() {
+        let source = PathBuf::from(std::env::var_os("WORKSHOP_TEST_ARCHIVE").unwrap());
+        let library = PathBuf::from(std::env::var_os("WORKSHOP_TEST_LIBRARY").unwrap());
+        let model = extract(&source, &library).unwrap();
+        let v = imported(library.join(&model)).unwrap();
+        println!("{model}: {:?}", v.files);
+        assert!(v.missing.is_empty());
+    }
+    #[test]
+    #[ignore = "requires local game archives, a release CLI and a vehicle ZIP"]
+    fn portable_install() {
+        let src = PathBuf::from(std::env::var_os("WORKSHOP_TEST_ZIP").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path();
+        let library = app.join("imports");
+        let root = app.join("mods/stream/vehicles");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&library).unwrap();
+        let name = extract(&src, &library).unwrap();
+        let model = format!("{name}_gta5");
+        let gallery = std::process::Command::new(converter::binary())
+            .env("PATH", r"C:\Windows\System32").arg("gallery").arg(library.join(&name)).output().unwrap();
+        assert!(gallery.status.success(), "{}", String::from_utf8_lossy(&gallery.stderr));
+        for view in ["quarter", "side", "rear", "front"] {
+            assert!(preview(&library.join(&name).join(format!("preview/{view}-card.png"))).is_some());
+        }
+        for action in ["prepare", "install", "uninstall", "install", "delete"] {
+            let output = converter::package(&root, app, &model, action).unwrap()
+                .env("PATH", r"C:\Windows\System32").output().unwrap();
+            assert!(output.status.success(), "{action}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(root.join(&model).join("addon").join(format!("{model}_hi.zft")).is_file(), action=="install");
+            assert_eq!(root.parent().unwrap().join("rvr_generated/lights_and_vehicleinfo.zmt").is_file(), action=="install");
+        }
+        assert!(!library.join(&name).exists());
+        assert!(!app.join("prepared").join(model).exists());
+    }
+    #[test]
+    fn mustang() {
+        let src = project().join("fixtures/incoming/mustang.zip");
+        if !src.exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let name = extract(&src, dir.path()).unwrap();
+        assert_eq!(name, "fmgt");
+        let vehicle = imported(dir.path().join(&name)).unwrap();
+        assert_eq!(vehicle.files.len(), 8);
+        assert!(vehicle.missing.is_empty());
+        assert!(extract(&src, dir.path()).is_err());
+    }
+    #[test]
+    fn rejects_unsafe_and_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["../car.ytd", r"..\car.ytd", "nested/CAR.YFT", "con.meta"] {
+            let path = dir.path().join("test.zip");
+            let mut z = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            for n in ["car.yft", name] {
+                z.start_file(n, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                z.write_all(b"test").unwrap();
+            }
+            z.finish().unwrap();
+            assert!(extract(&path, dir.path()).is_err());
+            assert!(!dir.path().join("car").exists());
+        }
+    }
+    #[test]
+    fn disk_is_authoritative() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scan = || installed(root.into(), root).unwrap();
+        fs::write(
+            root.join("rvr-package.ini"),
+            "[package]\nname = car\n[files]\ncar.zft = hash",
+        )
+        .unwrap();
+        assert_eq!(scan().missing, ["car.zft"]);
+        fs::create_dir(root.join("addon")).unwrap();
+        fs::write(root.join("addon/car.zft"), b"test").unwrap();
+        assert!(scan().missing.is_empty());
+    }
+}

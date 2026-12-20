@@ -1,0 +1,20 @@
+//! Read GTA V vehicle resources, convert them to GTA VI resources and validate the result.
+pub mod container;
+pub mod convert;
+pub mod geometry;
+pub mod golden;
+pub mod gta5;
+pub mod gta6;
+pub mod hashes;
+pub mod ir;
+pub mod materials;
+pub mod npcompat;
+pub mod paths;
+pub mod physics;
+pub mod preview_style;
+pub mod pyjson;
+pub mod pyobj;
+pub mod skeleton;
+pub mod textures;
+pub mod validate;
+pub mod value;

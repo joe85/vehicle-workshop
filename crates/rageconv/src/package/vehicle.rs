@@ -1,0 +1,475 @@
+use super::*;
+use rageconv::{container::rsc8::Rsc8, hashes::bone_tag};
+type Bones = HashMap<String, (u32, String)>;
+fn native(bytes: &[u8]) -> Result<Bones> {
+    Ok(native_rig(bytes)?.0)
+}
+fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<(String, [f32; 3])>)> {
+    let ptr = |o: usize| -> Result<usize> {
+        let v = u64::from_le_bytes(
+            bytes
+                .get(o..o + 8)
+                .ok_or("Truncated skeleton")?
+                .try_into()?,
+        );
+        if !(0x50000000..0x50000000 + bytes.len() as u64).contains(&v) {
+            return Err("Invalid skeleton offset".into());
+        }
+        Ok((v - 0x50000000) as usize)
+    };
+    let sk = ptr(ptr(24)? + 24)?;
+    let a = ptr(sk + 40)?;
+    let mut names = vec![];
+    for i in 0..u16at(bytes, sk + 108) {
+        let at = a + 80 * i;
+        let b = &bytes[ptr(at + 48)?..];
+        names.push((
+            String::from_utf8_lossy(&b[..b.iter().position(|&x| x == 0).ok_or("Bad bone")?])
+                .to_ascii_lowercase(),
+            u16at(bytes, at + 74) as u32,
+            u16at(bytes, at + 70),
+        ));
+    }
+    let mut movers = vec![];
+    for (index, (name, _, parent)) in names.iter().enumerate() {
+        let Some((door, _, _)) = names.get(*parent) else { continue };
+        if name.starts_with("window_") && name.ends_with("_mover") && door.starts_with("door_") {
+            let offset = a + 80 * index + 16;
+            movers.push((name.clone(), [0,1,2].map(|k| f32::from_bits(u(bytes, offset + 4*k)))));
+        }
+    }
+    Ok((names
+        .iter()
+        .map(|(k, v, i)| {
+            (
+                k.clone(),
+                (*v, names.get(*i).map(|r| r.0.clone()).unwrap_or_default()),
+            )
+        })
+        .collect(), movers))
+}
+fn select(
+    vi: &Path,
+    source: &Path,
+    base: &str,
+    layouts: &BTreeMap<String, Layout>,
+) -> Result<(String, String)> {
+    let src = source.join(format!("{base}_hi.yft"));
+    let input = rageconv::gta5::read_yft(if src.is_file() {
+        src
+    } else {
+        source.join(format!("{base}.yft"))
+    })?;
+    let bones = input
+        .fragment
+        .drawable
+        .skeleton
+        .ok_or("Missing source skeleton")?
+        .bones;
+    let names: HashSet<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
+    let has = |k: &str| names.contains(k);
+    let all = |keys: &[&str]| keys.iter().all(|k| has(k));
+    let xml = fs::read_to_string(source.join("vehicles.meta")).unwrap_or_else(|_| "<root/>".into());
+    let doc = roxmltree::Document::parse(&xml)?;
+    let row = doc
+        .descendants()
+        .find(|n| n.has_tag_name("Item") && text(*n, "modelName").eq_ignore_ascii_case(base));
+    let get = |key: &str| row.map(|n| text(n, key)).unwrap_or_default();
+    let flags = |key: &str| get("flags").split_whitespace().any(|f| f == key);
+    let tank = flags("FLAG_IS_TANK");
+    let mut ty = get("type").trim_start_matches("VEHICLE_TYPE_");
+    let class = match get("vehicleClass") {
+        "VC_COMPACT" => 0,
+        "VC_SEDAN" => 1,
+        "VC_SUV" => 2,
+        "VC_MUSCLE" => 4,
+        "VC_SPORT" => 6,
+        "VC_MOTORCYCLE" => 8,
+        "VC_OFF_ROAD" | "VC_PICKUP" => 29,
+        "VC_MILITARY" => 19,
+        "VC_COMMERCIAL" => 20,
+        "VC_BOAT" => 14,
+        _ => 999,
+    };
+    if ty.is_empty() {
+        ty = if class == 14
+            || has("handlebars") && has("hbgrip_l") && !has("wheel_lf")
+            || has("prop_1") && !has("gear_f")
+        {
+            "BOAT"
+        } else if all(&["wing_l", "wing_r", "gear_f"]) {
+            "PLANE"
+        } else if has("rotor_main") {
+            "HELI"
+        } else if has("forks_u") {
+            "BIKE"
+        } else {
+            return Ok(("banshee".into(), String::new()));
+        };
+    }
+    let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
+    if tank || amphib {
+        ty = "CAR"
+    }
+    let id = get("handlingId").to_string();
+    if ty == "PLANE" && has("prop_2_fast") {
+        if all(&[
+            "prop_1_fast",
+            "gear_f",
+            "wheel_lf",
+            "wheel_lr",
+            "wheel_rr",
+            "seat_dside_f",
+        ]) && !has("prop_3_fast")
+        {
+            return Ok(("216cstreamer".into(), id));
+        }
+        return Err("Unsupported propeller layout".into());
+    }
+    let jet = ty == "PLANE" && has("weapon_1a") && !has("prop_1_fast");
+    let ski = has("handlebars") || flags("FLAG_IS_JETSKI") || get("layout") == "LAYOUT_BOAT_JETSKI";
+    let kind = match ty {
+        "CAR" => 0,
+        "PLANE" => 1,
+        "HELI" => 5,
+        "BIKE" => 7,
+        "BOAT" => 9,
+        _ => return Ok(("banshee".into(), id)),
+    };
+    let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let mut best = None;
+    for (n, d) in layouts {
+        if n == "216cstreamer"
+            || (n == "rhino") != tank
+            || (n == "apc") != (amphib && !tank)
+            || (n == "lazer") != jet
+        {
+            continue;
+        }
+        let Some((_, r)) = stock.model(n) else {
+            continue;
+        };
+        if u(r, 560) != kind || u(r, 172) != j(n) {
+            continue;
+        }
+        let dir = vi.join("native").join(&d.group);
+        let mut path = dir.join(format!("{n}.zft"));
+        if !path.exists() {
+            path = dir.join(format!("hash_{:016x}.zft", h(n)))
+        }
+        let other = native(&fs::read(path)?)?;
+        if kind == 9 {
+            let controls: &[&str] = if ski {
+                &["handlebars", "hbgrip_l", "hbgrip_r", "seat_dside_f"]
+            } else {
+                &["steeringwheel", "seat_dside_f"]
+            };
+            if !all(controls)
+                || !controls.iter().all(|k| other.contains_key(*k))
+                || other.contains_key("handlebars") != ski
+            {
+                continue;
+            }
+        }
+        if tank
+            && (![
+                "seat_dside_f",
+                "turret_1base",
+                "turret_1barrel",
+                "weapon_1a",
+            ]
+            .iter()
+            .all(|k| {
+                bones
+                    .iter()
+                    .any(|b| b.name == *k && other.get(*k).is_some_and(|v| v.0 == b.tag as u32))
+            }) || names.iter().filter(|s| s.starts_with("wheel_")).count() < 6)
+        {
+            continue;
+        }
+        if kind == 1 && has("prop_1_fast") != other.contains_key("prop_1_fast") {
+            continue;
+        }
+        let relevant = |k: &&String| {
+            if kind == 9 {
+                k.starts_with("seat_")
+            } else {
+                [
+                    "seat_", "door_", "wheel_", "gear_", "prop_", "rotor_", "engine_", "forks",
+                ]
+                .iter()
+                .any(|s| k.starts_with(s))
+            }
+        };
+        let a: HashSet<_> = names.iter().filter(relevant).collect();
+        let b: HashSet<_> = other.keys().filter(relevant).collect();
+        if a.is_disjoint(&b) {
+            continue;
+        }
+        let mut score = a.intersection(&b).count() as f64 / a.union(&b).count() as f64;
+        if kind == 9 {
+            if !get("layout").is_empty() && u(r, 256) == j(get("layout")) {
+                score += 1.
+            }
+        } else {
+            // The current registration set has sports cars but no supercars.
+            // Keep scoring compatible skeletons within the nearest class.
+            if class == u(r, 568)
+                || (kind == 0 && get("vehicleClass") == "VC_SUPER" && d.group == "cars_sport")
+            {
+                score += 0.55
+            }
+            if jet {
+                score += 0.55
+            }
+            if kind == 0
+                && ["wheel_lm1", "wheel_rm1"]
+                    .iter()
+                    .all(|k| has(k) && other.contains_key(*k))
+            {
+                score += 0.8
+            }
+        }
+        // Keep the proven tie-break. Preferring a separate-roof-free donor
+        // selected a configuration that repeatedly trapped during spawn.
+        let candidate = (score, n == "banshee", n.clone());
+        if best.as_ref().is_none_or(|b| candidate > *b) {
+            best = Some(candidate)
+        }
+    }
+    let template = match best {
+        Some((_, _, t)) => t,
+        None if kind == 0 && !tank => "banshee".into(),
+        _ => return Err(format!("No compatible {ty} profile").into()),
+    };
+    Ok((template, id))
+}
+pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
+    let mut cpu = fs::read(vi.join(&d.identity))?;
+    if q(&cpu, d.key) != h(t) {
+        return Err("Wrong stock identity".into());
+    }
+    set(&mut cpu, d.key, h(name));
+    let mut doc = Doc::new(cpu, d.root, d.used)?;
+    doc.registry(d, name, &fs::read(vi.join(&d.registry))?);
+    identity::check(&doc, d, name)?;
+    Ok(doc.data)
+}
+pub fn build(
+    vi: &Path,
+    source: &Path,
+    name: &str,
+    tmp: &Path,
+    layouts: &BTreeMap<String, Layout>,
+) -> Result<PathBuf> {
+    let base = name
+        .strip_suffix("_gta5")
+        .ok_or("Expected imported model")?;
+    let mut args = Vec::new();
+    for s in ["", "_hi", "_mid"] {
+        let f = source.join(format!("{base}{s}.yft"));
+        if f.is_file() {
+            args.push(f.display().to_string())
+        }
+    }
+    let mut textures: Vec<_> = fs::read_dir(source)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "ytd"))
+        .collect();
+    textures.sort();
+    for f in &textures {
+        args.push("--ytd".into());
+        args.push(f.display().to_string())
+    }
+    args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
+    args.push(tmp.display().to_string());
+    let (t, id) = select(vi, source, base, layouts)?;
+    let d = &layouts[&t];
+    let dir = vi.join("native").join(&d.group);
+    let movers = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
+        .into_iter().find(|path| path.is_file())
+        .map(|path| -> Result<_> { Ok(native_rig(&fs::read(path)?)?.1) })
+        .transpose()?.unwrap_or_default();
+    println!("workshop:Converting all three levels");
+    let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
+    // The repair pass checks the source rig and preserves authored shapes.
+    // The separate hinge experiment stays opt-in.
+    options.recover_physics = d.group.starts_with("cars_");
+    let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
+        .map_err(|e| format!("{name}: conversion failed ({e})"))?;
+    if status != 0 {
+        for suffix in ["_hi", "_mid", ""] {
+            if let Ok(report) = read_json(&tmp.join(format!("{name}{suffix}.report.json"))) {
+                if let Some(issue) = report["validation"]["issues"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|i| i["severity"] == "error"))
+                {
+                    return Err(format!("{} {}", issue["code"], issue["message"]).into());
+                }
+            }
+        }
+        return Err(format!("{name}: conversion failed validation (status {status})").into());
+    }
+    println!("workshop:Using native {t} registration");
+    let folder = tmp.join("vehicle");
+    let addon = folder.join("addon");
+    fs::create_dir_all(&addon)?;
+    let mut files = BTreeMap::new();
+    let mut write = |file: String, data: Vec<u8>| -> Result<()> {
+        files.insert(file.clone(), digest(&data));
+        fs::write(addon.join(file), data)?;
+        Ok(())
+    };
+    let mut delta = String::from(
+        "rvr-delta 1\n; identity keys only: shared-document records pending experiment E3\n",
+    );
+    let mut sockets = vec![];
+    let mut audit = json!({});
+    let mut collision = json!({});
+    let mut review = std::collections::BTreeSet::new();
+    let mut flagged = 0;
+    for s in ["", "_hi", "_mid"] {
+        let stem = format!("{name}{s}");
+        let stored = fs::read(tmp.join(format!("{stem}.#ft")))?;
+        let data = Rsc8::parse(&stored)?;
+        write(
+            format!("{stem}.zft"),
+            loose(98, data.virtual_(), &data.physical()),
+        )?;
+        delta += &format!("uniq u64 {:016x}\n", h(&stem));
+        let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
+        collision[&stem] = report["collision_audit"].clone();
+        if let Some(rows) = collision[&stem].as_array() {
+            for row in rows.iter().filter(|row| row["review"] == true) {
+                if let Some(name) = row["bone"].as_str() { review.insert(name.to_owned()); }
+            }
+        }
+        let rows = report["material_audit"].as_array().ok_or("Missing material audit")?;
+        flagged += rows.iter().filter(|r| r["risks"].as_array().is_some_and(|a| !a.is_empty())).count();
+        let notes: Vec<_> = report["report"].as_array().into_iter().flatten()
+            .filter(|r| r["subsystem"] == "materials" || r["subsystem"] == "gta6.from_v" && r["severity"] == "unsupported")
+            .collect();
+        audit[&stem] = json!({"materials":rows, "notes":notes});
+        sockets.push(report["pilot_sockets"].clone())
+    }
+    fs::write(folder.join("rvr-materials.json"), serde_json::to_vec_pretty(&audit)?)?;
+    fs::write(folder.join("rvr-collision.json"), serde_json::to_vec_pretty(&collision)?)?;
+    if !review.is_empty() {
+        println!("workshop:Review collision for {} bones in rvr-collision.json", review.len());
+    }
+    if flagged > 0 {
+        println!("workshop:Review {flagged} material bindings across three levels in rvr-materials.json");
+    }
+    if t == "maverick"
+        && sockets[0].is_object()
+        && sockets[0] != json!({})
+        && sockets.iter().all(|s| s == &sockets[0])
+    {
+        fs::write(
+            folder.join("rvr-pilot.txt"),
+            serde_json::to_vec(&sockets[0])?,
+        )?
+    }
+    let cpu = identity(vi, d, &t, name)?;
+    write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
+    let mut handling = "none";
+    let marine = d.group.starts_with("boats_");
+    if t == "216cstreamer" || (!marine && d.group != "flyers" && t != "lazer") {
+        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id)? {
+            write(format!("{name}_handlinginfo.zmt"), bytes)?;
+            handling = "private"
+        }
+    }
+    delta += "end\n";
+    fs::write(folder.join("rvr-delta.txt"), &delta)?;
+    let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
+    if handling == "private" {
+        ini.push_str("family_handling = private\n");
+    }
+    ini.push_str("\n[files]\n");
+    for (f, hash) in files {
+        ini += &format!("{f} = {hash}\n")
+    }
+    ini += &format!(
+        "\n[delta]\nfile = rvr-delta.txt\nsha256 = {}\ntargets = none\n",
+        digest(delta.as_bytes())
+    );
+    fs::write(folder.join("rvr-package.ini"), ini)?;
+    if !marine && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military") {
+        assemblies::write(vi, source, name, &textures, &folder)?
+    }
+    Ok(folder)
+}
+pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
+    let pilot = folder.join("rvr-pilot.txt");
+    let tank = t == "rhino";
+    if !tank && !(t == "maverick" && pilot.is_file()) {
+        return Ok(false);
+    }
+    let turret = !tank && read_json(&pilot)?.get("turret_1barrel").is_some();
+    for s in ["", "_mid", "_hi"] {
+        let data = fs::read(folder.join(format!("addon/{name}{s}.zft")))?;
+        let b = native(&data[16..])?;
+        let valid = |k: &str, parent: &str| {
+            b.get(k)
+                .is_some_and(|(tag, p)| *tag == bone_tag(k) && (parent.is_empty() || p == parent))
+        };
+        if tank {
+            if ![
+                ("seat_pside_f", ""),
+                ("turret_2base", "turret_1base"),
+                ("turret_2barrel", "turret_2base"),
+                ("weapon_2a", "turret_2barrel"),
+                ("mount_r", "turret_1base"),
+                ("hatch_mount_rf", "turret_1base"),
+                ("hatch_rf", "turret_1base"),
+            ]
+            .iter()
+            .all(|(k, p)| valid(k, p))
+            {
+                return Ok(false);
+            }
+        } else if ![
+            "seat_dside_f",
+            "seat_pside_f",
+            "rotor_main",
+            "weapon_1a",
+            "weapon_2a",
+            "weapon_2b",
+        ]
+        .iter()
+        .all(|k| valid(k, ""))
+            || turret
+                && !(valid("turret_1base", "chassis")
+                    && valid("turret_1barrel", "turret_1base")
+                    && valid("weapon_1a", "turret_1barrel"))
+        {
+            return Err("Incompatible pilot sockets".into());
+        }
+    }
+    let features = if tank {
+        [0x07b78e78, 0x077579bc]
+    } else {
+        [if turret { 0xfad8802a } else { 0x4608d68e }, 0x65c972f0]
+    };
+    let component = d
+        .rows(0x77f2b89e, 48)
+        .find(|(_, r)| q(r, 32) == h(name))
+        .map(|(_, r)| u(r, 8))
+        .ok_or("Missing armed body")?;
+    let (i, r) = d
+        .rows(0xcaef606, 72)
+        .find(|(_, r)| d.ids(r, 32).contains(&component))
+        .ok_or("Missing weapon part")?;
+    let at = r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize;
+    let mut row = r.to_vec();
+    let mut ids = d.ids(&row, 48);
+    for f in features {
+        if !ids.contains(&f) {
+            ids.push(f)
+        }
+    }
+    d.replace(&mut row, 48, 0x4a, 4, 4, &pack(ids));
+    d.blocks[i].1[at..at + 72].copy_from_slice(&row);
+    Ok(true)
+}

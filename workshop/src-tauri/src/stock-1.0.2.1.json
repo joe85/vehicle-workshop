@@ -1,0 +1,524 @@
+{
+ "lights_and_vehicleinfo.zmt": [
+  "packs",
+  177422352,
+  26083328,
+  "717a52e0b179bbf69d17e1f9d8a330000bc6868a20069e616e0f0629a556d83b"
+ ],
+ "vehiclehandling.zmt": [
+  "data",
+  473280512,
+  3811200,
+  "4d7adac9aba0ed0e68e7f182caefe062a41176b8456ab84312cb376aaef8becd"
+ ],
+ "native/cars_sport/banshee.zft": [
+  "levels",
+  73903407120,
+  846400,
+  "937b4cd3bdba2b12d66624e986b3d1e9926ab67823e27e571d0ff40223eabf5d"
+ ],
+ "native/cars_sport/hash_9191815442ab1459.zmt": [
+  "levels",
+  74050953216,
+  339664,
+  "8f69360fa21b4e824068da1f5a438c26d424a47aef5dfdc2113bdd62aeaa7613"
+ ],
+ "native/metadata/hash_24292fff2143f1a5.zmt": [
+  "packs",
+  157405200,
+  76320,
+  "6e0ec3cebeaee43c6d908b77f7a1c0457bbb9dd8a67a40caa1d97edfe291680f"
+ ],
+ "native/metadata/hash_827ebcc08e66ad2f.zmt": [
+  "packs",
+  157290512,
+  17840,
+  "33177f529a2fed2437aea842d04f33ceac5b5d67991d39fc1b37c87504e6bb37"
+ ],
+ "native/cars_sport/elegy.zft": [
+  "levels",
+  73983332368,
+  806816,
+  "f9a758bfe21f20b3a7d1674a41e9816288ff1ae78ba11c1c3580a9b22e42115b"
+ ],
+ "native/metadata/hash_e2931f333724faa3.zmt": [
+  "packs",
+  172167184,
+  138960,
+  "613cda6f8509756ac8f9110d22cee2b9096c5b62a80ac0fb276ea1183f9db252"
+ ],
+ "native/metadata/hash_0543857508d91d12.zmt": [
+  "packs",
+  172032016,
+  17840,
+  "9bcb747bf75d75dd4616da1e8c1de29fc9a9c3dcc989d23ab7e6f0dac0c7194a"
+ ],
+ "native/cars_muscle/dominator.zft": [
+  "levels",
+  72679116816,
+  850048,
+  "6b337ef4d43f2f5071a565b055df34699e211ee942538c2ba313b51da8ec8394"
+ ],
+ "native/cars_muscle/hash_286d205ba75accb8.zmt": [
+  "levels",
+  72927080448,
+  581576,
+  "4966ff27765109cc5ad07fb5fae402c86c26dfe7683676e1b3b277b7791b628a"
+ ],
+ "native/metadata/hash_2fbfc32fea51d032.zmt": [
+  "packs",
+  170815504,
+  96080,
+  "02b00f67cdd929486cc089ee5ff403e8a8acb9b103b39bd915ec30752c96909a"
+ ],
+ "native/metadata/hash_d130807fcbe5b8d3.zmt": [
+  "packs",
+  170713104,
+  32736,
+  "1b3ee730d8deef50e6c1906a342908051b8b3d083c72c916b52543db8e5a53fa"
+ ],
+ "native/cars_compact/hash_2c2aed8cdc208c27.zft": [
+  "levels",
+  72307195920,
+  662736,
+  "f1c7f03a9ad3a4ce0df089157936c4a59406438ee345441b2b6471227a8e1a61"
+ ],
+ "native/cars_compact/hash_92769c3150ab96c9.zmt": [
+  "levels",
+  72323080192,
+  59552,
+  "5d181e0a9ff77bf63656caf10a32d6f11988781089a7225e82636ff55bb99f3f"
+ ],
+ "native/metadata/hash_b5c678fc18d3c30f.zmt": [
+  "packs",
+  159031312,
+  83936,
+  "39d3fbb7f4f7c5cd1d14301000e0ba6304919e44c4785e6406bc6f514f11a92a"
+ ],
+ "native/metadata/hash_1d76ffea4211f01e.zmt": [
+  "packs",
+  158916624,
+  17840,
+  "40253996fbd6ce5b6792ae01fd0d8b04ff01680711ecb112358212b878e7c235"
+ ],
+ "native/cars_sedan/hash_3e06c57806fdecd2.zft": [
+  "levels",
+  73568759824,
+  945120,
+  "1390fbafa657e89440deba876cda0c41cb14be09305e7510038f4cba6e5c2415"
+ ],
+ "native/cars_sedan/hash_f2ca2e00dbf7dfeb.zmt": [
+  "levels",
+  73902698496,
+  752328,
+  "8109a4294f965ad649c373f2b84659bd856f72efa35d25953af6861ae22331a3"
+ ],
+ "native/metadata/hash_9ea9f9b44c289a2a.zmt": [
+  "packs",
+  156635152,
+  64592,
+  "96fc3cf24bdbef521610bf6f26d7146e6ff29e7f7a2d4621987f07ae8af9d172"
+ ],
+ "native/metadata/hash_bdb149ff88a7af4d.zmt": [
+  "packs",
+  156545040,
+  17840,
+  "b06431ce3c2f1c0d51c2ca05ce236c98fe64d040f103dbbae6b5717660b9f2d6"
+ ],
+ "native/cars_pickup/kamacho.zft": [
+  "levels",
+  73255067664,
+  974992,
+  "599bb9afb430377026c0e15a545be01749d4bafd8f35a8e0434dfb7c98889a00"
+ ],
+ "native/cars_pickup/hash_77dfea8304ea6a34.zmt": [
+  "levels",
+  73553227776,
+  1265496,
+  "df7e109d618888e6bf6650002147f3c085c58076858921a606eca512366f9548"
+ ],
+ "native/metadata/hash_1e665ff42d451abd.zmt": [
+  "packs",
+  177000464,
+  63168,
+  "8366433285721fa2fa4cc511824df8bf793c17e0aaa7a7f96e4184a7f74cad5b"
+ ],
+ "native/metadata/hash_64dab1feaf221f26.zmt": [
+  "packs",
+  176898064,
+  17840,
+  "ae6910a5029fd1e922385df45f8943d68dcf5ff140f0f4302f5ff7d95ca14d24"
+ ],
+ "native/cars_pickup/bison.zft": [
+  "levels",
+  73040752656,
+  995712,
+  "cab875acaa3bb2522beae5fb187db3f2a5a1aa5bf1eabf5d16d41c8b40e69c32"
+ ],
+ "native/metadata/hash_db41984282248d60.zmt": [
+  "packs",
+  157970448,
+  157520,
+  "5f2a4ad20dd93c2199185d3115bc53965c4bd16bcd995dc02a3f2e226b894e39"
+ ],
+ "native/metadata/hash_8bf13736d8e10ade.zmt": [
+  "packs",
+  157806608,
+  17840,
+  "2ba16699243bae132286fe0d9e83429c897a91ff783e8f109cad89329bbb4bf1"
+ ],
+ "native/trucks/hash_efa16c1fc306c197.zft": [
+  "levels",
+  75540611088,
+  1180752,
+  "0aad90d244dfa7785608d5be1363cf56a8c59fcfcc80d64fb747b95689465778"
+ ],
+ "native/trucks/hash_7632368c1c389606.zmt": [
+  "levels",
+  75600502784,
+  137736,
+  "0e1e84297efd2b4da9611253fba70de35f217dc376e300c46a8b8f8bfa51daec"
+ ],
+ "native/metadata/hash_27ae4f462d98e208.zmt": [
+  "packs",
+  190251024,
+  49056,
+  "ddc1e7d03e049adb0e706578f2d044f19674d88dab0691130883eeb87c88ec17"
+ ],
+ "native/metadata/hash_34f97a2be6b17fbb.zmt": [
+  "packs",
+  190144528,
+  17840,
+  "ff0b22b33806f88f2b2f3185f7a267af10af37219527b9eb0ac83d1769055554"
+ ],
+ "native/trucks/benson.zft": [
+  "levels",
+  75453022224,
+  758720,
+  "6a2272f969551aaaa5093bb29ff14c1e2b6b4d82464950f3cedefb75585d5657"
+ ],
+ "native/metadata/hash_053bf94e36e8e6dc.zmt": [
+  "packs",
+  157564944,
+  39168,
+  "11a94880f5072deeb58a903cabf51aea30095e3f86aed2507539349f4bbd98a6"
+ ],
+ "native/metadata/hash_ce690083c1b33002.zmt": [
+  "packs",
+  157417488,
+  17840,
+  "6383c55ae5a2a4e662f3afbfde2ad44e9b9653a37298d8095b75acdd580713a0"
+ ],
+ "native/motorbikes/hash_074c429dde950bc5.zft": [
+  "levels",
+  75241791504,
+  491920,
+  "e331fa3f7a9bf4f14a6874280f9e04b1682e9d9f61f837a1dff2be0076dc5843"
+ ],
+ "native/motorbikes/hash_113a37d950e3bec5.zmt": [
+  "levels",
+  75268501504,
+  320872,
+  "10c7efe2c3fdfdbf1a94ac471020f3ff825820531410c6f5503b0845ea77ce56"
+ ],
+ "native/metadata/hash_0924ffbb80ad72b9.zmt": [
+  "packs",
+  194363408,
+  81952,
+  "fab4e2251ba6edcb93ae59c37efd1359aa75c4a7ccff7151ed76f4e266a2adf4"
+ ],
+ "native/metadata/hash_69aee6ba52720c5f.zmt": [
+  "packs",
+  194289680,
+  17840,
+  "4ea92e51867f140509deb7c0eeded2b7b7dc12998429d6335b4070cd772bf79f"
+ ],
+ "native/motorbikes/double.zft": [
+  "levels",
+  75161038864,
+  420992,
+  "0bc1328aa2b4ff5e581797d3f86a319baac9dec84e88e3a824a306c1aceddab9"
+ ],
+ "native/metadata/hash_3a1595f30f337978.zmt": [
+  "packs",
+  171499536,
+  65408,
+  "252ea35450d5f79a4e981087fc58ba33d3b5820329f5a56e89734b4da36db7a8"
+ ],
+ "native/metadata/hash_b0261ba9de2692fc.zmt": [
+  "packs",
+  171429904,
+  17840,
+  "e9e1c404321dae7dec3960c6eda36414e3f0ea7a312a64969c7ac93cdb575847"
+ ],
+ "native/motorbikes/carbonrs.zft": [
+  "levels",
+  75143753744,
+  438944,
+  "3663758ec94765505e64188119573c8b97425a816505744aaf70f185f1db5750"
+ ],
+ "native/metadata/hash_12d5d91a8c28f18a.zmt": [
+  "packs",
+  161275920,
+  132240,
+  "dd7872c5348b6ccfe8b2527e18a230349cbf1e8d7d7add0a55fa7a438624e925"
+ ],
+ "native/metadata/hash_fa555aa935b7e180.zmt": [
+  "packs",
+  161198096,
+  17840,
+  "7d9edf05e67d54ff1142b738b682a05559849feacab7307e08e7e619800baccb"
+ ],
+ "native/military/rhino.zft": [
+  "levels",
+  74863144976,
+  1062672,
+  "db2a7f3d368fe282f90639f397e5d6037c846adfb2a76e8072950305598bafa5"
+ ],
+ "native/military/hash_a4c7755cc977d035.zmt": [
+  "levels",
+  74907172864,
+  36392,
+  "ca650e56880c05e5b782fd2d299da3adebc3a43b4bd0aa1693caa891d3c36cd0"
+ ],
+ "native/metadata/hash_e3850e1327ca6bfc.zmt": [
+  "packs",
+  192069648,
+  20752,
+  "89329c3348bc7ead3b5342c3ad42a8de6e8cf728349ea7d59e0e7306d00e8f7c"
+ ],
+ "native/metadata/hash_0e466825e3f52caa.zmt": [
+  "packs",
+  192020496,
+  17840,
+  "ae17b46d4fa5591b0c98ba1b445edcc139c217e222459da77742014ab9a957a7"
+ ],
+ "native/military/apc.zft": [
+  "levels",
+  74817359888,
+  915456,
+  "57a534305ee8a0d30fa6ddea2ef057a13d2662e7910f41ad0cbc65d55c109767"
+ ],
+ "native/metadata/hash_d5db54903e0ca323.zmt": [
+  "packs",
+  156368912,
+  38880,
+  "81fe8db68df334f384f8e78b0f94a8b94aa3e4e3af9422bcd7b34be90a6034a3"
+ ],
+ "native/metadata/hash_1960b8d6aef57d9a.zmt": [
+  "packs",
+  156315664,
+  32720,
+  "f4be3cba984942b360d41f142f2f3bf42860bbcc8ed9773368ca2d399da7b482"
+ ],
+ "native/military/lazer.zft": [
+  "levels",
+  74843070480,
+  966208,
+  "5ef4138684db34e7916fcd0de70eb56c85bbbe706b3f0df5c5d26a41b7f3b933"
+ ],
+ "native/metadata/hash_303c1de24251120c.zmt": [
+  "packs",
+  177328144,
+  28272,
+  "8ae387ff292b3c25ae8744c227e2f2559c798aa29dbd27a6e14087db2ce08e3b"
+ ],
+ "native/flyers/maverick.zft": [
+  "levels",
+  74598129680,
+  932880,
+  "6d97fa7c5802c0431ed10a504863f2ad80e23b5a8794c4233460c89f3269a171"
+ ],
+ "native/flyers/hash_1b2625ac358ca213.zmt": [
+  "levels",
+  74664247296,
+  79608,
+  "135ef82c964e5ff0999efc21174d688b2c8e9ffeb6a3b90cf00bc8acc453d53b"
+ ],
+ "native/metadata/hash_61230c890464dbe9.zmt": [
+  "packs",
+  187535376,
+  65152,
+  "f0e8a77c083539d9bd0664f39cf2504e7745349a05ac88bad45b8428830a4afa"
+ ],
+ "native/flyers/shamal.zft": [
+  "levels",
+  74626846736,
+  901872,
+  "7cef5ebff26f85e165cee50466c5f47cc623d00f73d35cc73cb8bdee0310a62b"
+ ],
+ "native/metadata/hash_0d89bd1e6734d8b7.zmt": [
+  "packs",
+  194408464,
+  47632,
+  "18809b7134972802284e87ee0255e40d6b9055db783754aa75778e91915afa18"
+ ],
+ "native/flyers/jet.zft": [
+  "levels",
+  74558525456,
+  1051472,
+  "48e8600ff908ad081514b364a60190ef289dc6ac67977f634b988722be2eaeb1"
+ ],
+ "native/metadata/hash_8cc2f50edfec1aab.zmt": [
+  "packs",
+  176480272,
+  32896,
+  "b7bddffa757f73c1347623442a7b40bccd16a7aee0f40c8e5e860bacc82dd192"
+ ],
+ "native/flyers/mammatus.zft": [
+  "levels",
+  74590933008,
+  994880,
+  "09eed7ad4c8423acb27666fa58124032b4a54fa544f35c268eec60437aaeb079"
+ ],
+ "native/metadata/hash_6ec9d11f63c02e49.zmt": [
+  "packs",
+  187052048,
+  60336,
+  "6c8fadfa681b10ef086072e57b6fdf6e35db782b7bb5cd908a0c2b86cd7b1e3d"
+ ],
+ "native/flyers/mallard.zft": [
+  "levels",
+  74583703568,
+  746000,
+  "c9a672c0ff5a2770354d2766a34ce16f6d636921b3d34c0f09b1f09da4a4a5ab"
+ ],
+ "native/metadata/hash_a62e4a2addca6548.zmt": [
+  "packs",
+  186888208,
+  132928,
+  "ef8e4770bfcf7122f2561fbbb6a82a96ea940e7c1ace3d065c73994c38ee8861"
+ ],
+ "native/boats_sports/seashark.zft": [
+  "levels",
+  71968243728,
+  203904,
+  "e017a98e54b75044fa833e02816d301b3da305b7c0033c874c0d44d54e0e866c"
+ ],
+ "native/boats_sports/hash_1d654f8f64d77b31.zmt": [
+  "levels",
+  71974055936,
+  6640,
+  "c5552327d64a71933d1474d8c429b065229f198c80f4da9c0f922fb445570c34"
+ ],
+ "native/metadata/hash_39f0206ea185ec4e.zmt": [
+  "packs",
+  194052112,
+  121184,
+  "ac6db33c658e3bacf8cb662a28aedd82e50c771f9aa2f6aabb7ebd491f8d3f64"
+ ],
+ "native/boats_small/dinghy.zft": [
+  "levels",
+  71869526032,
+  378928,
+  "c05b17b86abf974573e257bc054656dad190fc958db29f4b001e7b1299cf0fd6"
+ ],
+ "native/boats_small/hash_162c3963be002e19.zmt": [
+  "levels",
+  71911297024,
+  43240,
+  "14813894005302ac4355cee09343fe6eb20b3cd6a9983aa38766593abd110d80"
+ ],
+ "native/metadata/hash_b0365037cd6400ec.zmt": [
+  "packs",
+  170635280,
+  37248,
+  "74fbc176a6903665e00899192b26073a4637656fabf9355844713e8542506420"
+ ],
+ "native/boats_speed/speeder700gt.zft": [
+  "levels",
+  71952609296,
+  388288,
+  "c9629053f099a244a8eacf8a9a71a7b3fcb05d7b51462d4fdc06b4041a9f39b9"
+ ],
+ "native/boats_speed/hash_48ec467049d4501d.zmt": [
+  "levels",
+  71964913664,
+  117984,
+  "5d8fd8a8c7fda05c8ee5ca722dab314d7468f7f6573f8689345442e1d4fd136a"
+ ],
+ "native/metadata/hash_bb436c87ba440157.zmt": [
+  "packs",
+  195207184,
+  24368,
+  "99d367f4362299edaa8af717a4877ccc3eb2f8cf14a4a26eb50328e390239da9"
+ ],
+ "native/boats_speed/squalo.zft": [
+  "levels",
+  71958024208,
+  646320,
+  "6833ff5c05204cabeedf8a451bb48e7b519fea6a0ca3952fd62da68d1559f455"
+ ],
+ "native/metadata/hash_1ecc0b599c436b33.zmt": [
+  "packs",
+  195608592,
+  71712,
+  "b30560cde40502f618c43a660a3ac199ca89986381ab6b5c43fb5a5e8663db7d"
+ ],
+ "native/boats_speed/hash_0af5430c4343839e.zft": [
+  "levels",
+  71911383056,
+  536976,
+  "b12af1ff81e672cd3bd2deabfdbccbd4e187164b51e196dc6ae8dba945bceace"
+ ],
+ "native/metadata/hash_d12ab330d61ee281.zmt": [
+  "packs",
+  158703632,
+  49168,
+  "bd5830f275a3d1bc1a4bff88dbc0c3bda2973e9abcbed2819921002ccf57c7cf"
+ ],
+ "native/weapon/hash_188230f2e79028ad.zmt": [
+  "packs",
+  203423744,
+  16928,
+  "42894674fe4d0f2f3a8b4b2b1aedb0c49b4914d8b734158c293e54e471a70d70"
+ ],
+ "native/weapon/hash_7877845504a32ff8.zmt": [
+  "packs",
+  154669072,
+  14624,
+  "b9a90c7e6585e16a8d83424f3ce25b17da0d11889b843612a15d22dca3a2dff0"
+ ],
+ "flyers/216cstreamer_vehicleinfostr.zmt": [
+  "packs",
+  145686544,
+  53152,
+  "e7d00dbf2f8d583581feb2a7ce7a8848b24a37fd69df9c255b7d628098c3d5f9"
+ ],
+ "wheels/_common/wheels.zmt": [
+  "packs",
+  155140112,
+  458752,
+  "9c4fe3981db43ba8e656fddb73a5f5709c9e48d86adc3ab34b9efe4652f40fd8"
+ ],
+ "wheels/hash_a95e3468b8ac9fca.zmt": [
+  "levels",
+  76025782272,
+  235200,
+  "d1bf8c688c31d404e5e524cd6ca84eb1c97d33ab2500a928d42532c854290af2"
+ ],
+ "wheels/hash_caa39c10d79c8511.zdr": [
+  "levels",
+  75969867792,
+  533936,
+  "54d5c0e038044c6fec6bc39e40f82277dcce033f546f86e8cc230b2c2a9d8b53"
+ ],
+ "wheels/hash_8f300c2a881cc669.zdr": [
+  "levels",
+  76025331728,
+  141008,
+  "2a55114757532790e31f48cf4333a46bc7d18acfb250e704792a6f016566e187"
+ ],
+ "wheels/hash_3f2ec531bfcd9d80.zdr": [
+  "levels",
+  75895242768,
+  461328,
+  "5320a4a40fb4c250a84ba03a0ef0557153c680d35630adb15d8b49a237c0e278"
+ ],
+ "wheels/hash_7015fa356f2395bc.zdr": [
+  "levels",
+  76024758288,
+  141008,
+  "0e19541d1274488c09c5e32192d33ed6e1b760af56211eb66d2badf9053fd23b"
+ ]
+}

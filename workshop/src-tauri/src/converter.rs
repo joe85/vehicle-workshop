@@ -1,0 +1,88 @@
+//! Run the CLI in a child process so a failed conversion cannot crash Workshop.
+use super::{data, err, imported, project, safe, Result};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub(super) fn portable_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_owned();
+    dir.join("rageconv.exe").is_file().then_some(dir)
+}
+
+pub(super) fn binary() -> PathBuf {
+    match portable_dir() {
+        Some(dir) => dir.join("rageconv.exe"),
+        None => project().join("target/release/rageconv.exe"),
+    }
+}
+
+pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str) -> Result<Command> {
+    let game = super::references::game(dir).ok_or("Choose the GTA VI game folder in Settings.")?;
+    let vi = dir.join("references/1.0.2.1");
+    super::references::extract(&game, &vi)?;
+    let mut cmd = Command::new(binary());
+    cmd.current_dir(project())
+        .env("RAGECONV_ROOT", project())
+        .arg("workshop")
+        .arg(root)
+        .arg(dir.join("imports"))
+        .arg(name)
+        .arg(action)
+        .arg(vi);
+    Ok(cmd)
+}
+
+pub(super) fn source(library: &Path, name: &str) -> Result<PathBuf> {
+    if !safe(name) || name.starts_with('-') {
+        return Err("Invalid import name".into());
+    }
+    let folder = library.join(name);
+    if fs::symlink_metadata(&folder)
+        .map_err(err)?
+        .file_type()
+        .is_symlink()
+        || folder.canonicalize().map_err(err)?.parent()
+            != Some(&library.canonicalize().map_err(err)?)
+        || imported(folder.clone()).is_none()
+    {
+        return Err("Expected a local vehicle import".into());
+    }
+    Ok(folder)
+}
+
+#[tauri::command]
+pub(super) fn remove_import(app: tauri::AppHandle, name: String) -> Result<()> {
+    let dir = data(&app)?;
+    let model = format!("{name}_gta5");
+    let root = super::vehicles_root(&dir);
+    if root.join(&model).exists()
+        || root
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|m| m.join(".workshop/vehicles").join(&model).exists())
+        || dir.join("prepared").join(&model).exists()
+    {
+        return Err("Connect the game and VISE in Settings to remove a prepared vehicle.".into());
+    }
+    fs::remove_dir_all(source(&dir.join("imports"), &name)?).map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deletion_requires_a_direct_vehicle_import() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("demo");
+        fs::create_dir(&folder).unwrap();
+        assert!(source(tmp.path(), "demo").is_err());
+        fs::write(folder.join("demo.yft"), b"fixture").unwrap();
+        assert_eq!(source(tmp.path(), "demo").unwrap(), folder);
+        for name in ["..", "../demo", "-o", "demo/.."] {
+            assert!(source(tmp.path(), name).is_err());
+        }
+    }
+}
