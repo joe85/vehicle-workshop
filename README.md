@@ -9,6 +9,7 @@
   <a href="https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip"><strong>Download for Windows x64</strong></a>
   · <a href="#getting-started">Getting started</a>
   · <a href="#report-a-problem">Report a problem</a>
+  · <a href="#submit-a-pull-request">Submit a pull request</a>
 </p>
 
 > [!WARNING]
@@ -50,6 +51,15 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
 - Your VODKA version
+
+## Submit a pull request
+
+**Pull requests are greatly appreciated!** Whether you fix a bug, improve vehicle conversion or clarify the docs, we’ll review your PR and follow up on GitHub.
+
+1. [Fork Vehicle Workshop](https://github.com/joe85/vehicle-workshop/fork) and create a branch from `master` in your fork.
+2. Make your changes, test them and push your commits to that branch.
+3. [Open the comparison page](https://github.com/joe85/vehicle-workshop/compare) and select **compare across forks**. Choose your fork and branch as the source and `joe85/vehicle-workshop` on `master` as the base.
+4. Click **Create pull request**. Briefly explain what changed, why and how you tested it. Link any related issue and include screenshots if they help. Then submit your PR.
 
 ## License
 
