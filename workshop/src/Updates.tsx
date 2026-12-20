@@ -1,0 +1,123 @@
+import { useRef, useState } from "react"
+import { invoke } from "@tauri-apps/api/core"
+import { ArrowRight, Check, Download, LoaderCircle, RefreshCw } from "lucide-react"
+import { version } from "../src-tauri/tauri.conf.json"
+
+export const installedVersion = "v" + version
+const cacheKey = "workshop.updates." + version
+
+type Update = {version:string; digest:string; notes:string}
+type CheckResult = {time:number; update:Update|null}
+type Props = {
+  busy:boolean
+  queued:boolean
+  run:(label:string, action:()=>Promise<void>, report:(message:string)=>void)=>Promise<void>
+}
+
+function lastResult():CheckResult|undefined {
+  try {
+    const result = JSON.parse(localStorage.getItem(cacheKey) ?? "null")
+    const update = result?.update
+    if(Number.isFinite(result?.time) && (update===null ||
+      (typeof update?.version==="string" && typeof update.notes==="string" && typeof update.digest==="string"))) return result
+  } catch { /* A fresh check still works if storage is unavailable. */ }
+}
+
+function checkedAt(time?:number) {
+  if(!time) return "Never"
+  const date = new Date(time)
+  const day = date.toDateString()===new Date().toDateString() ? "Today" : date.toLocaleDateString()
+  return day+", "+date.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit"})
+}
+
+// Keep release text inert. Display the dedicated changelog when available,
+// otherwise show the entire release description, including older releases.
+function Changelog({notes}:{notes:string}) {
+  const sections = notes.split(/^#{1,3} +(?:what['’]s new|changelog)[ \t]*\r?$/im)
+  const changes = sections[1]?.split(/^#{1,3} +/m,1)[0].trim()
+  const text = (changes || notes.trim())
+    .replace(/!?\[([^\]]+)\]\([^)]+\)/g,"$1").replace(/\*\*|\x60/g,"")
+  if(!text) return <p>No release notes were provided.</p>
+  return <>{text.split(/\r?\n/).map((line,i)=>{
+    const value = line.trim()
+    if(/^[-*+]\s/.test(value)) return <div className="changeItem" key={i}>{value.slice(2)}</div>
+    if(/^#{1,6} /.test(value)) return <h4 key={i}>{value.replace(/^#+ /,"")}</h4>
+    return value && <p key={i}>{value.replace(/^> ?/,"")}</p>
+  })}</>
+}
+
+export function Updates({busy,queued,run}:Props) {
+  const [result,setResult] = useState(lastResult)
+  const [checking,setChecking] = useState(false)
+  const [installing,setInstalling] = useState(false)
+  const [error,setError] = useState("")
+  const [installError,setInstallError] = useState("")
+  const dialog = useRef<HTMLDialogElement>(null)
+  const available = result?.update
+  async function check(){
+    setChecking(true)
+    setError("")
+    try {
+      const update = await invoke<Update|null>("check_update")
+      const checked = {time:Date.now(),update}
+      setResult(checked)
+      try {localStorage.setItem(cacheKey,JSON.stringify(checked))}catch{}
+    }catch(e){setError(String(e))}
+    finally{setChecking(false)}
+  }
+  function install(){
+    if(!available || queued || busy || installing)return
+    void run("Updating Workshop…",async()=>{
+      setInstalling(true)
+      await invoke("install_update",{version:available.version,digest:available.digest})
+    },message=>{
+      setInstallError(message)
+      if(message)setInstalling(false)
+    })
+  }
+  return <article className="updates">
+    <h3>Updates</h3>
+    <div className="updateStatus" role="status">
+      {checking ? <LoaderCircle className="spin"/> : error ? null : available ? <Download/> :
+        result ? <Check className="updateCheck"/> : null}
+      <div>{checking ? "Checking for updates…" : error ? "Couldn’t check for updates" :
+        available ? "Update available: v"+available.version : result ? "You’re on the latest version" : "Check GitHub for a newer version of Vehicle Workshop."}
+        <small>Installed version: <span>{installedVersion}</span></small>
+        <small>Last checked: {checkedAt(result?.time)}</small>
+      </div>
+    </div>
+    {error&&<div role="alert">{error}</div>}
+    <div className="updateButtons">
+      {available&&!error&&!checking&&<button className="setupPrimary" disabled={busy||queued}
+        onClick={()=>{
+          setInstallError("")
+          dialog.current?.showModal()
+          dialog.current?.querySelector(".changelog")?.scrollTo(0,0)
+        }}>Install</button>}
+      <button className="outline" disabled={busy||checking} onClick={check}>
+        <RefreshCw size={17} className={checking?"spin":""}/>{checking?"Checking…":"Check For Updates"}
+      </button>
+    </div>
+    {available&&queued&&<small>Wait for the queue to finish before installing.</small>}
+    {available&&<dialog className="updateDialog" ref={dialog} aria-labelledby="updateTitle"
+      onCancel={e=>{if(installing)e.preventDefault()}}>
+      <h2 id="updateTitle">Install update</h2>
+      <div className="versionChange">{installedVersion}<ArrowRight size={18}/>v{available.version}</div>
+      <h3 id="changesTitle">What’s new</h3>
+      <div className="changelog" role="region" aria-labelledby="changesTitle" tabIndex={0}>
+        <Changelog notes={available.notes}/>
+      </div>
+      <div className="updateConfirm">
+        {installError&&<div role="alert">{installError}</div>}
+        <p role="status">{installing?"Downloading and verifying the update…":
+          "Vehicle Workshop will restart to complete the update. Back up your game saves before continuing."}</p>
+        <div className="updateButtons">
+          <button className="outline" disabled={installing} onClick={()=>dialog.current?.close()}>Cancel</button>
+          <button className="setupPrimary" disabled={busy||queued||installing} onClick={install}>
+            {installing?<><LoaderCircle className="spin" size={17}/>Updating…</>:"Continue"}
+          </button>
+        </div>
+      </div>
+    </dialog>}
+  </article>
+}

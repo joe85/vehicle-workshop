@@ -72,7 +72,7 @@ fn unpack(file: &Path, out: &Path) -> Result<PathBuf> {
     }
     Ok(root)
 }
-fn system(program: &str) -> Result<Command> {
+pub(super) fn system(program: &str) -> Result<Command> {
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows folder unavailable")?)
             .join("System32")

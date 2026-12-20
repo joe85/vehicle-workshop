@@ -17,6 +17,7 @@ mod jobs;
 mod converter;
 mod launcher;
 mod setup;
+mod updates;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -457,7 +458,15 @@ async fn gallery_image(
     Ok(tauri::ipc::Response::new(bytes))
 }
 fn main() {
+    updates::clean_previous_exe();
     tauri::Builder::default()
+        .on_window_event(|_, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if updates::installing() {
+                    api.prevent_close();
+                }
+            }
+        })
         .manage(PendingArchive::default())
         .invoke_handler(tauri::generate_handler![
             scan,
@@ -465,6 +474,8 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
+            updates::check_update,
+            updates::install_update,
             install_collection,
             converter::remove_import,
             stock::stock_image,

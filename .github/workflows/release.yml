@@ -59,7 +59,22 @@ jobs:
           for file in vehicle-workshop.exe rageconv.exe cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
             grep -Fx "Vehicle Workshop/$file" contents.txt
           done
-          cat > release.md <<'NOTES'
+          # Workshop displays this section before installing a release. Include
+          # direct commits as well as changes submitted through pull requests.
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$GITHUB_REF_NAME" ]]; then
+            if ! gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME" \
+              --jq '.commits[] | select(.parents | length < 2) | "- " + (.commit.message | split("\n")[0])' > changes.md; then
+              echo "::warning::Could not compare releases. Using the release description."
+              : > changes.md
+            fi
+          fi
+          if [[ -s changes.md ]]; then
+            printf "### What's new\n\n" > release.md
+            cat changes.md >> release.md
+            printf "\n### About Vehicle Workshop\n\n" >> release.md
+          fi
+          cat >> release.md <<'NOTES'
           Vehicle Workshop converts GTA V vehicle mods into GTA VI **1.0.2.1** add-ons for VISE. You can preview vehicles, manage your collection and install individual models.
 
           **Back up your saves before testing. Do not register Workshop vehicles as your own in-game.** Deleting or uninstalling a registered vehicle can corrupt your save and prevent it from loading. Future Workshop updates may also affect your saves.

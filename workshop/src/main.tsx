@@ -5,6 +5,7 @@ import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, Search, Settings, Trash2, Upload, X } from "lucide-react"
 import { Stock, stockCategories } from "./Stock"
+import { Updates, installedVersion } from "./Updates"
 import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
 
@@ -437,7 +438,7 @@ function Workshop(){
     void refresh().catch(e=>{setError(String(e));setSetupError(String(e))})
     window.addEventListener("keydown",preventPageSelection,true)
     const off=getCurrentWebview().onDragDropEvent(({payload})=>{
-      if(welcome.current?.open||saveWarning.current?.open)return
+      if(welcome.current?.open||saveWarning.current?.open||document.querySelector(".updateDialog[open]"))return
       setDrag(payload.type==="enter"||payload.type==="over")
       if(payload.type==="drop"){
         if(payload.paths.length===1)load(payload.paths[0])
@@ -542,7 +543,7 @@ function Workshop(){
         Queue{!!queue.length&&<b>{queue.length}</b>}
       </button>
     </nav>
-    <footer>Vehicle Workshop <span>v0.1.0</span></footer>
+    <footer>Vehicle Workshop <span>{installedVersion}</span></footer>
   </aside>
   <main>
     {!selected&&notice(error,()=>setError(""))}
@@ -560,6 +561,7 @@ function Workshop(){
       </article>}
     </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
       <h2>Settings</h2>
+      <Updates busy={!!busy} queued={queue.length>0} run={run}/>
       <article><h3>VODKA and VISE</h3><p>{data?.runner?data.launcher?"VISE detected":"VISE unavailable":"VODKA folder needed"}</p>
         <code>{data?.runner}</code>
         <button className="outline" disabled={!!busy} onClick={()=>{setSetupError("");welcome.current?.showModal()}}>Open setup</button>

@@ -247,3 +247,29 @@ body.motion{
 .installedToast button{padding:5px}
 @media(prefers-reduced-motion:no-preference){.installedToast{animation:installedIn .24s ease-out}}
 @keyframes installedIn{from{opacity:0;translate:0 12px}}
+
+.updateStatus{display:flex;align-items:flex-start;gap:12px;line-height:1.45;margin:14px 0 18px}
+.updateStatus svg{color:var(--amber);width:22px;height:22px}
+.updateStatus .updateCheck{color:#17200f;background:#81a961;border-radius:50%;padding:4px;stroke-width:3}
+.updates small{display:block;margin-top:5px;font-size:14px}
+.updates small span{color:#f4f4f6}
+.updateButtons,.versionChange{display:flex;align-items:center;gap:14px}
+.updateButtons button{padding:8px 15px;font-size:14px;font-weight:600}
+.updateDialog{width:min(600px,92vw);max-height:min(84vh,760px);padding:24px 28px;overflow:hidden;
+  background:linear-gradient(125deg,#1d1d21,#141417);border-color:#6b6b70;color:#f6f6f7;box-shadow:0 22px 65px #0009}
+.updateDialog[open]{display:flex;flex-direction:column}
+.updateDialog::backdrop{background:#050507bf;backdrop-filter:none}
+.updateDialog h2{font-size:24px;line-height:1.45}
+.versionChange{color:#cfced3;gap:8px;margin:2px 0 20px 17px}
+.changelog{overflow-y:auto;min-height:0;overscroll-behavior:contain;overflow-wrap:anywhere;
+  margin:8px 0 20px;line-height:1.5;color:#ececf1;scrollbar-width:thin;scrollbar-color:#77767b transparent;
+  padding-right:8px;user-select:text;-webkit-user-select:text}
+.changelog:focus-visible{outline:1px solid var(--amber);outline-offset:3px}
+.changelog p,.changeItem,.changelog h4{margin:0 0 6px;color:inherit}
+.changeItem{position:relative;padding-left:23px}
+.changeItem:before{content:"";position:absolute;top:.52em;left:5px;height:7px;width:7px;border-radius:50%;background:var(--amber)}
+.updateConfirm{border-top:1px solid #515157;padding-top:14px}
+.updateConfirm p{margin:0 0 18px;font-size:14px;line-height:1.5}
+.updateConfirm .updateButtons{justify-content:flex-end}
+.updateConfirm .setupPrimary{min-width:96px}
+.updateConfirm [role=alert]{max-height:15vh;overflow:auto;overflow-wrap:anywhere}

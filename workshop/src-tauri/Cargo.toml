@@ -21,3 +21,4 @@ sevenz-rust2 = { version = "0.28.0", default-features = false }
 flate2 = "1.1.11"
 unrar = "0.5.8"
 sha2 = "0.11"
+semver = "1"

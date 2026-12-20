@@ -13,6 +13,10 @@ static JOBS: LazyLock<Mutex<HashMap<Key, Option<ChildStdin>>>> = LazyLock::new(D
 
 pub struct Job(Key);
 
+pub fn busy() -> Result<bool> {
+    Ok(!JOBS.lock().map_err(err)?.is_empty())
+}
+
 impl Job {
     pub fn new(name: &str, kind: &'static str) -> Result<Self> {
         let key = (name.to_owned(), kind);

@@ -3792,6 +3792,7 @@ dependencies = [
  "flate2",
  "png",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "sevenz-rust2",

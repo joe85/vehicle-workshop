@@ -30,6 +30,12 @@ You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**. Workshop can inst
 3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
+## Check for updates
+
+Open **Settings → Updates** and click **Check For Updates**. When a newer Windows release is available, choose **Install** to read the changelog. **Cancel** leaves your installation unchanged. Back up your saves, let the queue finish and choose **Continue** to download, verify and install the update. Workshop restarts automatically.
+
+If you’re using v0.1.0, [download the latest Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest) and extract it into a new folder when a newer version is available. The original v0.1.0 release predates the update checker.
+
 ## Import and install a vehicle
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
