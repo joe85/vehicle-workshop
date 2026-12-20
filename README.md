@@ -1,0 +1,52 @@
+<p align="center">
+  <img src="workshop/public/garage.svg" width="96" height="96" alt="Vehicle Workshop garage logo">
+</p>
+<h1 align="center">Vehicle Workshop</h1>
+<p align="center">
+  Import GTA V vehicle mods, preview them from four angles and install them in GTA VI through VISE.
+</p>
+<p align="center">
+  <a href="https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip"><strong>Download for Windows x64</strong></a>
+  · <a href="#getting-started">Getting started</a>
+  · <a href="#report-a-problem">Report a problem</a>
+</p>
+
+> [!WARNING]
+> **Vehicle Workshop is experimental. Do not register Workshop vehicles as your own in GTA VI.**
+>
+> Deleting or uninstalling a registered vehicle can corrupt your save and prevent it from loading. If you registered a vehicle or you're unsure, choose **Cancel** when removing it.
+>
+> Future Workshop updates could also cause problems with your save. **Back up your saves before using or updating Workshop.**
+
+![All Vehicles shows previews, spawn IDs and installation status for a sample collection](docs/screenshots/collection.jpg)
+
+## Getting started
+
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**. Workshop can install VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+
+1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
+2. Run **`vehicle-workshop.exe`**. If Workshop doesn't find VODKA, click **Locate VODKA** and select the folder containing `vodka.exe`. Use the same folder as your regular launcher.
+3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. You can return to this screen through **Settings → Open setup**.
+4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
+
+## Import and install a vehicle
+
+On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
+
+![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
+
+Open **All Vehicles** and select a vehicle to see its gallery. With the game closed, click **Install**. Wait for the green confirmation, then launch the game normally and enter the displayed spawn ID in VISE. For example, the Supra below uses `a80_gta5`.
+
+![Supra A80 gallery showing the spawn ID, four preview angles and Install button](docs/screenshots/gallery.jpg)
+
+**Uninstall** keeps the converted package for later. **Delete** permanently removes the imported copy, previews, package and saved name. Your original archive stays intact. If you registered the vehicle in-game, **cancel either action**.
+
+## Report a problem
+
+Some models may fail to load or have issues with glass, doors, collisions or damage. [Open an issue](https://github.com/joe85/vehicle-workshop/issues/new?template=vehicle-problem.md) and include five things.
+
+- A link to the model you used
+- What went wrong
+- Screenshots, if you have any
+- Anything else you noticed, such as whether it happens every time
+- Your VODKA version
