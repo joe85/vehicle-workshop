@@ -104,6 +104,7 @@ function expandCard(source:HTMLImageElement, dialog:HTMLDialogElement){
 }
 
 const angleKey="workshop.gallery.angle"
+const saveWarningKey="workshop.saveWarning.v1"
 const rendererKey="workshop.gallery.renderer"
 type Renderer="auto"|"cpu"|"rust"
 function readRenderer():Renderer {
@@ -184,6 +185,11 @@ function Workshop(){
   const [data,setData]=useState<Dashboard>()
   const [collection,setCollection]=useState("")
   const welcome=useRef<HTMLDialogElement>(null)
+  const saveWarning=useRef<HTMLDialogElement>(null)
+  function acknowledgeSaveWarning(){
+    try{localStorage.setItem(saveWarningKey,"acknowledged")}catch{}
+    saveWarning.current?.close()
+  }
   const [setupError,setSetupError]=useState("")
   const [success,setSuccess]=useState("")
   useEffect(()=>{
@@ -425,10 +431,13 @@ function Workshop(){
     let firstLaunch=true
     try{firstLaunch=localStorage.getItem("workshop.welcome.v1")!=="done"}catch{}
     if(firstLaunch)welcome.current?.showModal()
+    let showWarning=true
+    try{showWarning=localStorage.getItem(saveWarningKey)!=="acknowledged"}catch{}
+    if(showWarning)saveWarning.current?.showModal()
     void refresh().catch(e=>{setError(String(e));setSetupError(String(e))})
     window.addEventListener("keydown",preventPageSelection,true)
     const off=getCurrentWebview().onDragDropEvent(({payload})=>{
-      if(welcome.current?.open)return
+      if(welcome.current?.open||saveWarning.current?.open)return
       setDrag(payload.type==="enter"||payload.type==="over")
       if(payload.type==="drop"){
         if(payload.paths.length===1)load(payload.paths[0])
@@ -647,6 +656,7 @@ function Workshop(){
           {names[nameKey(selected)]&&<button type="button" onClick={()=>rename(selected,"")}>Reset name</button>}
         </form>}
         <p>{confirmRemoval?"Remove from VISE? The package will be saved for reinstall.":!data?.packaging?selected.name:!data.online?"Select a VISE vehicles folder in Settings.":(selected.installed?"Installed":"Not installed")+" · "+selected.name}</p>
+        {confirmRemoval&&<p className="saveRisk" role="alert">If you registered this vehicle in-game, uninstalling it can corrupt your save and prevent it from loading. Cancel if it’s registered.</p>}
         {(preparing||changing===selected.name)&&<div className="packageStage" role="status">
           <LoaderCircle className="spin" size={16}/>
           {stages[selected.name]||"Waiting to install…"}
@@ -682,10 +692,11 @@ function Workshop(){
           </div>
         </article>
       </dialog>
-      <dialog className="deleteDialog" ref={deleteDialog} aria-labelledby="deleteTitle"
+      <dialog className="deleteDialog" ref={deleteDialog} aria-labelledby="deleteTitle" aria-describedby="deleteRisk"
         onCancel={e=>{if(deleting)e.preventDefault()}}>
         <article>
           <h2 id="deleteTitle">Delete {title(selected)}?</h2>
+          <p id="deleteRisk" className="saveRisk"><strong>Did you register this vehicle in-game?</strong> Deleting a registered vehicle can corrupt your save and prevent it from loading. Choose Cancel if you registered it or you’re unsure.</p>
           <p>{selected.installed?"Workshop will uninstall "+selected.name+" from VISE. ":""}This permanently removes the imported files, previews, converted package and saved name. Your original archive will stay untouched.</p>
           <p>This cannot be undone.</p>
           {deleting&&<p role="status">{activePrep.current===preparations.current.get(selected.name)||activePreview.current===selected.source?"Stopping vehicle jobs…":"Removing vehicle…"}</p>}
@@ -701,6 +712,17 @@ function Workshop(){
     </>}
   </dialog>
   {!selected&&toast}
+  <dialog className="saveWarning" ref={saveWarning} aria-labelledby="saveTitle" aria-describedby="saveAdvice"
+    onCancel={e=>e.preventDefault()}>
+    <article>
+      <h2 id="saveTitle">Protect your game save</h2>
+      <div id="saveAdvice">
+        <p className="saveRisk"><strong>Do not register Workshop vehicles as your own in GTA VI.</strong> Deleting or uninstalling a registered vehicle can corrupt your save and prevent it from loading.</p>
+        <p>Future Workshop updates could also cause problems with your save. Back up your saves before using or updating Workshop.</p>
+      </div>
+      <div className="choiceActions"><button onClick={acknowledgeSaveWarning}>I understand</button></div>
+    </article>
+  </dialog>
   <dialog className="welcome" ref={welcome} aria-labelledby="welcomeTitle" onCancel={e=>{e.preventDefault();finishWelcome()}}>
     <header><img src="/garage.svg" alt=""/><h1 id="welcomeTitle">Welcome to Vehicle Workshop</h1>
       <p>Get ready to bring your vehicles into GTA VI.</p></header>
