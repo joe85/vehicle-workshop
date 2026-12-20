@@ -44,7 +44,7 @@ try {
                 Copy-Item -Destination "$folder/$dir"
         }
     }
-    Copy-Item -LiteralPath 'MESHOPTIMIZER-LICENSE.md','workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md' -Destination $folder
+    Copy-Item -LiteralPath 'LICENSE','MESHOPTIMIZER-LICENSE.md','workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md' -Destination $folder
     $zip = "$output/Vehicle-Workshop-windows-x64.zip"
     Compress-Archive -LiteralPath $folder -DestinationPath $zip
     (Get-FileHash -LiteralPath $zip).Hash + '  Vehicle-Workshop-windows-x64.zip' |

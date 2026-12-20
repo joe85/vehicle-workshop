@@ -50,3 +50,9 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
 - Your VODKA version
+
+## License
+
+Vehicle Workshop’s original code and documentation are available under the [BSD Zero Clause License (0BSD)](LICENSE). You can copy, fork, modify, redistribute or sell them, including as part of a closed-source product. You don’t have to credit the authors, keep the license text or publish your changes. The software comes without warranty.
+
+Third-party code and assets retain their own terms. See the notices for [meshoptimizer](MESHOPTIMIZER-LICENSE.md), the [native picture reader](workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md) and [Cycles](tools/cycles/NOTICE).
