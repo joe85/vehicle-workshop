@@ -155,12 +155,13 @@ pub fn encode_sphere(
     points: Option<&[[f64; 3]]>,
 ) -> Result<(u32, u32, u32), String> {
     let c = centre.map(|x| x as f64);
-    let f = c.map(|x| rint(x * 16.0) + 2047.0);
-    if f.iter().any(|&x| x < 0.0 || x > 4095.0) {
-        return Err(
-            "meshlet centre outside the e=0 range (+-128 m); exponent encoding unverified".into(),
-        );
+    if !c.iter().all(|x| x.is_finite()) || !radius.is_finite() || radius < 0.0 {
+        return Err("invalid meshlet sphere".into());
     }
+    // Keep the verified e=0 representation for large models. Only the culling
+    // centre is clamped. The radius below covers the full displacement and
+    // every vertex, so geometry outside the centre grid remains visible.
+    let f = c.map(|x| (rint(x * 16.0) + 2047.0).clamp(0.0, 4095.0));
     let fi = f.map(|x| x as i64);
     let cd = f.map(|x| (x - CENTRE_BIAS) / 16.0);
     let mut r = radius + norm1d_f64([c[0] - cd[0], c[1] - cd[1], c[2] - cd[2]]);
@@ -229,6 +230,17 @@ pub fn decode_sphere(a: u32, c: u32, d: u32) -> ([f64; 3], f64) {
         f.map(|x| (x - CENTRE_BIAS) * s),
         f16_bits_to_f64((a >> 16) as u16),
     )
+}
+
+#[test]
+fn oversized_meshlets_keep_their_vertices_inside_the_encoded_sphere() {
+    for x in [-310., 285.] {
+        let (a, c, d) = encode_sphere([x, 0., 0.], 4., None).unwrap();
+        let (decoded, radius) = decode_sphere(a, c, d);
+        assert_eq!(c >> 28, 0);
+        assert!(radius >= (decoded[0] - x as f64).abs() + 4.);
+    }
+    assert!(encode_sphere([f32::INFINITY, 0., 0.], 1., None).is_err());
 }
 
 /// D bits 12-31 for a cone around unit triangle normals (conservative), 0 = no cone.

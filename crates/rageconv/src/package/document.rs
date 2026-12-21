@@ -127,6 +127,22 @@ impl Doc {
             b.starts_with(name.as_bytes()) && b.get(name.len()) == Some(&0)
         })
     }
+    // The 1.0.2.1 model schema starts flags at byte 532. Its enum is
+    // one-based (FLAG_SPORTS = 7 occupies bit 6, FLAG_HAS_NO_ROOF = 59).
+    // Edit only the registered copy, before the fleet's final flush.
+    pub fn set_fixed_roof(&mut self, name: &str) -> Result<()> {
+        const FLAGS: usize = 532;
+        const HAS_NO_ROOF: usize = 59 - 1;
+        let (i, row) = self.model(name).ok_or("Missing registered model")?;
+        let key = q(row, 8);
+        let row = self.blocks[i]
+            .1
+            .chunks_exact_mut(1152)
+            .find(|r| q(r, 8) == key)
+            .ok_or("Missing model record")?;
+        row[FLAGS + HAS_NO_ROOF / 8] &= !(1 << (HAS_NO_ROOF % 8));
+        Ok(())
+    }
     pub fn insert(&mut self, template: &str, name: &str, private: bool) -> Result<()> {
         if self.model(name).is_some() {
             return Err(format!("Duplicate model {name}").into());
@@ -302,4 +318,22 @@ impl Doc {
         }
         self.used = end;
     }
+}
+
+#[test]
+#[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+fn fixed_roof_changes_only_the_cloned_no_roof_flag() -> Result<()> {
+    let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let donor = doc.model("banshee").unwrap().1.to_vec();
+    assert_ne!(u(&donor, 536) & 0x0400_0000, 0);
+    doc.insert("banshee", "closed_fixture", false)?;
+    let mut expected = doc.model("closed_fixture").unwrap().1.to_vec();
+    expected[539] &= !4;
+    doc.set_fixed_roof("closed_fixture")?;
+    doc.flush();
+    let result = Doc::new(doc.data, 68, 0)?;
+    assert_eq!(result.model("banshee").unwrap().1, donor);
+    assert_eq!(result.model("closed_fixture").unwrap().1, expected);
+    Ok(())
 }

@@ -1,5 +1,6 @@
 //! Copy the native component family while filtering optional donor body panels.
 use super::*;
+use super::family_graph::{mount_components, BODY_LINK, MOUNT};
 
 type Ids = HashMap<u32, u32>;
 fn remap(d: &mut Doc, row: &mut [u8], offsets: &[usize], map: &Ids) {
@@ -11,11 +12,22 @@ fn remap(d: &mut Doc, row: &mut [u8], offsets: &[usize], map: &Ids) {
         }
     }
 }
-fn choices(d: &mut Doc, child: &mut [u8], body: u32, new: u32, visual: &HashSet<u32>) {
+fn choices(d: &mut Doc, child: &mut [u8], body: u32, new: u32, visual: &HashSet<u32>, variants: &Ids) {
     let mut groups = d.array(child, 48, 64).to_vec();
     let null = j("null");
     let mut changed = false;
     for group in groups.chunks_exact_mut(64) {
+        // A choice can delegate to another configuration. Follow those links
+        // even when none of the immediate part/weight pairs need filtering.
+        // The inner arrays are shared with the stock car, so copy on write.
+        let mut links = d.array(group, 40, 16).to_vec();
+        for list in links.chunks_exact_mut(16) {
+            remap(d, list, &[0], variants);
+        }
+        if links != d.array(group, 40, 16) {
+            d.replace(group, 40, 0x5c, 16, 8, &links);
+            changed = true;
+        }
         let pairs: Vec<_> = d
             .array(group, 8, 8)
             .chunks_exact(8)
@@ -158,6 +170,22 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
         }
     }
     visual.remove(&old);
+    // The stock body also has indirect links to components. Drop optional
+    // mount selectors for stripped drawables and clone links to the body
+    // itself so the donor and other imports keep their own configuration.
+    let features = d.ids(&part, 48);
+    let catalog: HashSet<_> = d.ids(&group, 40).into_iter().collect();
+    let removed: HashSet<_> = d.rows(0xcaef606, 72)
+        .filter(|(_, r)| catalog.contains(&u(r, 8)))
+        .flat_map(|(_, r)| d.ids(r, 32))
+        .filter(|&id| id != body).collect();
+    let omit: HashSet<_> = d.rows(MOUNT, 40)
+        .filter(|(_, r)| features.contains(&u(r, 8))
+            && mount_components(d, r).any(|id| removed.contains(&id)))
+        .map(|(_, r)| u(r, 8)).collect();
+    let body_links: Vec<_> = d.rows(BODY_LINK, 32)
+        .filter(|(_, r)| features.contains(&u(r, 8)) && u(r, 24) == body)
+        .map(|(block, r)| (block, r.to_vec())).collect();
     let mut map = Ids::new();
     let taken: Vec<u8> = d
         .blocks
@@ -167,6 +195,7 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
     for id in [body, old, parent]
         .into_iter()
         .chain(children.iter().chain(&profiles).map(|(_, r)| u(r, 8)))
+        .chain(body_links.iter().map(|(_, r)| u(r, 8)))
     {
         let stem = format!("{name}_{id:08x}");
         let v = (0..256)
@@ -196,6 +225,19 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
     put(&mut component, 8, map[&body]);
     set(&mut component, 32, m);
     let mut refs = vec![d.append(cb, &component, 16)];
+    let mut feature_map = Ids::new();
+    for (block, mut link) in body_links {
+        let id = u(&link, 8);
+        feature_map.insert(id, map[&id]);
+        put(&mut link, 8, map[&id]);
+        put(&mut link, 24, map[&body]);
+        refs.push(d.append(block, &link, 8));
+    }
+    if !omit.is_empty() || !feature_map.is_empty() {
+        let kept = features.into_iter().filter(|k| !omit.contains(k))
+            .map(|k| feature_map.get(&k).copied().unwrap_or(k));
+        d.replace(&mut part, 48, 0x4a, 4, 4, &pack(kept));
+    }
     put(&mut part, 8, new);
     d.replace(&mut part, 32, 0x4a, 4, 4, &map[&body].to_le_bytes());
     refs.push(d.append(pb, &part, 8));
@@ -205,6 +247,10 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
     let cat = filtered(d.ids(&group, 40));
     d.replace(&mut group, 40, 0x4a, 4, 4, &cat);
     remap(d, &mut group, &[56, 72, 88, 144, 168], &map);
+    let variants: Ids = children.iter().map(|(_, row)| {
+        let id = u(row, 8);
+        (id, map[&id])
+    }).collect();
     for (_, r) in &mut children {
         let id = map[&u(r, 8)];
         put(r, 8, id);
@@ -214,7 +260,7 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
         if let Some(&v) = map.get(&u(r, 124)) {
             put(r, 124, v)
         }
-        choices(d, r, old, new, &visual);
+        choices(d, r, old, new, &visual, &variants);
         remap(d, r, &[32, 64, 160, 176], &map);
     }
     for (_, r) in &mut profiles {
@@ -264,11 +310,23 @@ pub fn verify_private(d: &Doc, template: &str, name: &str) -> Result<()> {
     {
         return Err(format!("{name}: catalog does not resolve to the private body").into());
     }
+    let donor_variants: HashSet<_> = d.rows(0xfc1c7000, 240)
+        .filter(|(_, r)| q(r, 24) == h(template))
+        .map(|(_, r)| u(r, 8)).collect();
     for (ty, size, link, key) in [(0xfc1c7000, 240, 12, 16), (0x51019114, 144, 16, 20)] {
         let mut count = 0;
         for (_, row) in d.rows(ty, size).filter(|(_, r)| u(r, link) == parent) {
             if stale(u(row, key)) || (ty == 0xfc1c7000 && q(row, 24) != h(name)) {
                 return Err(format!("{name}: stale family link in {:08x}", u(row, 8)).into());
+            }
+            if ty == 0xfc1c7000 {
+                for choice in d.array(row, 48, 64).chunks_exact(64) {
+                    for list in d.array(choice, 40, 16).chunks_exact(16) {
+                        if d.ids(list, 0).iter().any(|k| donor_variants.contains(k)) {
+                            return Err(format!("{name}: nested choice still selects a {template} configuration").into());
+                        }
+                    }
+                }
             }
             count += 1;
         }
@@ -277,6 +335,26 @@ pub fn verify_private(d: &Doc, template: &str, name: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn nested_choices_copy_only_local_variant_links_without_changing_the_donor() {
+    let mut header = vec![0; 80];
+    set(&mut header, 40, 0x50000000);
+    set(&mut header, 56, 0x50000000);
+    let mut d = Doc::new(header, 0, 80).unwrap();
+    d.blocks.push((0x4a, pack([12, 81, 12])));
+    d.blocks.push((0x5c, pack([3, 3, 1, 0])));
+    let mut group = vec![0; 64];
+    group[40..56].copy_from_slice(&pack([1, 1, 2, 0]));
+    d.blocks.push((0x3aace08d, group));
+    let mut stock = vec![0; 240];
+    stock[48..64].copy_from_slice(&pack([1, 1, 3, 0]));
+    let mut private = stock.clone();
+    choices(&mut d, &mut private, 17, 19, &HashSet::new(), &Ids::from([(12, 27)]));
+    let ids = |r: &[u8]| d.ids(d.array(d.array(r, 48, 64), 40, 16), 0);
+    assert_eq!(ids(&stock), [12, 81, 12]);
+    assert_eq!(ids(&private), [27, 81, 27]);
 }
 
 #[test]

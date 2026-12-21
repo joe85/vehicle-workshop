@@ -187,6 +187,20 @@ pub fn dxgi_info(fmt: i64) -> Option<(i64, i64, &'static str)> {
     })
 }
 
+fn normalize_legacy_xrgb(bytes: &mut [u8]) {
+    for pixel in bytes.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+}
+
+#[test]
+fn xrgb_padding_is_not_alpha() {
+    assert_eq!(legacy_d3d_to_dxgi(22), 87);
+    let mut pixels = [10, 20, 30, 0, 12, 25, 70, 126];
+    normalize_legacy_xrgb(&mut pixels);
+    assert_eq!(pixels, [10, 20, 30, 255, 12, 25, 70, 255]);
+}
+
 /// legacy D3D9 FOURCC/enum -> DXGI (CodeWalker DDSIO.GetDXGIFormat)
 pub fn legacy_d3d_to_dxgi(d3d: i64) -> i64 {
     match d3d {
@@ -196,7 +210,7 @@ pub fn legacy_d3d_to_dxgi(d3d: i64) -> i64 {
         0x31495441 => 80,
         0x32495441 => 83,
         0x20374342 => 98,
-        21 => 87,
+        21 | 22 => 87, // A8R8G8B8 / X8R8G8B8 (opaque padding normalized below)
         32 => 28,
         28 => 65,
         50 => 61,
@@ -391,7 +405,10 @@ fn read_texture_inner(ctx: &mut Ctx, ptr: u64, gen9: bool, full: bool) -> RResul
         let layers = depth.max(1) * if cube { 6 } else { 1 };
         let total = sizes.iter().sum::<i64>() * layers;
         let label = format!("texture data {}", name.as_deref().unwrap_or("None"));
-        let raw = ctx.res.bytes_at(data_ptr, total as usize, Some(&label))?;
+        let mut raw = ctx.res.bytes_at(data_ptr, total as usize, Some(&label))?;
+        if !gen9 && h.i("d3d_format") == 22 {
+            normalize_legacy_xrgb(&mut raw);
+        }
         if layers == 1 {
             let mut o = 0usize;
             for s in &sizes {

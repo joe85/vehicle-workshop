@@ -391,7 +391,7 @@ pub fn bound(
 fn _dtype_used(_: DType) {}
 
 // ------------------------------------------------------------------------------------------------ orchestration
-use crate::convert::geometry::{repair_mesh_normals, translate_geometry};
+use crate::convert::geometry::{repair_surface, translate_geometry};
 use crate::gta6::lamp_lenses::{self, SplitLenses, Variants};
 use crate::gta6::panel_returns::{dash_backs, door_returns};
 use crate::gta6::vertex_requirements::{fill_missing, required_slots};
@@ -422,6 +422,8 @@ pub struct PrepareOptions {
     pub tank: bool,
     pub primary_color: Option<[u8; 3]>,
     pub paint_swatch: Option<(String, u64, i64)>,
+    pub secondary_swatch: Option<(String, u64, i64)>,
+    pub finish_namespace: Option<String>,
     pub preserve_skin: bool,
     pub alpha_badges: bool,
 }
@@ -497,6 +499,7 @@ fn chrome_candidate(
     if !dc_ok
         || truthy(get("bumptex"))
         || get("speculartex").and_then(|v| v.as_str()) != Some("vehicle_generic_smallspecmap")
+        || assets.contains_key("vehicle_generic_smallspecmap")
     {
         return Ok(false);
     }
@@ -741,7 +744,8 @@ pub fn prepare_from_gta5(
         joint_limits: Value::List(tsk.joint_limits.iter().map(|j| j.to_value()).collect()),
         derived_bones: dplan.as_dict(),
     };
-    let (mut shaders, mut lods, sel) = materials_and_geometry(g5, d5, &stage, &reg, o, report)?;
+    let mut finishes = Vec::new();
+    let (mut shaders, mut lods, sel) = materials_and_geometry(g5, d5, &stage, &reg, o, report, &mut finishes)?;
     if o.prune_shaders {
         let mut used: Vec<i64> = lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries).map(|g| g.shader_index).collect();
         used.sort();
@@ -846,7 +850,7 @@ pub fn prepare_from_gta5(
         bounding_sphere: d5.bounding_sphere.clone(),
         bbox_min: bmin,
         bbox_max: bmax,
-        embedded_textures: vec![],
+        embedded_textures: finishes,
         unknown: vec![],
         extras: dx,
     };
@@ -1022,6 +1026,7 @@ fn physics_stage(
     frag.extras.set("gta6", Value::Dict(fg));
     if let Some(raw) = src.extras.get("quarter_glass_raw")
         .or_else(|| src.extras.get("recovered_glass_raw"))
+        .or_else(|| src.extras.get("projected_glass_raw"))
         .or_else(|| src.extras.get("vehicle_glass_windows").and_then(|v| v.get("raw")))
         .and_then(Value::as_bytes)
     {
@@ -1067,6 +1072,7 @@ pub fn materials_and_geometry(
     reg: &ShaderRegistry,
     o: &PrepareOptions,
     report: &mut ConversionReport,
+    finishes: &mut Vec<Texture>,
 ) -> Result<(Vec<Shader>, Vec<Option<Lod>>, Vec<usize>), String> {
     let d5 = src_drawable;
     let src_name = g5.fragment.name.clone();
@@ -1082,18 +1088,19 @@ pub fn materials_and_geometry(
     .map_err(|e| format!("{e:?}"))?;
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
+    let mut livery_uv = HashSet::new();
     let mut chrome_candidates: HashSet<i64> = HashSet::new();
     let mut chrome_variants: Vec<(i64, i64)> = vec![];
     let mut white_modulation: HashSet<i64> = HashSet::new();
     let assets = o.texture_assets.as_ref();
-    let mut skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
-    for s in &d5.shaders {
-        if let Some(skin) = mapping::primary_paint_skin(s, assets, &decode_rgba_bytes) {
-            skins.insert(skin);
-        }
-    }
-    for rec in &sg.shaders {
-        let plan = mapping::translate(
+    let skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
+    let streams = crate::gta6::vertex_requirements::stream_masks(d5, o.lods.as_deref());
+    for (index, rec) in sg.shaders.iter().enumerate() {
+        let masked = d5.shaders.get(index).is_some_and(|shader| {
+            mapping::masked_overlay(shader, assets, &decode_rgba_bytes)
+                || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
+        });
+        let mut plan = mapping::translate_with_streams(
             rec,
             &names,
             reg,
@@ -1101,7 +1108,11 @@ pub fn materials_and_geometry(
             o.available_textures.as_ref(),
             &skins,
             o.tank,
-            o.alpha_badges,
+            masked,
+            streams.get(index).copied().unwrap_or_default(),
+            assets,
+            d5.shaders.get(index).is_some_and(|s|
+                mapping::primary_paint_skin(s, assets, &decode_rgba_bytes).is_some()),
         )?;
         let here = shaders.len() as i64;
         if chrome_candidate(&plan, assets)? {
@@ -1171,17 +1182,30 @@ pub fn materials_and_geometry(
                     .to_lowercase();
                 if o.available_textures.as_ref().unwrap().contains(&st) {
                     white_modulation.insert(here);
+                    if skins.contains(&st) && d5.shaders.get(index).is_some_and(|s| {
+                        s.params.iter().any(|p| p.name.as_deref() == Some("DiffuseSampler2")
+                            && p.value.get("name").and_then(|v| v.as_str())
+                                .is_some_and(|name| name.eq_ignore_ascii_case(&st)))
+                    }) {
+                        livery_uv.insert(here);
+                    }
                 }
             }
         }
-        if plan.v_shader.starts_with("vehicle_paint")
-            && two_lyr
-            && has_list_prefix(&plan, [2.0, 1.0, 1.0])
-        {
-            let swatch = o.paint_swatch.as_ref().filter(|_| {
+        if plan.v_shader.starts_with("vehicle_paint") && two_lyr {
+            let primary = has_list_prefix(&plan, [2.0, 1.0, 1.0]);
+            let swatch = if primary {
+                o.paint_swatch.as_ref()
+            } else if has_list_prefix(&plan, [2.0, 2.0, 2.0]) {
+                o.secondary_swatch.as_ref()
+            } else {
+                None
+            };
+            let swatch = swatch.filter(|_| {
                 plan.v_shader == "vehicle_paint1" && reg.contains("standard_vehicle")
                     && plan.actions.iter().any(|a| {
                         matches!(a.source.to_lowercase().as_str(), "diffusesampler" | "diffusetex")
+                            && a.action == "native"
                             && a.source_value.as_str().is_some_and(|v| v.eq_ignore_ascii_case("vehicle_generic_smallspecmap"))
                     })
             });
@@ -1194,11 +1218,12 @@ pub fn materials_and_geometry(
                 fixed.textures[slot].as_mut().ok_or("Missing paint texture")?.set("source_texture", name.as_str());
                 mat = Some(fixed);
                 white_modulation.insert(here);
-                report.add("approximation", "materials", format!("Fixed primary paint baked as {name}"));
-            } else {
+                let slot = if primary { "primary" } else { "secondary" };
+                report.add("approximation", "materials", format!("Fixed {slot} paint baked as {name}"));
+            } else if primary {
                 primary_panels.insert(here);
             }
-            if let Some(c) = o.primary_color.filter(|_| swatch.is_none()) {
+            if let Some(c) = o.primary_color.filter(|_| primary && swatch.is_none()) {
                 let mut lin = srgb_linear(c);
                 lin.push(0.0);
                 mat.as_mut()
@@ -1213,7 +1238,7 @@ pub fn materials_and_geometry(
                     ),
                 );
             }
-            if swatch.is_none() { report.add(
+            if primary && swatch.is_none() { report.add(
                 "approximation",
                 "materials",
                 format!(
@@ -1222,31 +1247,14 @@ pub fn materials_and_geometry(
                 ),
             ); }
         }
-        let mut mat = match mat {
-            Some(m) => m,
-            None => {
-                // max(reg.schemas.values(), key=instances): first maximum in dict order
-                let mut best = &reg.schemas[0];
-                for s in &reg.schemas {
-                    if s.instances > best.instances {
-                        best = s;
-                    }
-                }
-                let m = reg.instantiate(best.hash, None)?;
-                report.add(
-                    "approximation",
-                    SUB,
-                    format!(
-                        "shader {}: no native target ({}); the most common native vehicle shader {} with template \
-                         values is used",
-                        plan.v_shader,
-                        plan.evidence,
-                        m.schema.label()
-                    ),
-                );
-                m
-            }
-        };
+        let mut mat = mat.ok_or_else(|| format!(
+            "shader {} has no compatible native material: {}", plan.v_shader, plan.evidence
+        ))?;
+        // Resolve the finish on the final shader, including fixed paint replacements.
+        let mut extras = Dict::new();
+        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+            crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
+        }
         for t in mat.textures.iter_mut().flatten() {
             let key_none = t.get("key64").map(|v| v.is_none()).unwrap_or(true);
             let src = match t.get("source_texture") {
@@ -1288,8 +1296,8 @@ pub fn materials_and_geometry(
                 format!("shader {}: {u}", plan.v_shader),
             );
         }
-        let mut extras = Dict::new();
         extras.set("v_shader", plan.v_shader.as_str());
+        extras.set("source_material", crate::materials::audit::source(index, rec, &names, &plan, assets));
         if plan.v_shader == "vehicle_vehglass"
             && !plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("DiffuseColorTint"))
             && plan.actions.iter().any(|a| {
@@ -1302,7 +1310,7 @@ pub fn materials_and_geometry(
             extras.set("missing_generic_glass", true);
         }
         if two_lyr && plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
-            a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
+            a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
         }) {
             mapping::_panel_defaults(&mut mat)?;
@@ -1366,9 +1374,10 @@ pub fn materials_and_geometry(
         .enumerate()
         .filter(|(_, b)| {
             let n = low(b);
-            ["bumper_", "door_", "taillight_", "brakelight_"]
+            ["bumper_", "door_", "taillight_", "brakelight_", "hub_"]
                 .iter()
                 .any(|p| n.starts_with(p))
+                || n == "steeringwheel"
                 || n == "bonnet"
                 || n == "boot"
         })
@@ -1400,7 +1409,8 @@ pub fn materials_and_geometry(
     // A meshlet shared by a moving pane or bonnet and fixed trim cannot
     // be culled independently when the panel moves or the glass breaks.
     for (i, bone) in bones.iter().enumerate() {
-        if matches!(low(bone).as_str(), "bonnet" | "window_lf" | "window_rf" | "window_lr" | "window_rr"
+        if matches!(low(bone).as_str(), "bonnet" | "steeringwheel" | "hub_lf" | "hub_rf"
+            | "window_lf" | "window_rf" | "window_lr" | "window_rr"
             | "windscreen" | "windscreen_r") || (o.recover_physics &&
             (low(bone) == "boot" || low(bone).starts_with("window_quarter_"))) {
             isolate.push(i as i64);
@@ -1417,6 +1427,18 @@ pub fn materials_and_geometry(
             lods.push(None);
             continue;
         };
+        let distance = o.lod_distances.as_ref()
+            .and_then(|distances| distances.get(out_slot))
+            .copied()
+            .unwrap_or(l.distance);
+        // A fallback slot uses exactly the same converted geometry and shaders.
+        // Give it its own LOD so the writer emits its mask and streaming entries.
+        if let Some(previous) = sel[..out_slot].iter().position(|&source| source == li5) {
+            let mut repeated = lods[previous].clone().unwrap();
+            repeated.distance = distance;
+            lods.push(Some(repeated));
+            continue;
+        }
         let mut models = vec![];
         for m in &l.models {
             let mut geos = vec![];
@@ -1459,6 +1481,7 @@ pub fn materials_and_geometry(
                                 d5,
                                 &shaders,
                                 &primary_panels,
+                                &livery_uv,
                                 &white_modulation,
                                 &chrome_variants,
                                 remap,
@@ -1496,15 +1519,9 @@ pub fn materials_and_geometry(
                 extras,
             });
         }
-        let mut dist = l.distance;
-        if let Some(ld) = &o.lod_distances {
-            if out_slot < ld.len() {
-                dist = ld[out_slot];
-            }
-        }
         lods.push(Some(Lod {
             models,
-            distance: dist,
+            distance,
             render_bucket_mask: 0,
         }));
     }
@@ -1528,6 +1545,91 @@ fn grouping_keeps_equal_bucket_order() {
     assert_eq!(geos.map(|g| g.shader_index), [2, 5, 0, 4, 3, 1]);
 }
 
+// Pane and lamp vertices can share a shader and even a draw. Restore
+// missing coverage only on rigid panes, leaving the texture's tint intact.
+fn restore_pane_alpha(g: &mut Geometry, bones: &[crate::ir::Bone]) -> usize {
+    let v = &mut g.vertices;
+    let (Some(palette), Some(indices), Some(weights), Some(Some(colors))) = (
+        &g.bone_palette,
+        &v.blend_indices,
+        &v.blend_weights,
+        v.colors.first_mut(),
+    ) else {
+        return 0;
+    };
+    if colors.dtype != DType::U8
+        || colors.shape.len() != 2
+        || colors.shape[1] != 4
+        || weights.shape.len() != 2
+        || weights.shape[0] != colors.shape[0]
+        || indices.shape != weights.shape
+    {
+        return 0;
+    }
+    let panes: Vec<_> = palette
+        .iter()
+        .map(|&id| {
+            bones.get(id as usize).is_some_and(|bone| {
+                matches!(
+                    bone.name.to_ascii_lowercase().as_str(),
+                    "windscreen"
+                        | "windscreen_r"
+                        | "window_lf"
+                        | "window_rf"
+                        | "window_lr"
+                        | "window_rr"
+                        | "window_quarter_lr"
+                        | "window_quarter_rr"
+                )
+            })
+        })
+        .collect();
+    let mut changed = 0;
+    let width = weights.shape[1];
+    for (i, rgba) in colors.data.chunks_exact_mut(4).enumerate() {
+        if rgba[3] == 0
+            && (i * width..(i + 1) * width)
+                .any(|k| weights.get_int(k) == 255 && panes.get(indices.get_int(k) as usize) == Some(&true))
+        {
+            rgba[3] = 255;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+#[test]
+fn pane_alpha_leaves_lamps_mixed_weights_and_authored_tint_alone() {
+    let bones = ["light", "windscreen", "window_lf"].map(|name| crate::ir::Bone {
+        name: name.to_string(),
+        ..Default::default()
+    });
+    let mut g = Geometry {
+        bone_palette: Some(vec![2, 0, 1]),
+        vertices: VertexData {
+            blend_indices: Some(NdArray::from_u8(vec![5, 2], &[0, 1, 1, 0, 1, 2, 2, 0, 0, 1])),
+            blend_weights: Some(NdArray::from_u8(
+                vec![5, 2],
+                &[255, 0, 255, 0, 0, 255, 200, 55, 255, 0],
+            )),
+            colors: vec![Some(NdArray::from_u8(
+                vec![5, 4],
+                &[
+                    33, 44, 55, 0, 0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 1, 2, 3, 128,
+                ],
+            ))],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(restore_pane_alpha(&mut g, &bones), 2);
+    assert_eq!(
+        g.vertices.colors[0].as_ref().unwrap().data,
+        [33, 44, 55, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 1, 2, 3, 128]
+    );
+    assert_eq!(restore_pane_alpha(&mut g, &bones), 0);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn geometry_body(
     g: Geometry,
@@ -1535,6 +1637,7 @@ fn geometry_body(
     d5: &Drawable,
     shaders: &[Shader],
     primary_panels: &HashSet<i64>,
+    livery_uv: &HashSet<i64>,
     white_modulation: &HashSet<i64>,
     chrome_variants: &[(i64, i64)],
     remap: &[i64],
@@ -1553,10 +1656,19 @@ fn geometry_body(
         None
     };
     if let Some(h) = sh_hash {
-        if (si as usize) < d5.shaders.len()
-            && d5.shaders[si as usize].name.as_deref() == Some("vehicle_mesh")
-        {
-            g.vertices = repair_mesh_normals(&g.vertices, &g.indices, report, &where_);
+        if livery_uv.contains(&si) && crate::convert::geometry::use_livery_uv(&mut g.vertices) {
+            report.add("approximation", "geometry", format!("{where_}: mapped livery UV1 to diffuse UV0"));
+        }
+        let smooth = d5.shaders.get(si as usize).and_then(|s| s.name.as_deref()) == Some("vehicle_mesh");
+        repair_surface(&mut g, smooth, report, &where_);
+        if shaders[si as usize].name.as_deref() == Some("standard_vehicle_glass") {
+            if let Some(rig) = &d5.skeleton {
+                let count = restore_pane_alpha(&mut g, &rig.bones);
+                if count > 0 {
+                    report.add("approximation", "materials",
+                        format!("{where_}: restored alpha on {count} window vertices"));
+                }
+            }
         }
         if primary_panels.contains(&si) {
             g.vertices = primary_panel_colors(&g.vertices);

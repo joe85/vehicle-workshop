@@ -5,11 +5,14 @@ import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, Search, Settings, Trash2, Upload, X } from "lucide-react"
 import { Stock, stockCategories } from "./Stock"
-import { Updates, installedVersion } from "./Updates"
+import { Updates, useUpdates, installedVersion } from "./Updates"
+import { About } from "./About"
+import { RebuildAll } from "./RebuildAll"
 import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
 
-type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; source?:string; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
+type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
+type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type Dashboard = {runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
 type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
@@ -31,11 +34,33 @@ function combineVehicles(rows:Vehicle[],root:string){
     const name=source.name+"_gta5"
     const pkg=cars.get(name)
     cars.set(name,{...(pkg??source),name,source:source.name,imported_at:source.imported_at||pkg?.imported_at||0,
+      sourceReady:!source.missing.length&&["","_hi","_mid"].some(s=>source.files.includes(source.name+s+".yft")),
       image:source.image??pkg?.image??null,
       dimensions:source.dimensions,
       usePackageGallery:!source.image&&!!pkg?.image})
   }
   return [...cars.values()]
+}
+
+function PackageNotice({car,ready,busy,review}:{car:Vehicle;ready:boolean;busy:boolean;review:()=>void}){
+  const build=car.build
+  if(!build||build.status==="current")return null
+  const subject=car.installed?"This installation":"This saved package"
+  const newer=build.status==="newer"
+  return <div className="packageNotice">
+    <div>
+      <strong>{build.status==="unknown"?subject+" may be from an older version of Workshop. Its version wasn’t recorded.":
+        subject+" was made with "+(newer?"a newer":"an older")+" version of Workshop (v"+build.version+")."}</strong>
+      <p>{newer?"Update Workshop before rebuilding this vehicle.":
+        !car.sourceReady?(car.source?"Restore the missing files in your original import before rebuilding.":
+          "Import the original vehicle archive to rebuild it with Workshop "+installedVersion+".")+(car.installed?"":" Install will use the saved package as it is."):
+        !ready?"Check the game and VISE folders in Settings to enable rebuilding.":
+        car.installed?"Rebuild and reinstall to apply the conversion fixes in Workshop "+installedVersion+".":
+        "Install will rebuild this vehicle from your import using Workshop "+installedVersion+"."}</p>
+    </div>
+    {car.installed&&!newer&&car.sourceReady&&ready&&
+      <button className="outline" disabled={busy} onClick={review}><RefreshCw size={16}/>Rebuild and reinstall</button>}
+  </div>
 }
 
 type ArchiveChoice = {options:[string,boolean][]; finish:(names:string[])=>void}
@@ -173,6 +198,7 @@ function Workshop(){
     document.body.classList.toggle("motion",motion)
   },[motion])
   const [page,setPage]=useState<Page>("Import vehicle")
+  const updates=useUpdates()
   const [stockOpen,setStockOpen]=useState(false)
   const [category,setCategory]=useState("")
   function filterStock(value:string){
@@ -239,6 +265,7 @@ function Workshop(){
   const selected=cars.find(c=>c.name===selection)
   const [confirmRemoval,setConfirmRemoval]=useState(false)
   const deleteDialog=useRef<HTMLDialogElement>(null)
+  const rebuildDialog=useRef<HTMLDialogElement>(null)
   const replaceGallery=useRef<HTMLDialogElement>(null)
   const [deleting,setDeleting]=useState(false)
   const [changing,setChanging]=useState("")
@@ -264,13 +291,13 @@ function Workshop(){
   function stage(name:string,text:string){
     setStages(prev=>({...prev,[name]:text}))
   }
-  async function packageJob(root:string,name:string,action:"prepare"|"install"|"uninstall"|"delete"){
+  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete"){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,message)}
     await invoke<void>("change_package",{root,name,action,progress})
     if(action==="prepare")return
     try{
-      if(action==="install")localStorage.setItem(installKey(root,name),String(Date.now()))
+      if(action==="install"||action==="rebuild")localStorage.setItem(installKey(root,name),String(Date.now()))
       else localStorage.removeItem(installKey(root,name))
     }catch{ /* A successful install can still use the package folder date. */ }
   }
@@ -348,10 +375,11 @@ function Workshop(){
     try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
   }
   function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
-  function changePackage(car:Vehicle){
+  function changePackage(car:Vehicle,rebuild=false){
     if(!data)return
-    if(car.installed&&!confirmRemoval){setConfirmRemoval(true);return}
-    void run(car.installed?"Uninstalling…":"Installing…",async()=>{
+    if(!rebuild&&car.installed&&!confirmRemoval){setConfirmRemoval(true);return}
+    const action=rebuild?"rebuild":car.installed?"uninstall":"install"
+    void run(rebuild?"Rebuilding…":car.installed?"Uninstalling…":"Installing…",async()=>{
       setConfirmRemoval(false)
       setSuccess("")
       setChanging(car.name)
@@ -360,12 +388,12 @@ function Workshop(){
         if(failure)return
         setPrepErrors(prev=>({...prev,[car.name]:""}))
         stage(car.name,"Checking vehicle files")
-        await packageJob(data.root,car.name,car.installed?"uninstall":"install")
+        await packageJob(data.root,car.name,action)
         const current=await refresh()
-        if(!car.installed){
-          if(current.root!==data.root||!current.cars.some(c=>c.name===car.name&&c.installed))
+        if(action!=="uninstall"){
+          if(current.root!==data.root||!current.cars.some(c=>c.name===car.name&&c.installed&&(!rebuild||c.build?.status==="current")))
             throw new Error("Workshop couldn't confirm the installation. Refresh Installed vehicles.")
-          setSuccess(title(car)+" installed · Spawn as "+car.name)
+          setSuccess(title(car)+(rebuild?" rebuilt and reinstalled":" installed")+" · Spawn as "+car.name)
         }
       }finally{setChanging("");stage(car.name,"")}
     },message=>setVehicleError({name:car.name,message}))
@@ -438,7 +466,7 @@ function Workshop(){
     void refresh().catch(e=>{setError(String(e));setSetupError(String(e))})
     window.addEventListener("keydown",preventPageSelection,true)
     const off=getCurrentWebview().onDragDropEvent(({payload})=>{
-      if(welcome.current?.open||saveWarning.current?.open||document.querySelector(".updateDialog[open]"))return
+      if(welcome.current?.open||saveWarning.current?.open||document.querySelector(".updateDialog[open],.aboutDialog[open],.batchDialog[open]"))return
       setDrag(payload.type==="enter"||payload.type==="over")
       if(payload.type==="drop"){
         if(payload.paths.length===1)load(payload.paths[0])
@@ -543,7 +571,10 @@ function Workshop(){
         Queue{!!queue.length&&<b>{queue.length}</b>}
       </button>
     </nav>
-    <footer>Vehicle Workshop <span>{installedVersion}</span></footer>
+    <About updates={updates} viewUpdates={()=>{
+      navigate("Settings")
+      updates.setReviewing(true)
+    }}/>
   </aside>
   <main>
     {!selected&&notice(error,()=>setError(""))}
@@ -561,7 +592,7 @@ function Workshop(){
       </article>}
     </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
       <h2>Settings</h2>
-      <Updates busy={!!busy} queued={queue.length>0} run={run}/>
+      <Updates updates={updates} busy={!!busy} queued={queue.length>0} run={run}/>
       <article><h3>VODKA and VISE</h3><p>{data?.runner?data.launcher?"VISE detected":"VISE unavailable":"VODKA folder needed"}</p>
         <code>{data?.runner}</code>
         <button className="outline" disabled={!!busy} onClick={()=>{setSetupError("");welcome.current?.showModal()}}>Open setup</button>
@@ -569,6 +600,11 @@ function Workshop(){
       <article><h3>GTA VI game files</h3><p>Workshop reads local registration data from GTA VI 1.0.2.1.</p>
         <button className="outline" disabled={!!busy} onClick={()=>run("Choosing game",async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>Choose game folder</button></article>
       <article><h3>Conversion</h3><p>VISE packaging {data?.packaging?"available":"unavailable"} · Gallery rendering {data?.previews?"available":"unavailable"}</p></article>
+      <RebuildAll data={data} busy={!!busy} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
+        rebuild={async(root,name)=>{
+          setPrepErrors(prev=>({...prev,[name]:""}))
+          try{await packageJob(root,name,"rebuild")}finally{stage(name,"")}
+        }}/>
       <RendererOptions/>
       <PreviewOptions sample={cars.find(c=>c.image&&c.package)??cars.find(c=>c.image)} angle={angle} onChange={view=>{
         try{
@@ -659,6 +695,8 @@ function Workshop(){
         </form>}
         <p>{confirmRemoval?"Remove from VISE? The package will be saved for reinstall.":!data?.packaging?selected.name:!data.online?"Select a VISE vehicles folder in Settings.":(selected.installed?"Installed":"Not installed")+" · "+selected.name}</p>
         {confirmRemoval&&<p className="saveRisk" role="alert">If you registered this vehicle in-game, uninstalling it can corrupt your save and prevent it from loading. Cancel if it’s registered.</p>}
+        {!confirmRemoval&&changing!==selected.name&&<PackageNotice car={selected}
+          ready={!!data?.online&&data.packaging} busy={!!busy} review={()=>rebuildDialog.current?.showModal()}/>}
         {(preparing||changing===selected.name)&&<div className="packageStage" role="status">
           <LoaderCircle className="spin" size={16}/>
           {stages[selected.name]||"Waiting to install…"}
@@ -684,6 +722,17 @@ function Workshop(){
         <code>{selected.folder}</code>
         <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
       </article>
+      <dialog className="rebuildDialog" ref={rebuildDialog} aria-labelledby="rebuildTitle" aria-describedby="rebuildRisk">
+        <article>
+          <h2 id="rebuildTitle">Rebuild {title(selected)}?</h2>
+          <p>Close the game and launcher first. Workshop will convert the original import again and replace the installed package. Your spawn ID and gallery will stay the same.</p>
+          <p className="saveRisk" id="rebuildRisk">Back up your saves. Replacing a registered vehicle can prevent a save from loading. Cancel if you registered it or you’re unsure.</p>
+          <div className="choiceActions">
+            <button onClick={()=>rebuildDialog.current?.close()}>Cancel</button>
+            <button disabled={!!busy} onClick={()=>{rebuildDialog.current?.close();changePackage(selected,true)}}>Rebuild and reinstall</button>
+          </div>
+        </article>
+      </dialog>
       <dialog className="deleteDialog" ref={replaceGallery} aria-labelledby="replaceTitle">
         <article>
           <h2 id="replaceTitle">Regenerate previews?</h2>

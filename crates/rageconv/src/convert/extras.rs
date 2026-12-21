@@ -132,7 +132,7 @@ fn permute_vertexdata(vd: &VertexData, order: &[usize]) -> VertexData {
 }
 
 /// Owning bone of each vertex (-1 unless fully weighted to one bone).
-fn owners(g: &Geometry) -> Option<Vec<i64>> {
+pub(super) fn owners(g: &Geometry) -> Option<Vec<i64>> {
     let v = &g.vertices;
     let (bi, bw) = (v.blend_indices.as_ref()?, v.blend_weights.as_ref()?);
     let n = v.count();
@@ -145,7 +145,7 @@ fn owners(g: &Geometry) -> Option<Vec<i64>> {
         let am = w.iter().position(|&x| x == mx).unwrap();
         let mut id = bi.get_int(i * ki + am) as i64;
         if let Some(pal) = g.bone_palette.as_ref().filter(|p| !p.is_empty()) {
-            id = *pal.get(id as usize).expect("palette index out of range");
+            id = *pal.get(id as usize)?;
         }
         out.push(if mx == 255 { id } else { -1 });
     }

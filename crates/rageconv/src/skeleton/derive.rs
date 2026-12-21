@@ -780,6 +780,26 @@ fn wheel_corner(name: &str) -> Option<String> {
     }
 }
 
+// Some exporters put a single positioning joint between the door and
+// its pane. Only look through it when the pane is at the joint origin.
+pub(crate) fn window_door(bones: &[Bone], pane: usize) -> Option<usize> {
+    let glass = bones.get(pane)?;
+    let parent = glass.parent as usize;
+    let joint = bones.get(parent)?;
+    let is_door = |b: &Bone| b.name.to_ascii_lowercase().starts_with("door_");
+    if is_door(joint) {
+        return Some(parent);
+    }
+    if joint.name.to_ascii_lowercase().ends_with("_mover")
+        || glass.translation.as_f64_vec().iter().any(|x| x.abs() > 1e-5)
+        || bones.iter().filter(|b| b.parent == glass.parent).count() != 1
+    {
+        return None;
+    }
+    let door = joint.parent as usize;
+    is_door(bones.get(door)?).then_some(door)
+}
+
 pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable>) -> Result<DerivationPlan, String> {
     if !MODES.contains(&mode) {
         return Err(format!(
@@ -912,7 +932,7 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
                 _ => continue,
             };
             let scale_ok = bones[wi].scale.as_f64_vec().iter().all(|&s| la::isclose(s, 1.0, 1e-6));
-            if bones[wi].parent != di as i64 || !scale_ok {
+            if window_door(bones, wi) != Some(di) || !scale_ok {
                 continue;
             }
             let mover = format!("{window}_mover");
@@ -931,7 +951,8 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
             }
             if add(&mut plan, &mover, &door, worlds[wi], "window_mover", "closed window bind frame",
                    vec![window.clone(), door.clone()], "VN hierarchy and flags, HY runtime travel", vec![]) {
-                plan.reparented.push((bones[wi].name.clone(), door.clone(), mover.clone()));
+                let parent = &bones[bones[wi].parent as usize];
+                plan.reparented.push((bones[wi].name.clone(), parent.name.clone(), mover));
             }
         }
     }
@@ -1093,8 +1114,26 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
     Ok(Skeleton { bones, extras })
 }
 
-/// Correct a leaf hub copied onto the other axle, before deriving brake joints.
-fn repair_wrong_axle_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Result<Skeleton, String> {
+// A misplaced hub can put both generated brake parts outside the rim.
+// Only trust a near-centred peer on a symmetric axle, and preserve its
+// signed offset relative to the wheel rather than centring both hubs.
+fn mirrored_hub_x(pos: [f64; 3], wheel: [f64; 3], mate: [f64; 3], peer: [f64; 3]) -> Option<f64> {
+    let side = wheel[0].signum();
+    let outward = side * (pos[0] - wheel[0]);
+    let target = wheel[0] - (mate[0] - peer[0]);
+    if wheel[0].abs() < 0.3 || (wheel[0] + peer[0]).abs() > 0.05
+        || !(0.10..=0.35).contains(&outward) || (mate[0] - peer[0]).abs() > 0.05
+        || side * (pos[0] - target) < 0.10
+        || (1..3).any(|k| (wheel[k] - peer[k]).abs() > 0.05
+            || (pos[k] - wheel[k]).abs() > 0.05 || (mate[k] - peer[k]).abs() > 0.05)
+    {
+        return None;
+    }
+    Some(target)
+}
+
+/// Correct misplaced leaf hubs before deriving brake joints.
+fn repair_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Result<Skeleton, String> {
     let mut bones = src.bones.clone();
     let idx = name_index(&bones);
     let parents: Vec<i64> = bones.iter().map(|b| b.parent).collect();
@@ -1114,19 +1153,23 @@ fn repair_wrong_axle_hubs(src: &Skeleton, report: &mut Option<&mut ConversionRep
         }
         let [pos, wheel, far, mate, mate_wheel] = [h, w, wrong, peer, pw].map(|i| la::trans(&worlds[i]));
         let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        if (wheel[1] - far[1]).abs() < 1.0 || la::norm3(sub(pos, far)) > 0.15
-            || la::norm3(sub(mate, mate_wheel)) > 0.15 || (wheel[1] - mate_wheel[1]).abs() > 0.15 {
+        let (axis, value) = if let Some(x) = mirrored_hub_x(pos, wheel, mate, mate_wheel) {
+            (0, x)
+        } else if (wheel[1] - far[1]).abs() >= 1.0 && la::norm3(sub(pos, far)) <= 0.15
+            && la::norm3(sub(mate, mate_wheel)) <= 0.15 && (wheel[1] - mate_wheel[1]).abs() <= 0.15 {
+            (1, wheel[1] + mate[1] - mate_wheel[1])
+        } else {
             continue;
-        }
+        };
         let mut corrected = worlds[h];
-        corrected[1][3] = wheel[1] + mate[1] - mate_wheel[1];
+        corrected[axis][3] = value;
         let parent = bones[h].parent as usize;
         let (t, q) = local(&worlds[parent], &corrected)?;
         let b = &mut bones[h];
         set_local(b, t, q);
         b.inverse_bind = Some(m4_nd(&la::try_inv4(&corrected)?));
         add_report(report, "approximation", format!(
-            "{} at wheel_{other}: corrected Y from {:.4} to {:.4} using hub_{opposite}", b.name, pos[1], corrected[1][3]));
+            "{}: corrected {} from {:.4} to {:.4} using hub_{opposite}", b.name, ["X", "Y"][axis], pos[axis], value));
     }
     Ok(Skeleton { bones, extras: src.extras.clone() })
 }
@@ -1181,7 +1224,7 @@ pub fn derive_skeleton(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                        mut report: Option<&mut ConversionReport>) -> Result<(Skeleton, DerivationPlan), String> {
     let mut src = src.clone();
     if mode == "native" {
-        src = repair_wrong_axle_hubs(&src, &mut report)?;
+        src = repair_hubs(&src, &mut report)?;
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
     let plan = plan_derived_bones(&src, mode, drawable)?;
@@ -1213,5 +1256,53 @@ pub fn derive_skeleton(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         }
     }
     Ok((out, plan))
+}
+
+#[cfg(test)]
+mod axle_tests {
+    use super::*;
+
+    #[test]
+    fn only_repair_a_one_sided_outboard_hub() {
+        for sign in [1., -1.] {
+            let p = |x: f64| [sign * x, 1.2, -0.05];
+            let repair = |x, other| mirrored_hub_x(p(x), p(0.78), p(other), p(-0.78));
+            assert_eq!(repair(0.94, -0.79), Some(sign * 0.79));
+            assert_eq!(repair(0.81, -0.79), None);
+            assert_eq!(repair(0.94, -0.94), None);
+            assert_eq!(repair(0.62, -0.79), None);
+            assert_eq!(mirrored_hub_x(p(0.94), p(0.78), p(-0.79), p(-0.6)), None);
+        }
+    }
+
+    #[test]
+    fn intermediate_window_joint_keeps_the_closed_world_position() {
+        let bone = |name: &str, parent, t: [f32; 3]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton {
+            bones: vec![
+                bone("chassis", -1, [0.; 3]),
+                bone("door_dside_f", 0, [-0.8, 0.7, 0.2]),
+                bone("locator", 1, [0.2, -0.8, 0.45]),
+                bone("window_lf", 2, [0.; 3]),
+            ],
+            ..Default::default()
+        };
+        let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let mover = &out.bones[out.bones[3].parent as usize];
+        assert_eq!(mover.name, "window_lf_mover");
+        assert_eq!(mover.parent, 1);
+        let before = worlds_any(&rig.bones).unwrap();
+        let after = worlds_any(&out.bones).unwrap();
+        for k in 0..3 {
+            assert!((before[3][k][3] - after[3][k][3]).abs() < 1e-5);
+        }
+        rig.bones.push(bone("trim", 2, [0.; 3]));
+        assert_eq!(window_door(&rig.bones, 3), None);
+    }
 }
 

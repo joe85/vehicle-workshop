@@ -1,6 +1,7 @@
 //! Port of rageconv/materials/.
 pub mod audit;
 pub mod database;
+pub(crate) mod finish;
 pub mod legacy_names;
 pub mod mapping;
 pub mod names;

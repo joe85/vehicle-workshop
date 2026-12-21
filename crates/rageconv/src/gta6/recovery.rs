@@ -425,6 +425,43 @@ fn glass_block(records: Vec<Vec<u8>>) -> Vec<u8> {
     raw
 }
 
+// Some exporters provide a child and draw per pane, but no usable projection
+// or shatter map. A curved or ambiguous pane must not prevent recovery of
+// the other panes. Preserve its record and any authored maps byte for byte.
+fn project_empty_glass(src: &Fragment, parts: &[Surface]) -> Option<Vec<u8>> {
+    let raw = src
+        .extras
+        .get("vehicle_glass_windows")?
+        .get("raw")?
+        .as_bytes()?;
+    let bones = &src.drawable.skeleton.as_ref()?.bones;
+    let mut records = Vec::new();
+    let mut changed = false;
+    for (child, draw, r) in super::window_collision::glass_records(raw, src.children.len())? {
+        let project = || {
+            if r[..48].iter().any(|&b| b != 0) || r[72..78] != [1, 0, 1, 0, 0, 0] {
+                return None;
+            }
+            let tag = src.children.get(child)?.bone_tag;
+            let id = bones.iter().position(|b| b.tag == tag)?;
+            let name = bones[id].name.to_ascii_lowercase();
+            let side = name.starts_with("window_");
+            let part = parts.get(id)?;
+            if (!side && !matches!(name.as_str(), "windscreen" | "windscreen_r"))
+                || part.draws != [draw]
+                || part.glass.len() < 2
+            {
+                return None;
+            }
+            Pane::fit(&part.glass, side)?.record(child, draw)
+        };
+        let replacement = project();
+        changed |= replacement.is_some();
+        records.push(replacement.unwrap_or_else(|| r.to_vec()));
+    }
+    changed.then(|| glass_block(records))
+}
+
 // All 14 front hinges in the seven local car references use the same
 // 6 cm cube, material 0x317b, 7.5 mm margin and density 300 kg/m³.
 // Only attach to a derived skeleton parent of an existing door group.
@@ -689,6 +726,7 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
     let find = |name: &str| names.iter().position(|n| n == name);
     if b.kind != "composite"
         || src.extras.get("recovered_glass_raw").is_some()
+        || src.extras.get("projected_glass_raw").is_some()
         || b.children.len() != src.children.len()
         || b.transforms.len() != src.children.len()
         || names.first()? != "chassis"
@@ -941,8 +979,21 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
         f.extras
             .set("recovered_glass_raw", Value::Bytes(glass_block(records)));
     }
+    let projected = if src.extras.get("quarter_glass_raw").is_none() {
+        project_empty_glass(src, &surfaces)
+    } else {
+        None
+    };
+    if let Some(raw) = projected {
+        f.extras.set("projected_glass_raw", Value::Bytes(raw));
+        report.add(
+            "approximation",
+            "physics",
+            "Projected empty window damage maps from exterior pane geometry",
+        );
+    }
     if notes.is_empty() {
-        return None;
+        return f.extras.get("projected_glass_raw").is_some().then_some(f);
     }
     if f.children.len() > 255 || f.groups.len() > 255 || stock_mass >= f.children[root].mass * 0.25
     {
@@ -1007,6 +1058,64 @@ fn expand(b: &mut Bound, initial: usize) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_empty_damage_maps_with_matching_draws_are_projected() {
+        let mut src = Fragment::default();
+        src.drawable.skeleton = Some(crate::ir::Skeleton {
+            bones: vec![crate::ir::Bone {
+                name: "window_rf".into(),
+                tag: 17,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        src.children.push(FragmentChild {
+            bone_tag: 17,
+            ..Default::default()
+        });
+        let mut placeholder = vec![0; 112];
+        placeholder[64..78].copy_from_slice(b"CWGV\0\0\x07\0\x01\0\x01\0\0\0");
+        let set = |src: &mut Fragment, bytes: Vec<u8>| {
+            let mut glass = Dict::new();
+            glass.set("raw", Value::Bytes(bytes));
+            src.extras.set("vehicle_glass_windows", Value::Dict(glass));
+        };
+        set(&mut src, glass_block(vec![placeholder.clone()]));
+        let [a, b, c, d] = [
+            [0.9, -0.5, 0.8],
+            [0.9, 0.5, 0.8],
+            [0.8, 0.5, 1.2],
+            [0.8, -0.5, 1.2],
+        ];
+        let mut parts = [Surface {
+            glass: vec![[a, b, c], [c, d, a]],
+            draws: vec![6],
+            ..Default::default()
+        }];
+        assert!(project_empty_glass(&src, &parts).is_none());
+        parts[0].draws = vec![7];
+        let raw = project_empty_glass(&src, &parts).unwrap();
+        let panes = super::super::window_collision::glass_records(&raw, 1).unwrap();
+        assert_eq!((panes[0].0, panes[0].1), (0, 7));
+        assert!(panes[0].2.len() > 112);
+        let authored = panes[0].2.to_vec();
+        set(&mut src, raw);
+        assert!(project_empty_glass(&src, &parts).is_none());
+
+        // One usable placeholder beside an unfittable pane and a real map.
+        src.children.extend([FragmentChild::default(), FragmentChild::default()]);
+        let mut unusable = placeholder.clone();
+        unusable[68] = 1;
+        let mut original = authored;
+        original[68] = 2;
+        set(&mut src, glass_block(vec![placeholder, unusable.clone(), original.clone()]));
+        let raw = project_empty_glass(&src, &parts).unwrap();
+        let panes = super::super::window_collision::glass_records(&raw, 3).unwrap();
+        assert!(panes[0].2.len() > 112);
+        assert_eq!(panes[1].2, unusable);
+        assert_eq!(panes[2].2, original);
+    }
 
     #[test]
     fn pane_mesh_and_rows_follow_the_slope() {

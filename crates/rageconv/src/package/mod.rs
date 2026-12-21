@@ -15,6 +15,7 @@ fn read_json(p: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&fs::read(p)?)?)
 }
 mod family;
+mod family_graph;
 use document::*;
 use rageconv::hashes::{joaat as j, name_hash as h};
 use serde_json::{json, Value};
@@ -107,15 +108,17 @@ mod tests {
             (
                 "wv_sample_gta5",
                 "banshee",
-                "76705D4FAD76EF77BA2FF81864793D327B52BC4B5F7C20FC61FCEE8CC218F3DB",
+                "A26E4B50A8F20A16A0F27EE6AFCF85467996E245F99A9887919D4A91D10955C8",
             ),
             (
                 "zzsample_gta5",
                 "asterope2",
-                "F3D9A1C14E483EB63010A04E27D170B5231D81F5CDFA248F3F2CE5D72A4028C6",
+                "788D5D98A03605C049A461B2037482353A51BA56EA01C92EBBD37FDEA9E8A0EB",
             ),
         ] {
             register(&mut doc, &vi, name, t, &layouts[t], false, false)?;
+            let report = family_graph::Graph::new(&doc)?.check(name, t)?;
+            assert_eq!(report["components"], 1);
             assert_eq!(
                 digest(&loose(3, doc.data.clone(), &[])),
                 hash.to_lowercase()

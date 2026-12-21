@@ -157,6 +157,11 @@ pub fn plan_levels(
     for (lv, p) in &by {
         pres.insert(lv.clone(), present_lods(p)?);
     }
+    // An empty optional resource must not hide a usable file at another level.
+    by.retain(|(lv, _)| !pres[lv].is_empty());
+    if by.is_empty() {
+        return Err("No vehicle body geometry in any source LOD".into());
+    }
     let get = |lv: &str| by.iter().find(|(l, _)| l == lv).map(|(_, s)| s.clone());
     let (hi, mid, base) = (get("_hi"), get("_mid"), get(""));
     let d_hi = vi_level_distances("_hi");
@@ -247,11 +252,14 @@ pub fn plan_levels(
         ));
     }
     let mid_spec = out.last_mut().unwrap();
-    if mid_spec.lods.len() == 1 {
-        mid_spec.distances = d_mid[d_mid.len() - 1..].to_vec();
+    // The middle resource has two independently selected drawable slots.
+    // Extending slot 0's distance alone leaves slot 1 without a body.
+    if let &[higher] = mid_spec.lods.as_slice() {
+        mid_spec.lods.push(higher);
+        mid_spec.distances = d_mid;
         mid_spec
             .notes
-            .push("Single _mid mesh covers the full streaming level".into());
+            .push("Reused the higher-detail _mid mesh in the second slot".into());
     }
     // base
     if let Some(b) = &base {
@@ -659,6 +667,30 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
     }
     let t = Instant::now();
     let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
+    // Match gallery precedence. A YTD overrides a same-named drawable texture.
+    for t in std::mem::take(&mut g5.fragment.drawable.embedded_textures) {
+        let Some(name) = t.name.as_deref().filter(|n| !n.is_empty()) else { continue };
+        if t.mips.first().is_none_or(Vec::is_empty)
+            || texs.iter().any(|tx| tx.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        {
+            continue;
+        }
+        if let Some(tx) = crate::textures::embedded::prepare_texture(t, o.name.as_deref(), Some(&mut report)) {
+            texs.push(tx);
+        }
+    }
+    // A8 has no RGB channels. Give the solid black placeholder explicit RGB
+    // before it is used as diffuse colour. Leave masks with coverage intact.
+    for tex in &mut texs {
+        if tex.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("black"))
+            && (tex.dxgi_format, tex.width, tex.height, tex.depth) == (65, 4, 4, 1)
+            && tex.mips.first().is_some_and(|m| m.as_slice() == [255; 16])
+        {
+            tex.dxgi_format = 72;
+            tex.mip_count = 1;
+            tex.mips = vec![vec![0; 8]];
+        }
+    }
     let mut keys: Vec<(String, u64)> = vec![];
     for tx in &texs {
         let n = tx.name.clone().unwrap_or_else(|| "None".into());
@@ -688,12 +720,11 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         v
     };
     let boat = crate::preview_style::watercraft(folder, &model, &bone_names);
-    let fixed_wing = bone_names.iter().any(|b| b == "wing_l")
-        && bone_names.iter().any(|b| b == "wing_r")
-        && crate::preview_style::aircraft(folder, &model, &bone_names);
-    let primary = crate::preview_style::single_car_paint(folder, &model, false).map(|c| [c.0, c.1, c.2]);
-    let mut paint_swatch = None;
-    if let Some([r, g, b]) = primary {
+    let aircraft = crate::preview_style::aircraft(folder, &model, &bone_names);
+    let fixed_wing = aircraft && bone_names.iter().any(|b| b == "wing_l")
+        && bone_names.iter().any(|b| b == "wing_r");
+    let [primary, secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
+    let mut bake = |[r, g, b]: [u8; 3]| {
         let name = format!("rvc_paint_{r:02x}{g:02x}{b:02x}");
         let hash = crate::hashes::joaat(&name) as i64;
         if !texs.iter().any(|t| t.name_hash == Some(hash)) {
@@ -708,9 +739,18 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
                 key64: Some(key), name_hash: Some(hash), extras: Dict::new(),
             });
             keys.push((name.clone(), key));
-            paint_swatch = Some((name, key, hash));
+            return Some((name, key, hash));
         }
-    }
+        None
+    };
+    let paint_swatch = primary.and_then(&mut bake);
+    let secondary_swatch = if o.secondary_color.is_some() {
+        None // Respect an explicit --secondary-color.
+    } else if secondary_paint == primary {
+        paint_swatch.clone()
+    } else {
+        secondary_paint.and_then(bake)
+    };
     let mut secondary = o.secondary_color;
     if boat && secondary.is_none() {
         secondary = crate::preview_style::single_car_paint(folder, &model, true).map(|c| [c.0, c.1, c.2]);
@@ -735,7 +775,7 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
     for tx in &texs {
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
-    let popts = crate::gta6::from_v::PrepareOptions {
+    let mut popts = crate::gta6::from_v::PrepareOptions {
         group_draw_buckets: o.group_draw_buckets,
         recover_physics: o.recover_physics,
         door_hinges: o.door_hinges,
@@ -752,10 +792,20 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         tank: crate::convert::tank::tank_source(Path::new(yft)),
         primary_color: primary,
         paint_swatch,
+        secondary_swatch,
+        finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
     };
     let mut frag = crate::gta6::from_v::prepare_from_gta5(&g5, &mut report, &popts)?;
+    for tx in std::mem::take(&mut frag.drawable.embedded_textures) {
+        let name = tx.name.clone().ok_or("Unnamed generated finish")?;
+        keys.push((name.clone(), tx.key64.ok_or("Missing finish texture key")?));
+        if let Some(assets) = &mut popts.texture_assets {
+            assets.insert(name, tx.clone());
+        }
+        texs.push(tx);
+    }
     t_.push(("translate".into(), t.elapsed().as_secs_f64()));
     let mut external: Vec<(String, String)> = vec![];
     if let Some(name) = &o.name {
@@ -838,15 +888,49 @@ fn slot_dict(i: usize, k: usize) -> Value {
     Value::Dict(d)
 }
 
-/// Present LOD slots of a body file, dropping a trailing distant-lights-only proxy (`_present_lods`).
+// A plate assembly can include a surround and lamps using ordinary body
+// shaders. Only discard it when every vertex is rigidly attached to a plate.
+fn plate_only(g: &crate::ir::Geometry, bones: &[crate::ir::Bone]) -> bool {
+    let plate = |id: i64| {
+        bones.get(id as usize).is_some_and(|b| {
+            b.name.eq_ignore_ascii_case("plate") || b.name.eq_ignore_ascii_case("platelight")
+        })
+    };
+    if g.bone_palette.as_ref().is_some_and(|p| !p.is_empty() && !p.iter().copied().any(plate)) {
+        return false;
+    }
+    super::extras::owners(g).is_some_and(|ids| !ids.is_empty() && ids.into_iter().all(plate))
+}
+
+#[test]
+fn plate_proxy_requires_exclusive_rigid_ownership() {
+    use crate::{ir::{Bone, Geometry}, value::NdArray};
+    let bones = ["chassis", "plate"].map(|name| Bone { name: name.into(), ..Default::default() });
+    let mut g = Geometry { bone_palette: Some(vec![1, 0]), ..Default::default() };
+    g.vertices.positions = NdArray::from_f32(vec![2, 3], &[0.; 6]);
+    g.vertices.blend_indices = Some(NdArray::from_u8(vec![2, 1], &[0, 0]));
+    assert!(!plate_only(&g, &bones));
+    g.vertices.blend_weights = Some(NdArray::from_u8(vec![2, 1], &[255, 255]));
+    assert!(plate_only(&g, &bones));
+    g.vertices.blend_indices = Some(NdArray::from_u8(vec![2, 1], &[0, 1]));
+    assert!(!plate_only(&g, &bones));
+}
+
+/// Ignore empty slots and trailing distant-light or plate proxies.
 pub fn present_lods(yft: &str) -> Result<Vec<usize>, String> {
     let g5 = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
     let d = &g5.fragment.drawable;
-    let mut slots: Vec<usize> = (0..d.lods.len()).filter(|&i| d.lods[i].is_some()).collect();
+    let bones = d.skeleton.as_ref().map_or(&[][..], |s| s.bones.as_slice());
+    let mut slots: Vec<usize> = (0..d.lods.len()).filter(|&i| {
+        d.lods[i].as_ref().is_some_and(|lod| {
+            lod.models.iter().flat_map(|m| &m.geometries).any(|g| !empty_batch(g))
+        })
+    }).collect();
     while slots.len() > 1 {
         let last = d.lods[*slots.last().unwrap()].as_ref().unwrap();
         if last.models.iter().flat_map(|m| &m.geometries).any(|g| {
-            d.shaders[g.shader_index as usize].name.as_deref() != Some("vehicle_lightsemissive")
+            !empty_batch(g) && d.shaders.get(g.shader_index as usize).and_then(|s| s.name.as_deref())
+                != Some("vehicle_lightsemissive") && !plate_only(g, bones)
         }) {
             break;
         }
@@ -976,13 +1060,14 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
 
 // Some exporters leave unused material slots as empty batches. Keep malformed
 // meshes and wholly empty models visible to the encoder's normal error checks.
+fn empty_batch(g: &crate::ir::Geometry) -> bool {
+    g.vertices.positions.shape.first() == Some(&0) && g.indices.shape == [0, 3]
+}
+
 fn omit_empty_batches(geos: &mut Vec<crate::ir::Geometry>) -> usize {
-    let empty = |g: &crate::ir::Geometry| {
-        g.vertices.positions.shape.first() == Some(&0) && g.indices.shape == [0, 3]
-    };
     let before = geos.len();
-    if geos.iter().any(|g| !empty(g)) {
-        geos.retain(|g| !empty(g));
+    if geos.iter().any(|g| !empty_batch(g)) {
+        geos.retain(|g| !empty_batch(g));
     }
     before - geos.len()
 }

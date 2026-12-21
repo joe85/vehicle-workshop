@@ -12,6 +12,7 @@ use crate::value::{Dict, Value};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+mod matcher;
 
 /// Shader-level rule (Python `ShaderRule`).
 #[derive(Clone, Debug, Default)]
@@ -175,7 +176,7 @@ fn target_overrides() -> Vec<(&'static str, Vec<(&'static str, ParamRule)>)> {
             ("bumpiness", P::new("unsupported", None, "HY", "2lyr has no bumpiness parameter")),
             ("fresnel", P::new("unsupported", None, "HY", "2lyr has no fresnel parameter")),
             ("specularmapintensitymask", P::new("unsupported", None, "HY", "2lyr has no specMapIntMask parameter")),
-            ("bumptex", P::new("unsupported", None, "HY", "2lyr_decal descriptor differs from 2lyr; normal slot not identified")),
+            ("bumptex", P::new("texture", Some("fa0446c7"), "HY", "same normal hash and flat normal key as 2lyr, at decal slot 11")),
         ]),
     ]
 }
@@ -283,6 +284,16 @@ impl ParamAction {
 
 fn rule_for(param: &str, target: Option<&str>) -> ParamRule {
     let k = param.to_lowercase();
+    if target == Some("standard_vehicle") {
+        match k.as_str() {
+            "platebgtex" => return P::new("texture", Some("DiffuseTex"), "HY", "static plate background without runtime lettering"),
+            "platebgbumptex" => return P::new("texture", Some("BumpTex"), "HY", "static plate background normal"),
+            _ => {}
+        }
+    }
+    if k == "emissivetex" && target == Some("standard_vehicle_emissive_layer") {
+        return P::new("texture", Some("EmissiveTex"), "SI", "native emission map");
+    }
     let t = tables();
     if let Some(ov) = target.and_then(|t_| t.target_overrides.get(t_)) {
         if let Some(r) = ov.get(k.as_str()) {
@@ -338,6 +349,24 @@ fn supplied_has(supplied: Option<&HashSet<String>>, name: &str) -> bool {
     supplied.map_or(false, |s| s.contains(name))
 }
 
+// Shared-name conventions are a fallback for unresolved references only.
+fn use_shared_texture(name: &str, supplied: Option<&HashSet<String>>) -> bool {
+    !supplied_has(supplied, name) && generic_v_texture(name)
+}
+
+#[test]
+fn exact_local_names_override_every_shared_prefix() {
+    let supplied: HashSet<_> = [
+        "generic_glass", "generic_fabric", "vehicle_generic_smallspecmap",
+        "vehicle_genericmud", "blank_normal", "black", "white", "dinghyblack",
+    ].into_iter().map(String::from).collect();
+    for key in &supplied {
+        assert!(use_shared_texture(key, None), "{key}");
+        assert!(!use_shared_texture(key, Some(&supplied)), "{key}");
+    }
+    assert!(use_shared_texture("generic_fabric_2", Some(&supplied)));
+}
+
 /// Python `textured_shut(diffuse, supplied, selector)`.
 pub fn textured_shut(
     diffuse: Option<&str>,
@@ -347,7 +376,6 @@ pub fn textured_shut(
     match diffuse {
         Some(d) if !d.is_empty() => {
             supplied_has(supplied, d)
-                && !generic_v_texture(d)
                 && selector.len() >= 3
                 && selector[0] == 2.0
                 && selector[1] == 5.0
@@ -369,12 +397,43 @@ fn tex_name_lower(rec: &ShaderRecord, slot: usize) -> Option<String> {
         .map(|t| t.name.clone().unwrap_or_default().to_lowercase())
 }
 
-// Some legacy mesh materials supply only a diffuse atlas. The (2,5,5)
-// selector also occurs on chrome, so require an actual local colour map.
+// A texture name can refer to a shared placeholder or to an actual local
+// overlay. Only route local artwork with both cutout and visible pixels.
+pub(crate) fn masked_overlay(
+    shader: &ir::Shader,
+    assets: Option<&HashMap<String, ir::Texture>>,
+    decode: DecodeRgba,
+) -> bool {
+    if !matches!(shader.name.as_deref(), Some("vehicle_badges" | "vehicle_decal" | "vehicle_decal2")) {
+        return false;
+    }
+    let Some(tex) = shader.params.iter()
+        .find(|p| p.name.as_deref() == Some("DiffuseSampler"))
+        .and_then(|p| p.value.get("name")?.as_str())
+        .and_then(|name| assets?.get(&name.to_lowercase()))
+    else { return false };
+    tex.mips.first().and_then(|mip| decode(mip, tex.width, tex.height, tex.dxgi_format).ok())
+        .is_some_and(|rgba| has_cutout(&rgba))
+}
+
+fn has_cutout(rgba: &[u8]) -> bool {
+    rgba.chunks_exact(4).any(|p| p[3] == 0) && rgba.chunks_exact(4).any(|p| p[3] >= 128)
+}
+
+#[test]
+fn overlay_needs_clear_and_visible_pixels() {
+    assert!(has_cutout(&[255,255,255,0, 255,255,255,255]));
+    assert!(!has_cutout(&[255,255,255,0]));
+    assert!(!has_cutout(&[255,255,255,255]));
+    assert!(!has_cutout(&[255,255,255,0, 0,0,0,1]));
+}
+
+// A plain GTA V "default" surface has no vehicle paint selector. Both
+// paths require an actual local colour map (checked by _textured_trim).
 fn diffuse_only_mesh(shader: &str, maps: &[(String, String)], selector: &[f64]) -> bool {
-    shader == "vehicle_mesh" && selector.starts_with(&[2., 5., 5.])
+    (shader == "default" || (shader == "vehicle_mesh" && selector.starts_with(&[2., 5., 5.])))
         && maps.len() == 1 && maps[0].0 == "diffusetex"
-        && !generic_v_texture(&maps[0].1)
+        && !maps[0].1.is_empty()
 }
 
 #[test]
@@ -382,13 +441,71 @@ fn diffuse_atlas_preserves_paint_chrome_and_normal_map_exceptions() {
     let mut maps = vec![("diffusetex".to_string(), "equipment".to_string())];
     let trim = [2., 5., 5.];
     assert!(diffuse_only_mesh("vehicle_mesh", &maps, &trim));
+    assert!(diffuse_only_mesh("default", &maps, &[]));
+    assert!(!diffuse_only_mesh("default", &[], &[]));
     assert!(!diffuse_only_mesh("vehicle_paint1", &maps, &trim));
     assert!(!diffuse_only_mesh("vehicle_mesh", &maps, &[2., 1., 1.]));
     maps[0].1 = "vehicle_generic_chrome_colour".into();
-    assert!(!diffuse_only_mesh("vehicle_mesh", &maps, &trim));
+    assert!(diffuse_only_mesh("vehicle_mesh", &maps, &trim));
     maps[0].1 = "equipment".into();
     maps.push(("bumptex".into(), "normal".into()));
+    assert!(!diffuse_only_mesh("default", &maps, &[]));
     assert!(!diffuse_only_mesh("vehicle_mesh", &maps, &trim));
+}
+
+// A flat normal doesn't imply matte trim. The two-layer shader has no
+// SpecularTex slot, so keep authored colour and specular maps together.
+fn specular_trim(
+    shader: &str,
+    diffuse: &str,
+    specular: Option<&str>,
+    selector: &[f64],
+    supplied: &HashSet<String>,
+) -> bool {
+    if !matches!(
+        shader,
+        "vehicle_mesh" | "vehicle_mesh_enveff" | "vehicle_mesh2_enveff"
+            | "vehicle_generic" | "vehicle_basic"
+    ) {
+        return false;
+    }
+    // Preserve palette-driven paint and unknown palette selectors.
+    if selector.first() == Some(&2.0)
+        && !selector.starts_with(&[2., 5., 5.])
+        && !selector.starts_with(&[2., 6., 6.])
+    {
+        return false;
+    }
+    let local = |name: &str| {
+        !name.is_empty() && supplied.contains(name)
+    };
+    local(diffuse) && specular.is_some_and(local)
+}
+
+#[test]
+fn specular_trim_requires_two_local_maps_and_preserves_special_materials() {
+    let supplied = ["finish", "polish", "vehicle_generic_chrome_colour", "vehicle_generic_smallspecmap"]
+        .map(String::from)
+        .into_iter()
+        .collect();
+    let trim = [2., 5., 5.];
+    let applies = |shader, colour, spec, selector: &[f64]| {
+        specular_trim(shader, colour, spec, selector, &supplied)
+    };
+    assert!(applies("vehicle_mesh", "finish", Some("polish"), &trim));
+    assert!(applies("vehicle_mesh_enveff", "finish", Some("polish"), &[]));
+    for shader in ["vehicle_paint1", "vehicle_vehglass", "vehicle_lightsemissive", "vehicle_decal"] {
+        assert!(!applies(shader, "finish", Some("polish"), &trim));
+    }
+    for selector in [[2., 1., 1.], [2., 2., 2.]] {
+        assert!(!applies("vehicle_mesh", "finish", Some("polish"), &selector));
+    }
+    assert!(applies("vehicle_mesh", "finish", Some("vehicle_generic_smallspecmap"), &trim));
+    assert!(applies("vehicle_mesh", "vehicle_generic_chrome_colour", Some("polish"), &trim));
+    for spec in [None, Some("missing")] {
+        assert!(!applies("vehicle_mesh", "finish", spec, &trim));
+    }
+    assert!(!applies("vehicle_mesh", "missing", Some("polish"), &trim));
 }
 
 fn _textured_trim(
@@ -402,12 +519,15 @@ fn _textured_trim(
         Some(s) if !s.is_empty() => s,
         _ => return false,
     };
-    if supplied.map_or(true, |s| s.is_empty()) {
+    let Some(available) = supplied.filter(|s| !s.is_empty()) else {
         return false;
-    }
+    };
     let mut maps: Vec<(String, String)> = vec![];
+    let mut selector = Vec::new();
     for p in &rec.descriptor.params {
-        if p.kind() == 0 {
+        if p.kind() == 3 && names.get(&p.hash).is_some_and(|n| n.eq_ignore_ascii_case("DiffuseColor")) {
+            selector = unpack_f32(rec.value(p));
+        } else if p.kind() == 0 {
             if let Some(n) = tex_name_lower(rec, p.index()) {
                 let k = names
                     .get(&p.hash)
@@ -425,38 +545,23 @@ fn _textured_trim(
     let get = |k: &str| maps.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
     let diffuse = get("diffusetex");
     if shader == "vehicle_shuts" {
-        for param in &rec.descriptor.params {
-            if param.kind() == 3
-                && names.get(&param.hash).map(|s| s.to_lowercase()).as_deref()
-                    == Some("diffusecolor")
-            {
-                let data = rec.value(param);
-                return data.len() >= 12
-                    && textured_shut(diffuse, supplied, &unpack_f32(&data[..12]));
-            }
-        }
-        return false;
+        return textured_shut(diffuse, supplied, &selector);
     }
     let d = match diffuse {
         Some(d) if !d.is_empty() => d,
         _ => return false,
     };
-    if !supplied_has(supplied, d) || generic_v_texture(d) {
+    if !supplied_has(supplied, d) {
         return false;
     }
     if shader == "vehicle_track" || shader == "vehicle_track2" || (tank && shader == "vehicle_tire")
     {
         return true;
     }
-    if shader == "vehicle_mesh" && maps.len() == 1 {
-        for p in &rec.descriptor.params {
-            if p.kind() == 3 && names.get(&p.hash).is_some_and(|n| n.eq_ignore_ascii_case("DiffuseColor")) {
-                let data = rec.value(p);
-                if data.len() >= 12 && diffuse_only_mesh(shader, &maps, &unpack_f32(&data[..12])) {
-                    return true;
-                }
-            }
-        }
+    if diffuse_only_mesh(shader, &maps, &selector)
+        || specular_trim(shader, d, get("speculartex"), &selector, available)
+    {
+        return true;
     }
     let bump = get("bumptex");
     let dirt = get("dirttex");
@@ -469,8 +574,7 @@ fn _textured_trim(
             | "vehicle_cloth"
             | "vehicle_cloth2"
     ) || (shader == "vehicle_mesh"
-        && ((bump.map_or(false, |b| supplied_has(supplied, b))
-            && !generic_v_texture(bump.unwrap()))
+        && (bump.is_some_and(|b| supplied_has(supplied, b))
             || (matches!(dirt, Some("no_dirt") | Some("nodirt")) && bump == Some("blank_normal"))
             || (matches!(
                 dirt,
@@ -527,14 +631,49 @@ fn all_alpha_opaque(rgba: &[u8]) -> bool {
     rgba.chunks_exact(4).all(|p| p[3] == 255)
 }
 
-/// Python `primary_paint_skin(shader, assets)`: legacy paint1 whose UV0 artwork is a complete exterior skin.
+// A full opaque skin can replace a white modulation swatch, even when
+// that swatch was supplied locally. Never discard patterned base artwork.
+fn white_swatch(tex: &ir::Texture) -> bool {
+    if tex.width > 64 || tex.height > 64 { return false; }
+    tex.mips.first().and_then(|mip| crate::textures::decode::decode_rgba(
+        mip, tex.width as usize, tex.height as usize, tex.dxgi_format).ok())
+        .is_some_and(|rgba| !rgba.data.is_empty() && rgba.data.iter().all(|&v| v == 255))
+}
+
+// Trim can get its entire colour from a uniform or low-contrast texture.
+// A white modulation map, on the other hand, still needs the paint colour.
+fn complete_base(shader: &str, selector: &[f64], rgba: &[u8]) -> bool {
+    if rgba.is_empty() || !all_alpha_opaque(rgba) {
+        return false;
+    }
+    if selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.]) {
+        return rgba.chunks_exact(4).any(|p| p[..3].iter().any(|&c| c < 250));
+    }
+    shader == "vehicle_paint1" && rgb_std_max(rgba) >= 12.0
+}
+
+#[test]
+fn solid_trim_is_not_a_palette_or_an_alpha_overlay() {
+    for kind in ["vehicle_paint1", "vehicle_paint2"] {
+        let gray = [128, 125, 128, 255];
+        assert!(complete_base(kind, &[2., 5., 5.], &gray));
+        assert!(complete_base(kind, &[2., 5., 5.], &[50, 65, 53, 255, 52, 60, 52, 255]));
+        assert!(!complete_base(kind, &[2., 5., 5.], &[255; 4]));
+        assert!(!complete_base(kind, &[2., 5., 5.], &[50, 65, 53, 0]));
+        assert!(!complete_base(kind, &[2., 1., 1.], &gray));
+        assert!(!complete_base(kind, &[2., 2., 2.], &gray));
+    }
+}
+
+/// Supplied UV0 colour that can stand alone without palette modulation.
 pub fn primary_paint_skin(
     shader: &ir::Shader,
     assets: Option<&HashMap<String, ir::Texture>>,
     decode: DecodeRgba,
 ) -> Option<String> {
     let assets = assets.filter(|a| !a.is_empty())?;
-    if shader.name.as_deref() != Some("vehicle_paint1") {
+    let kind = shader.name.as_deref()?;
+    if !matches!(kind, "vehicle_paint1" | "vehicle_paint2") {
         return None;
     }
     let name = shader
@@ -551,11 +690,16 @@ pub fn primary_paint_skin(
         })
         .unwrap_or_default();
     let tex = assets.get(&name)?;
-    if tex.mips.is_empty() || generic_v_texture(&name) || tex.width.min(tex.height) < 64 {
+    if tex.mips.is_empty() || tex.width.min(tex.height) < 64 {
         return None;
     }
     let rgba = decode(&tex.mips[0], tex.width, tex.height, tex.dxgi_format).ok()?;
-    if all_alpha_opaque(&rgba) && rgb_std_max(&rgba) >= 12.0 {
+    let selector = shader.params.iter()
+        .find(|p| p.name.as_deref() == Some("matDiffuseColor"))
+        .and_then(|p| p.value.as_nd())
+        .map(|a| a.as_f64_vec())
+        .unwrap_or_default();
+    if complete_base(kind, &selector, &rgba) {
         return Some(name);
     }
     None
@@ -626,6 +770,24 @@ pub fn translate(
     tank: bool,
     alpha_badges: bool,
 ) -> Result<MaterialPlan, String> {
+    translate_with_streams(rec, names, registry, lowest_detail, available_textures,
+        skins, tank, alpha_badges, u32::MAX, None, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn translate_with_streams(
+    rec: &ShaderRecord,
+    names: &HashMap<u32, String>,
+    registry: &ShaderRegistry,
+    lowest_detail: bool,
+    available_textures: Option<&HashSet<String>>,
+    skins: &HashSet<String>,
+    tank: bool,
+    alpha_badges: bool,
+    streams: u32,
+    assets: Option<&HashMap<String, ir::Texture>>,
+    primary_skin: bool,
+) -> Result<MaterialPlan, String> {
     let rhash = rec.name_hash as u32;
     let vname: Option<String> = names
         .get(&rhash)
@@ -641,11 +803,12 @@ pub fn translate(
     };
     let avail_has = |n: &str| supplied_has(available_textures, n);
     let mut secondary_skin = false;
-    if !skins.is_empty()
+    if primary_skin || !skins.is_empty()
         || alpha_badges
         || matches!(
             vn,
             Some("vehicle_blurredrotor")
+                | Some("emissivenight")
                 | Some("vehicle_blurredrotor_emissive")
                 | Some("vehicle_lightsemissive")
                 | Some("vehicle_dash_emissive_opaque")
@@ -666,7 +829,8 @@ pub fn translate(
             && maps
                 .get(&SECOND_DIFFUSE)
                 .map_or(false, |s| skins.contains(s))
-            && (base.is_empty() || generic_v_texture(&base));
+            && (base.is_empty() || use_shared_texture(&base, available_textures)
+                || assets.and_then(|a| a.get(&base)).is_some_and(white_swatch));
         let lantern = matches!(
             vn,
             Some("vehicle_vehglass") | Some("vehicle_vehglass_inner")
@@ -677,7 +841,18 @@ pub fn translate(
             && !["dash", "dial", "gauge", "speedo", "instrument"]
                 .iter()
                 .any(|t| base.contains(t));
-        if (lantern || decoration) && registry.contains("standard_vehicle_emissive_layer") {
+        if vn == Some("emissivenight") && avail_has(&base)
+            && registry.contains("standard_vehicle_emissive_layer")
+        {
+            target = Some("standard_vehicle_emissive_layer".into());
+            rule = ShaderRule::simple(
+                "",
+                target.as_deref(),
+                Some(3),
+                "HY",
+                "night emissive diffuse atlas on the vehicle emissive layer",
+            );
+        } else if (lantern || decoration) && registry.contains("standard_vehicle_emissive_layer") {
             target = Some("standard_vehicle_emissive_layer".into());
             rule = ShaderRule::simple(
                 "",
@@ -687,7 +862,7 @@ pub fn translate(
                 "decorative glow using the native exhaust emissive bucket",
             );
         } else if alpha_badges
-            && vn == Some("vehicle_badges")
+            && matches!(vn, Some("vehicle_badges" | "vehicle_decal" | "vehicle_decal2"))
             && avail_has(&base)
             && registry.contains("standard_vehicle_alpha")
         {
@@ -697,7 +872,7 @@ pub fn translate(
                 target.as_deref(),
                 Some(1),
                 "HY",
-                "badges use the supplied diffuse alpha mask",
+                "overlay uses the supplied diffuse alpha mask",
             );
         } else if _rotor_layer(vn, &base)
             && avail_has(&base)
@@ -712,7 +887,7 @@ pub fn translate(
                 "rotor mask as alpha-blended diffuse; no animated glow",
             );
         } else if registry.contains("standard_vehicle")
-            && (secondary_skin
+            && (primary_skin || secondary_skin
                 || (matches!(vn, Some("vehicle_mesh") | Some("vehicle_paint1"))
                     && skins.contains(&base)))
         {
@@ -737,6 +912,16 @@ pub fn translate(
             "native single-layer diffuse, specular and bump slots for trim"
         };
         rule = ShaderRule::simple("", target.as_deref(), Some(3), "HY", evidence);
+    }
+    let mut inferred = false;
+    if let Some(choice) = matcher::select(rec, names, registry, available_textures,
+        vn.unwrap_or(""), target.as_deref(), lowest_detail, streams)
+    {
+        if Some(&choice.name) != target.as_ref() {
+            inferred = true;
+            target = Some(choice.name);
+            rule = ShaderRule::simple("", target.as_deref(), Some(choice.bucket), "HY", &choice.reason);
+        }
     }
     let mut mat: Option<MaterialInstance> = None;
     if let Some(t) = target.clone() {
@@ -778,7 +963,7 @@ pub fn translate(
     };
     let tgt = target.as_deref();
     if let Some(m) = mat.as_mut() {
-        if tgt == Some("standard_vehicle_emissive_layer") && rule.bucket == Some(3) {
+        if inferred || (tgt == Some("standard_vehicle_emissive_layer") && rule.bucket == Some(3)) {
             plan.approximations.push(rule.evidence.clone());
         }
         if vn.unwrap_or("").starts_with("vehicle_paint")
@@ -801,13 +986,16 @@ pub fn translate(
                 "flat normal until overridden",
                 Some(0x89AE2DD8),
             )?;
-            plan.approximations.push(rule.evidence.clone());
+            if !plan.approximations.contains(&rule.evidence) {
+                plan.approximations.push(rule.evidence.clone());
+            }
         }
     }
     for p in &rec.descriptor.params {
         let mut pname: Option<String> = names.get(&p.hash).cloned();
         if secondary_skin && p.kind() == 0 {
             if p.hash == 0xC8E8C282 {
+                plan.approximations.push("opaque livery replaces the base color swatch".into());
                 continue;
             }
             if p.hash == SECOND_DIFFUSE {
@@ -916,7 +1104,7 @@ pub fn translate(
                             Some(srcv) => {
                                 let low = srcv.to_lowercase();
                                 let avail_some = available_textures.is_some();
-                                if srcv.starts_with("script_rt_") {
+                                if srcv.starts_with("script_rt_") && !avail_has(&low) {
                                     act.action = "unsupported".into();
                                     act.confidence = "SI".into();
                                     act.result = Value::Str(format!(
@@ -925,9 +1113,8 @@ pub fn translate(
                                 } else if plan.v_shader.starts_with("vehicle_dash_emissive")
                                     && tgt == Some("standard_vehicle_emissive_layer")
                                     && rt == "SpecularTex"
-                                    && low == "blank"
                                     && avail_some
-                                    && !avail_has("blank")
+                                    && !avail_has(&low)
                                 {
                                     m.set_texture(
                                         "SpecularTex",
@@ -937,9 +1124,9 @@ pub fn translate(
                                     )?;
                                     act.action = "native".into();
                                     act.confidence = "HY".into();
-                                    let msg = "Missing blank specular placeholder replaced by native dial specular";
-                                    act.result = Value::Str(msg.into());
-                                    plan.approximations.push(msg.into());
+                                    let msg = format!("Missing specular map '{srcv}' replaced by native dial specular");
+                                    act.result = Value::Str(msg.clone());
+                                    plan.approximations.push(msg);
                                 } else if pname.to_lowercase() == "bumptex"
                                     && rt == "fa0446c7"
                                     && avail_some
@@ -955,7 +1142,7 @@ pub fn translate(
                                     );
                                     act.result = Value::Str(msg.clone());
                                     plan.approximations.push(msg);
-                                } else if generic_v_texture(srcv)
+                                } else if use_shared_texture(&low, available_textures)
                                     || ((plan.v_shader.starts_with("vehicle_dash_emissive")
                                         || (plan.v_shader == "vehicle_mesh"
                                             && matches!(
@@ -970,11 +1157,15 @@ pub fn translate(
                                         && avail_some
                                         && !avail_has(&low))
                                     || (tgt == Some("standard_vehicle_alpha")
-                                        && rt == "SpecularTex"
-                                        && low == "carbon_mesh_shader_spec"
+                                        && matches!(rt, "SpecularTex" | "BumpTex")
                                         && avail_some
                                         && !avail_has(&low))
                                     || (tgt == Some("standard_vehicle") && !avail_has(&low))
+                                    || (inferred && avail_some && !avail_has(&low))
+                                    || (avail_some && !avail_has(&low)
+                                        && matches!(rt, "DiffuseTex" | "SpecularTex" | "BumpTex")
+                                        && m.textures[slot].as_ref().is_some_and(|d|
+                                            d.get("key64").and_then(|k| k.as_str()).is_some_and(|k| !k.is_empty())))
                                 {
                                     act.action = "native".into();
                                     act.result = Value::Str(format!(

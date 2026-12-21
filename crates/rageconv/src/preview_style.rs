@@ -239,11 +239,23 @@ pub fn motorcycle(folder: &Path, model: &str, bones: &[String]) -> bool {
     )
 }
 
+#[test]
+fn fixed_wing_evidence_without_ailerons() {
+    let matches = |bones: &[&str]| fixed_wing_bones(|n| bones.contains(&n));
+    assert!(matches(&["wing_l", "wing_r", "afterburner"]));
+    assert!(matches(&["wing_l", "wing_r", "gear_f"]));
+    assert!(!matches(&["wing_l", "wing_r"]));
+    assert!(!matches(&["wing_l", "afterburner"]));
+}
+
+pub fn fixed_wing_bones(has: impl Fn(&str) -> bool) -> bool {
+    has("wing_l") && has("wing_r")
+        && (has("afterburner") || has("gear_f") || (has("aileron_l") && has("aileron_r")))
+}
+
 pub fn aircraft(folder: &Path, model: &str, bones: &[String]) -> bool {
     let Some(row) = model_entry(folder, "vehicles.meta", model) else {
-        return ["wing_l", "wing_r", "aileron_l", "aileron_r"]
-            .iter()
-            .all(|n| bones.iter().any(|b| b == n));
+        return fixed_wing_bones(|n| bones.iter().any(|b| b == n));
     };
     matches!(
         py_strip(&row.findtext("type", "")).to_uppercase().as_str(),
@@ -266,35 +278,106 @@ fn is_decimal(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Read a single authored car primary or watercraft secondary colour (RGB tuple).
-pub fn single_car_paint(folder: &Path, model: &str, boat_secondary: bool) -> Option<(u8, u8, u8)> {
-    let row = model_entry(folder, "vehicles.meta", model);
-    if boat_secondary {
-        if !watercraft(folder, model, &[]) {
-            return None;
-        }
-    } else {
-        match &row {
-            Some(r) if py_strip(&r.findtext("type", "")).to_uppercase() == "VEHICLE_TYPE_CAR" => {}
-            _ => return None,
-        }
-    }
-    let variation = model_entry(folder, "carvariations.meta", model)?;
+/// A local paint choice uses the source variation schema so the gallery and
+/// installed vehicle can share a finish without rewriting the imported file.
+fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
+    model_entry(folder, "workshop-paint.meta", model)
+        .filter(|row| {
+            let items = row.findall("colors/Item/indices");
+            if items.len() != 1 {
+                return false;
+            }
+            let text = items[0].text.as_deref().unwrap_or("").replace(',', " ");
+            let mut ids = text.split_whitespace();
+            (0..2).all(|_| ids.next().and_then(|s| s.parse::<usize>().ok()).is_some_and(|i| i < COLORS.len()))
+        })
+        .or_else(|| model_entry(folder, "carvariations.meta", model))
+}
+
+fn fixed_paints(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 2]> {
+    let variation = paint_variation(folder, model)?;
     let items = variation.findall("colors/Item");
     if items.len() != 1 {
         return None;
     }
     let txt = items[0].findtext("indices", "").replace(',', " ");
     let ids: Vec<&str> = txt.split_whitespace().collect();
-    let slot = if boat_secondary { 1 } else { 0 };
-    if ids.len() <= slot || !is_decimal(ids[slot]) {
-        return None;
+    Some([0, 1].map(|slot| {
+        let id = ids.get(slot).filter(|s| is_decimal(s))?.parse::<usize>().ok()?;
+        let (r, g, b) = hex_rgb(COLORS.get(id)?);
+        Some([r, g, b])
+    }))
+}
+
+pub(crate) fn fixed_car_paints(folder: &Path, model: &str) -> [Option<[u8; 3]>; 2] {
+    if model_entry(folder, "vehicles.meta", model)
+        .is_some_and(|row| py_strip(&row.findtext("type", "")).eq_ignore_ascii_case("VEHICLE_TYPE_CAR"))
+    {
+        return fixed_paints(folder, model).unwrap_or_default();
     }
-    let v: usize = ids[slot].parse().ok()?;
-    if v >= COLORS.len() {
-        return None;
+    [None; 2]
+}
+
+/// Aircraft can use the same two paint selectors as cars. Leave multiple
+/// liveries and unrecognised colours to the game.
+pub(crate) fn fixed_vehicle_paints(folder: &Path, model: &str, aircraft: bool) -> [Option<[u8; 3]>; 2] {
+    if aircraft {
+        fixed_paints(folder, model).unwrap_or_default()
+    } else {
+        fixed_car_paints(folder, model)
     }
-    Some(hex_rgb(COLORS[v]))
+}
+
+/// Read a single authored car primary or watercraft secondary colour (RGB tuple).
+pub fn single_car_paint(folder: &Path, model: &str, boat_secondary: bool) -> Option<(u8, u8, u8)> {
+    let [r, g, b] = if boat_secondary {
+        if !watercraft(folder, model, &[]) {
+            return None;
+        }
+        fixed_paints(folder, model)?[1]?
+    } else {
+        fixed_car_paints(folder, model)[0]?
+    };
+    Some((r, g, b))
+}
+
+#[test]
+fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let write = |file: &str, data: &str| {
+        std::fs::write(
+            folder.join(file),
+            format!("<root><Item><modelName>car</modelName>{data}</Item></root>"),
+        )
+        .unwrap()
+    };
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
+    let colors = |ids: &str| format!("<Item><indices>{ids}</indices></Item>");
+    let set = |rows: String| write("carvariations.meta", &format!("<colors>{rows}</colors>"));
+    set(colors("0, 18 111 64"));
+    assert_eq!(
+        fixed_car_paints(folder, "car"),
+        [Some([13, 17, 22]), Some([140, 144, 149])]
+    );
+    set(colors("0 999"));
+    assert_eq!(fixed_car_paints(folder, "car"), [Some([13, 17, 22]), None]);
+    set(colors("0 18") + &colors("1 2"));
+    assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
+    assert_eq!(fixed_vehicle_paints(folder, "car", true), [None; 2]);
+    set(colors("0 18"));
+    write("vehicles.meta", "<type>VEHICLE_TYPE_HELI</type>");
+    assert_eq!(fixed_vehicle_paints(folder, "car", aircraft(folder, "car", &[])),
+        [Some([13, 17, 22]), Some([140, 144, 149])]);
+    let local = |ids: &str| write("workshop-paint.meta", &format!("<colors>{}</colors>", colors(ids)));
+    local("1 999");
+    assert_eq!(paints(folder, "car", None, &[]), ("0d1116".into(), "8c9095".into()));
+    local("18 0");
+    assert_eq!(paints(folder, "car", None, &[]), ("8c9095".into(), "0d1116".into()));
+    assert_eq!(fixed_vehicle_paints(folder, "car", true),
+        [Some([140, 144, 149]), Some([13, 17, 22])]);
+    write("vehicles.meta", "<type>VEHICLE_TYPE_BOAT</type>");
+    assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
 }
 
 /// Use the first valid combination so repeat renders have the same finish.
@@ -315,7 +398,7 @@ pub fn paints(
             },
         );
     }
-    if let Some(row) = model_entry(folder, "carvariations.meta", model) {
+    if let Some(row) = paint_variation(folder, model) {
         for item in row.findall("colors/Item/indices") {
             let txt = item.text.clone().unwrap_or_default().replace(',', " ");
             let parts: Vec<&str> = txt.split_whitespace().take(2).collect();

@@ -51,7 +51,12 @@ b{margin-left:auto;font-weight:600;padding:2px 10px;background:#31261b;border-ra
 .emptyQueue p{max-width:370px;line-height:1.55}
 .emptyQueue button{margin-top:8px}
 footer{border-top:1px solid var(--border);font-size:13px;text-align:left;padding:16px 0}
-footer span{float:right}
+.workshopFooter{padding:0}
+.workshopFooter button{width:100%;justify-content:space-between;gap:5px;padding:16px 0;border-radius:0}
+.workshopFooter span{display:inline-flex;align-items:center;gap:5px}
+.workshopFooter svg{color:var(--amber)}
+.workshopFooter button:hover{color:white;background:transparent}
+.workshopFooter button:focus-visible{outline-offset:3px}
 main{margin-left:var(--rail);height:100vh;overflow:auto;background:radial-gradient(ellipse at top left,#1b1b1e,#101012 75%);padding:clamp(18px,2vw,36px)}
 .hero{display:flex;position:relative;min-height:320px;height:clamp(320px,46vh,545px);margin-bottom:3vh}
 .drop{position:relative;z-index:1;width:43%;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(12px,2.9vh,32px);border:2px dashed var(--amber);border-radius:14px;background:linear-gradient(135deg,#141416,#1c1c1faa);padding:18px}
@@ -154,6 +159,20 @@ li{padding:3px;overflow-wrap:anywhere}
 .vehicleTitle .deleteVehicle{color:#ffad99;padding:6px 10px}
 .vehicleTitle .deleteVehicle:hover{background:#be573225}
 .deleteDialog{width:min(470px,90vw)}
+.packageNotice{display:flex;align-items:center;gap:18px;justify-content:space-between;
+  margin:0 0 18px;padding:14px 16px;border:1px solid #795731;border-radius:10px;
+  background:linear-gradient(110deg,#ffb3421a,#ffb34208);line-height:1.4}
+.packageNotice strong{color:#ffcf8c;font-size:15px}
+.packageNotice p{margin:3px 0 0;font-size:14px;color:#dbd9d6}
+.packageNotice button{flex:none}
+.rebuildDialog{width:min(510px,90vw)}
+.rebuildDialog h2{margin:0;font-size:24px;overflow-wrap:anywhere}
+.rebuildDialog p{line-height:1.5}
+.batchDialog{width:min(580px,90vw)}
+.batchDialog progress{width:100%;accent-color:var(--amber)}
+.batchDialog ul{columns:1;max-height:22vh;overflow:auto;overflow-wrap:anywhere;user-select:text;line-height:1.6;padding-left:22px}
+.batchDialog summary,.batchDialog [role=alert]{color:var(--amber)}
+.batchDialog summary{cursor:pointer}
 .saveWarning{width:min(490px,90vw);color:#f6f6f7}
 .saveWarning h2{margin:0;font-size:24px}
 .saveWarning p{color:#ccc;line-height:1.5}
@@ -273,3 +292,30 @@ body.motion{
 .updateConfirm .updateButtons{justify-content:flex-end}
 .updateConfirm .setupPrimary{min-width:96px}
 .updateConfirm [role=alert]{max-height:15vh;overflow:auto;overflow-wrap:anywhere}
+
+.aboutDialog{width:min(660px,92vw);max-height:92vh;overflow:auto;padding:0 0 20px;
+  color:#f6f6f7;background:linear-gradient(130deg,#1c1c21,#151518);border-color:#69696e;
+  box-shadow:0 24px 72px #000a;overscroll-behavior:contain}
+.aboutDialog::backdrop{background:#050507bf;backdrop-filter:none}
+.aboutDialog header{position:relative;margin-bottom:16px;background:black}
+.aboutDialog header button{position:absolute;right:12px;top:12px;width:36px;height:36px;
+  border-radius:50%;background:#19171cc9;color:white;backdrop-filter:blur(6px)}
+.aboutDialog header button:hover{background:#414147}
+.aboutDialog img{display:block;width:100%;height:auto;aspect-ratio:auto;object-fit:contain}
+.aboutDialog>:not(header){margin-inline:26px}
+.aboutDialog h3{font-size:26px;letter-spacing:-.4px;line-height:1.25}
+.aboutVersion{margin:4px 0 16px;font-size:17px}
+.aboutUpdates,.aboutUpdates [role=status]{display:flex;align-items:center;gap:12px}
+.aboutUpdates{justify-content:space-between;flex-wrap:wrap;padding:9px 12px 9px 17px;
+  background:#ffffff05;border:1px solid var(--border);border-radius:10px}
+.aboutUpdates.available{background:linear-gradient(110deg,#ffb34222,#ffb3420e);border-color:#916b38}
+.aboutUpdates [role=status]{font-weight:600;font-size:17px}
+.aboutUpdates svg{color:var(--amber)}
+.aboutUpdates .lucide-circle-check{color:#92ba70}
+.aboutContact{border-top:1px solid #515157;margin-top:17px;padding-top:14px;line-height:1.5}
+.aboutContact p{color:#eeeef0;font-size:15px}
+.aboutContact a{display:inline-flex;align-items:center;gap:10px;margin-top:11px;color:var(--amber);
+  text-underline-offset:3px;user-select:text;-webkit-user-select:text}
+.aboutContact a:hover{color:#ffcf8c}
+.aboutContact svg{color:#f6f6f7}
+.aboutDialog [role=alert]{margin:12px 0 0}

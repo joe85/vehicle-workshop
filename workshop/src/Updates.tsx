@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { ArrowRight, Check, Download, LoaderCircle, RefreshCw } from "lucide-react"
 import { version } from "../src-tauri/tauri.conf.json"
@@ -9,6 +9,7 @@ const cacheKey = "workshop.updates." + version
 type Update = {version:string; digest:string; notes:string}
 type CheckResult = {time:number; update:Update|null}
 type Props = {
+  updates:ReturnType<typeof useUpdates>
   busy:boolean
   queued:boolean
   run:(label:string, action:()=>Promise<void>, report:(message:string)=>void)=>Promise<void>
@@ -46,15 +47,16 @@ function Changelog({notes}:{notes:string}) {
   })}</>
 }
 
-export function Updates({busy,queued,run}:Props) {
+export function useUpdates() {
   const [result,setResult] = useState(lastResult)
-  const [checking,setChecking] = useState(false)
-  const [installing,setInstalling] = useState(false)
+  const [checking,setChecking] = useState(true)
+  const inFlight = useRef(false)
   const [error,setError] = useState("")
-  const [installError,setInstallError] = useState("")
-  const dialog = useRef<HTMLDialogElement>(null)
-  const available = result?.update
-  async function check(){
+  const [reviewing,setReviewing] = useState(false)
+  const available = checking||error ? null : result?.update
+  const check = useCallback(async()=>{
+    if(inFlight.current)return
+    inFlight.current=true
     setChecking(true)
     setError("")
     try {
@@ -63,8 +65,24 @@ export function Updates({busy,queued,run}:Props) {
       setResult(checked)
       try {localStorage.setItem(cacheKey,JSON.stringify(checked))}catch{}
     }catch(e){setError(String(e))}
-    finally{setChecking(false)}
-  }
+    finally{inFlight.current=false;setChecking(false)}
+  },[])
+  useEffect(()=>{void check()},[check])
+  return {result,checking,error,available,check,reviewing,setReviewing}
+}
+
+export function Updates({updates,busy,queued,run}:Props) {
+  const {result,checking,error,available,check,reviewing,setReviewing} = updates
+  const [installing,setInstalling] = useState(false)
+  const [installError,setInstallError] = useState("")
+  const dialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(()=>{
+    if(reviewing && available) {
+      setInstallError("")
+      dialog.current?.showModal()
+      dialog.current?.querySelector(".changelog")?.scrollTo(0,0)
+    }
+  },[reviewing,available])
   function install(){
     if(!available || queued || busy || installing)return
     void run("Updating Workshop…",async()=>{
@@ -88,18 +106,14 @@ export function Updates({busy,queued,run}:Props) {
     </div>
     {error&&<div role="alert">{error}</div>}
     <div className="updateButtons">
-      {available&&!error&&!checking&&<button className="setupPrimary" disabled={busy||queued}
-        onClick={()=>{
-          setInstallError("")
-          dialog.current?.showModal()
-          dialog.current?.querySelector(".changelog")?.scrollTo(0,0)
-        }}>Install</button>}
       <button className="outline" disabled={busy||checking} onClick={check}>
         <RefreshCw size={17} className={checking?"spin":""}/>{checking?"Checking…":"Check For Updates"}
       </button>
+      {available&&<button className="setupPrimary" disabled={busy||queued}
+        onClick={()=>setReviewing(true)}>Install</button>}
     </div>
     {available&&queued&&<small>Wait for the queue to finish before installing.</small>}
-    {available&&<dialog className="updateDialog" ref={dialog} aria-labelledby="updateTitle"
+    {available&&<dialog className="updateDialog" ref={dialog} aria-labelledby="updateTitle" onClose={()=>setReviewing(false)}
       onCancel={e=>{if(installing)e.preventDefault()}}>
       <h2 id="updateTitle">Install update</h2>
       <div className="versionChange">{installedVersion}<ArrowRight size={18}/>v{available.version}</div>
@@ -110,6 +124,7 @@ export function Updates({busy,queued,run}:Props) {
       <div className="updateConfirm">
         {installError&&<div role="alert">{installError}</div>}
         <p role="status">{installing?"Downloading and verifying the update…":
+          busy||queued?"Wait for current tasks to finish before updating.":
           "Vehicle Workshop will restart to complete the update. Back up your game saves before continuing."}</p>
         <div className="updateButtons">
           <button className="outline" disabled={installing} onClick={()=>dialog.current?.close()}>Cancel</button>

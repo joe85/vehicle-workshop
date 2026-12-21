@@ -32,9 +32,17 @@ You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**. Workshop can inst
 
 ## Check for updates
 
-Open **Settings → Updates** and click **Check For Updates**. When a newer Windows release is available, choose **Install** to read the changelog. **Cancel** leaves your installation unchanged. Back up your saves, let the queue finish and choose **Continue** to download, verify and install the update. Workshop restarts automatically.
+Workshop checks GitHub for updates in the background each time it starts. A download icon next to the version in the bottom-left corner means an update is available. Click the version and choose **View updates** to read the changelog.
+
+You can also check manually in **Settings → Updates**. Choose **Install** to review the changes. **Cancel** leaves your installation unchanged. Back up your saves, let the queue finish and choose **Continue** to download, verify and install the update. Workshop restarts automatically.
 
 If you’re using v0.1.0, [download the latest Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest) and extract it into a new folder when a newer version is available. The original v0.1.0 release predates the update checker.
+
+### Apply conversion fixes to existing vehicles
+
+Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if it was built with an older version or has no recorded version. To apply conversion fixes, close the game and launcher, back up your saves and choose **Rebuild and reinstall**. Cancel if you registered the vehicle in-game or are unsure.
+
+Workshop checks prepared files when you install a vehicle. If the saved conversion is out of date, Workshop rebuilds it from the original import. Without that import, you can still reinstall the saved package as it is. Import the original archive again to get the latest conversion fixes.
 
 ## Import and install a vehicle
 

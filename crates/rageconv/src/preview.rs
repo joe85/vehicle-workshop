@@ -158,33 +158,41 @@ struct Draw {
     mat: usize,
 }
 
-// GTA can use the back of an exterior panel as a door shut. Both preview
-// engines draw both sides, so coincident reverse faces fight the livery.
+// Both preview engines draw both sides. Avoid fighting between an exterior
+// and its coincident, reverse-wound interior lining. The game keeps both.
 fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader]) {
     let name = |d: &Draw| shaders[d.mat].name.as_deref().unwrap_or("");
-    if !body.iter().any(|d| name(d) == "vehicle_shuts") {
-        return;
-    }
     // Separate material batches can have unrelated vertex numbers. Compare
     // exact positions, preserving winding but ignoring the starting corner.
     let key = |verts: &[Vertex], face: [usize; 3]| {
         let [a, b, c] = face.map(|i| verts[i].p.map(|v| if v == 0. { 0 } else { v.to_bits() }));
         [a, b, c].min([b, c, a]).min([c, a, b])
     };
-    let mut paint = std::collections::HashSet::new();
-    for d in body.iter().filter(|d| name(d).starts_with("vehicle_paint")) {
-        paint.extend(d.faces.iter().map(|&face| key(&d.verts, face)));
-    }
-    for d in body.iter_mut().filter(|d| name(d) == "vehicle_shuts") {
-        d.faces
-            .retain(|&[a, b, c]| !paint.contains(&key(&d.verts, [a, c, b])));
-    }
+    let mut strip_reverse = |outside: fn(&str) -> bool, inside: fn(&str) -> bool| {
+        if !body.iter().any(|d| inside(name(d))) {
+            return;
+        }
+        let mut exterior = std::collections::HashSet::new();
+        for d in body.iter().filter(|d| outside(name(d))) {
+            exterior.extend(d.faces.iter().map(|&face| key(&d.verts, face)));
+        }
+        if !exterior.is_empty() {
+            for d in body.iter_mut().filter(|d| inside(name(d))) {
+                d.faces.retain(|&[a, b, c]| !exterior.contains(&key(&d.verts, [a, c, b])));
+            }
+        }
+    };
+    strip_reverse(|s| s.starts_with("vehicle_paint"), |s| s == "vehicle_shuts");
+    strip_reverse(
+        |s| matches!(s, "default" | "vehicle_lightsemissive"),
+        |s| matches!(s, "vehicle_interior" | "vehicle_interior2"),
+    );
     body.retain(|d| !d.faces.is_empty());
 }
 
 #[test]
-fn only_reverse_paint_copies_are_removed_from_door_shuts() {
-    let shaders = ["vehicle_paint3", "vehicle_shuts", "vehicle_decal"].map(|name| Shader {
+fn only_reverse_copies_are_removed_from_panel_backings() {
+    let shaders = ["vehicle_paint3", "vehicle_shuts", "vehicle_decal", "default", "vehicle_interior2"].map(|name| Shader {
         name: Some(name.into()),
         ..Shader::default()
     });
@@ -214,11 +222,22 @@ fn only_reverse_paint_copies_are_removed_from_door_shuts() {
             verts: vec![a, b, c],
             faces: vec![[0, 2, 1]],
         },
+        Draw {
+            mat: 3,
+            verts: vec![a, b, d],
+            faces: vec![[0, 1, 2]],
+        },
+        Draw {
+            mat: 4,
+            verts: vec![b, d, a, c],
+            faces: vec![[1, 0, 2], [0, 1, 2], [0, 2, 3]],
+        },
     ];
     preview_panels(&mut body, &shaders);
     assert_eq!(body[0].faces, [[0, 1, 3], [1, 0, 2]]);
     assert_eq!(body[1].faces, [[0, 1, 2]]);
     assert_eq!(body[2].faces, [[0, 2, 1]]);
+    assert_eq!(body[4].faces, [[0, 1, 2], [0, 2, 3]]);
 }
 fn meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
     d.lods
@@ -409,6 +428,15 @@ fn preview_fragment(source: &Path) -> Result<Fragment> {
     for extra in rageconv::convert::extras::omit_grounded_extras(&mut fragment, source)? {
         eprintln!("Omitted script extra below both tires: {extra}");
     }
+    let mut report = ConversionReport::default();
+    let drawable = &mut fragment.drawable;
+    for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
+        .flat_map(|m| &mut m.geometries)
+    {
+        let smooth = drawable.shaders.get(g.shader_index as usize)
+            .and_then(|s| s.name.as_deref()) == Some("vehicle_mesh");
+        rageconv::convert::geometry::repair_surface(g, smooth, &mut report, "preview");
+    }
     Ok(fragment)
 }
 
@@ -443,8 +471,8 @@ pub fn run(folder: &Path) -> Result<()> {
     } else {
         folder.join(format!("{model}.yft"))
     };
-    let f = preview_fragment(&source)?;
-    let d = &f.drawable;
+    let mut f = preview_fragment(&source)?;
+    let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
     let names: Vec<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
     let kind = if style::aircraft(folder, model, &names) {
@@ -481,6 +509,20 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     let paints = style::paints(folder, model, None, &names);
+    for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
+        .flat_map(|m| &mut m.geometries)
+    {
+        let Some(s) = d.shaders.get(g.shader_index as usize) else { continue };
+        if s.name.as_deref().is_some_and(|n| n.starts_with("vehicle_paint"))
+            && s.params.iter().any(|p| p.name.as_deref() == Some("DiffuseSampler2")
+                && p.value.get("name").and_then(|v| v.as_str()).is_some_and(|name| {
+                    let key = name.to_lowercase();
+                    key.contains("_sign_") && assets.contains_key(&key)
+                }))
+        {
+            rageconv::convert::geometry::use_livery_uv(&mut g.vertices);
+        }
+    }
     let mats: Vec<_> = d
         .shaders
         .iter()

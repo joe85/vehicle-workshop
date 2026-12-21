@@ -205,11 +205,7 @@ pub fn window_collisions(
     for (i, b) in bones.iter().enumerate() {
         let n = b.name.to_lowercase();
         if ["window_lf", "window_rf", "window_lr", "window_rr"].contains(&n.as_str())
-            && b.parent >= 0
-            && bones[b.parent as usize]
-                .name
-                .to_lowercase()
-                .starts_with("door_")
+            && crate::skeleton::derive::window_door(bones, i).is_some()
         {
             match panes.iter_mut().find(|(t, _)| *t == b.tag) {
                 Some(s) => s.1 = i,
@@ -322,40 +318,48 @@ pub fn window_collisions(
 // HWGV contains relative offsets, so only the root pointer needs relocation.
 // Both the directory and the individual CWGV records identify a physics child.
 // The next ushort selects a geometry in the first model, not a shader index.
-pub(super) fn remap_glass(
-    raw: &[u8],
-    children: &[usize],
-    geometry: impl Fn(usize, u16) -> Option<u16>,
-) -> Option<Vec<u8>> {
+pub(super) fn glass_records(raw: &[u8], child_count: usize) -> Option<Vec<(usize, u16, &[u8])>> {
     let word = |i: usize| Some(u16::from_le_bytes(raw.get(i..i + 2)?.try_into().ok()?));
     let dword = |i: usize| Some(u32::from_le_bytes(raw.get(i..i + 4)?.try_into().ok()?) as usize);
     if !raw.starts_with(b"HWGV") || word(4)? != 112 || dword(8)? != raw.len() {
         return None;
     }
     let count = word(6)? as usize;
-    if count == 0 || count > children.len() {
+    if count == 0 || count > child_count {
         return None;
     }
     let mut pos = 16 + 8 * (count + count % 2);
-    let mut out = raw.get(..pos)?.to_vec();
+    let mut seen = std::collections::HashSet::new();
     let mut records = Vec::new();
     for i in 0..count {
         let entry = 12 + 8 * i;
         let old = dword(entry)?;
-        if dword(entry + 4)? != pos
+        if old >= child_count
+            || !seen.insert(old)
+            || dword(entry + 4)? != pos
             || raw.get(pos + 64..pos + 68)? != b"CWGV"
             || word(pos + 68)? as usize != old
         {
             return None;
         }
-        let child = *children.get(old)?;
-        let geom = geometry(child, word(pos + 70)?)?;
         let end = (pos + 112 + word(pos + 76)? as usize).next_multiple_of(16);
-        records.push((u16::try_from(child).ok()?, geom, raw.get(pos..end)?));
+        records.push((old, word(pos + 70)?, raw.get(pos..end)?));
         pos = end;
     }
-    if pos != raw.len() {
-        return None;
+    (pos == raw.len()).then_some(records)
+}
+
+pub(super) fn remap_glass(
+    raw: &[u8],
+    children: &[usize],
+    geometry: impl Fn(usize, u16) -> Option<u16>,
+) -> Option<Vec<u8>> {
+    let source = glass_records(raw, children.len())?;
+    let mut out = raw[..16 + 8 * source.len().next_multiple_of(2)].to_vec();
+    let mut records = Vec::with_capacity(source.len());
+    for (old, draw, bytes) in source {
+        let child = children[old];
+        records.push((u16::try_from(child).ok()?, geometry(child, draw)?, bytes));
     }
     records.sort_by_key(|r| r.0);
     if records.windows(2).any(|w| w[0].0 == w[1].0) {

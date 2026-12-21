@@ -29,7 +29,8 @@ pub(super) fn ground(draws: &mut [Draw], mats: &[Material], kind: &str) {
     let mut base = lo[2];
     let mut slope = 0.;
     if kind == "boat" {
-        base += 0.19 * (hi[2] - base);
+        // Tall masts and sails say little about the hull's draft.
+        base += (0.19 * (hi[2] - base)).min(0.05 * (hi[1] - lo[1]));
     } else {
         let tires: Vec<_> = draws
             .iter()
@@ -805,6 +806,12 @@ mod tests {
             faces: vec![[0, 1, 2]],
             mat: 0,
         }
+    }
+    #[test]
+    fn a_tall_mast_does_not_sink_the_hull() {
+        let mut draws = [triangle(0., 0.), triangle(10., 20.)];
+        ground(&mut draws, &[], "boat");
+        assert!((draws[0].verts[0].p[2] + 0.51).abs() < 0.001);
     }
     #[test]
     fn settles_both_axles_and_ignores_unused_vertices() {

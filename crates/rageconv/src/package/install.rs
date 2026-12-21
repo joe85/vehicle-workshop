@@ -2,6 +2,7 @@
 //! the destination volume and undo completed moves on any publication error.
 use super::*;
 use handling::{CATALOG, FLIGHT, GROUND};
+use semver::Version;
 type Fleet = BTreeMap<String, String>;
 fn plain(p: &Path) -> Result<()> {
     let m = fs::symlink_metadata(p)?;
@@ -173,10 +174,13 @@ fn generate(
         }
         // Old packages keep their original registration when another car
         // is installed. Only newly prepared ground packages opt in.
-        let private_family = fs::read_to_string(p.join("rvr-package.ini"))?
-            .lines()
-            .filter_map(|l| l.split_once('='))
-            .any(|(k, v)| k.trim() == "family_handling" && v.trim() == "private");
+        let ini = fs::read_to_string(p.join("rvr-package.ini"))?;
+        let option = |key: &str, value: &str| {
+            ini.lines()
+                .filter_map(|l| l.split_once('='))
+                .any(|(k, v)| k.trim() == key && v.trim() == value)
+        };
+        let private_family = option("family_handling", "private");
         if private_family {
             let ai = fs::read(p.join(format!("addon/{n}_handlinginfo.zmt")))?;
             if !ground.contains_key(n) || !ai.starts_with(b"RSC8\x03") {
@@ -195,6 +199,10 @@ fn generate(
             private_family,
         )?;
         report["records"][n] = json!({"template":t});
+        if layouts[t].group.starts_with("cars_") && option("roof", "fixed") {
+            d.set_fixed_roof(n)?;
+            report["records"][n]["roof"] = json!("fixed");
+        }
     }
     report["private"] = json!(ground.keys().collect::<Vec<_>>());
     for (n, p) in dirs {
@@ -218,8 +226,12 @@ fn generate(
         fs::write(stage.join(CATALOG), catalog)?;
     }
     d.flush();
-    if !private_families.is_empty() {
+    if !models.is_empty() {
         let serialized = Doc::new(std::mem::take(&mut d.data), 68, 0)?;
+        let graph = family_graph::Graph::new(&serialized)?;
+        for (name, template) in models {
+            report["records"][name]["configuration"] = graph.check(name, template)?;
+        }
         for (name, template) in private_families {
             family::verify_private(&serialized, template, name)?;
         }
@@ -249,6 +261,59 @@ fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
     }
     Ok(())
 }
+// The desktop release version can advance independently of the CLI crate.
+pub(super) fn workshop_version() -> Result<Version> {
+    let version = std::env::var("RAGECONV_WORKSHOP_VERSION")
+        .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
+    Ok(Version::parse(&version)?)
+}
+
+fn built_with(package: &Path) -> Result<Option<Version>> {
+    let ini = fs::read_to_string(package.join("rvr-package.ini"))?;
+    Ok(ini
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[package]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "workshop_version")
+        .and_then(|(_, value)| Version::parse(value.trim()).ok()))
+}
+
+fn has_source(src: &Path, base: &str) -> bool {
+    src.join(format!("{base}.ytd")).is_file()
+        && ["", "_hi", "_mid"]
+            .iter()
+            .any(|suffix| src.join(format!("{base}{suffix}.yft")).is_file())
+}
+
+fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bool> {
+    plain(old)?;
+    let current = workshop_version()?;
+    let previous = built_with(old)?;
+    let newer = previous
+        .as_ref()
+        .is_some_and(|v| v.cmp_precedence(&current).is_gt());
+    if rebuild {
+        if newer {
+            return Err("Update Workshop before rebuilding this vehicle.".into());
+        }
+        return Ok(false);
+    }
+    // An imported collection may have no local source. Keep the original
+    // version label when reinstalling it, and never silently downgrade it.
+    if newer || !has_source(src, base) {
+        return Ok(true);
+    }
+    if previous.as_ref() != Some(&current) {
+        return Ok(false);
+    }
+    plain(src)?;
+    let key = stamp(src)?;
+    Ok(fs::read_to_string(old.join("rvr-source.txt")).is_ok_and(|s| s == key))
+}
+
 fn stamp(src: &Path) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
@@ -263,6 +328,8 @@ fn stamp(src: &Path) -> Result<String> {
     }
     files.sort();
     let mut hash = Sha256::new();
+    hash.update(workshop_version()?.to_string().as_bytes());
+    hash.update([0]);
     for p in files {
         hash.update(p.file_name().unwrap().as_encoded_bytes());
         hash.update(Sha256::digest(fs::read(p)?))
@@ -275,11 +342,14 @@ fn prepare(
     name: &str,
     cache: &Path,
     layouts: &BTreeMap<String, Layout>,
+    force: bool,
 ) -> Result<PathBuf> {
     plain(src)?;
     let key = stamp(src)?;
     let ready = cache.join("rust-ready");
-    if fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
+    if !force
+        && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
+        && built_with(&ready).ok().flatten() == Some(workshop_version()?)
         && verified(&ready, name, layouts).is_ok()
     {
         return Ok(ready);
@@ -290,6 +360,7 @@ fn prepare(
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
+    verified(&folder, name, layouts)?;
     let mut moves = vec![];
     if ready.exists() {
         plain(&ready)?;
@@ -298,6 +369,24 @@ fn prepare(
     moves.push((folder, ready.clone()));
     publish(&moves)?;
     Ok(ready)
+}
+
+// A package can deliberately keep the donor wheel models while using
+// private dimensions. Preserve that choice on the staged install only.
+fn preserve_wheel_selection(old: &Path, staged: &Path) -> Result<()> {
+    let prior = old.join("rvr-wheels.txt");
+    let next = staged.join("rvr-wheels.txt");
+    if !prior.try_exists()? || !next.try_exists()? {
+        return Ok(());
+    }
+    plain(&prior)?;
+    if read_json(&prior)?["use_reference_drawables"] == true {
+        let mut wheels = read_json(&next)?;
+        wheels["use_reference_drawables"] = json!(true);
+        fs::write(next, serde_json::to_vec(&wheels)?)?;
+        println!("workshop:Keeping native wheel models from previous installation");
+    }
+    Ok(())
 }
 
 pub fn change(
@@ -334,15 +423,16 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        prepare(vi, &src, name, &cache, layouts)?;
+        prepare(vi, &src, name, &cache, layouts, false)?;
         println!("workshop:Ready to install");
         return Ok(());
     }
-    if !matches!(action, "install" | "uninstall" | "delete") {
+    if !matches!(action, "install" | "rebuild" | "uninstall" | "delete") {
         return Err("Invalid action".into());
     }
     let delete = action == "delete";
     let install = action == "install";
+    let rebuild = action == "rebuild";
     if delete
         && !root.exists()
         && !root
@@ -429,12 +519,22 @@ pub fn change(
     }
     let mut models = before.0.clone();
     let mut dirs: BTreeMap<_, _> = models.keys().map(|n| (n.clone(), root.join(n))).collect();
-    if install {
-        let incoming = if saved.exists() {
+    if install || rebuild {
+        let old = if rebuild { &active } else { &saved };
+        let replacing = old.try_exists()?;
+        let incoming = if replacing && reuse_package(old, &src, base, rebuild)? {
             saved
         } else {
+            if !has_source(&src, base) {
+                return Err("Re-import the original vehicle archive before rebuilding.".into());
+            }
+            if replacing {
+                verified(old, name, layouts)?;
+                moves.push((old.clone(), stage.join("previous-vehicle")));
+            }
+            plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild)?;
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
             for dir in ["", "addon"] {
@@ -450,6 +550,9 @@ pub fn change(
                     }
                     fs::copy(&path, dst.join(dir).join(file))?;
                 }
+            }
+            if replacing {
+                preserve_wheel_selection(old, &dst)?;
             }
             dst
         };
@@ -500,6 +603,50 @@ pub fn change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replacement_preserves_only_explicit_native_wheel_choice() -> Result<()> {
+        let old = tempfile::tempdir()?;
+        let staged = tempfile::tempdir()?;
+        let prior = old.path().join("rvr-wheels.txt");
+        let next = staged.path().join("rvr-wheels.txt");
+        fs::write(&prior, r#"{"use_reference_drawables":true,"hashes":{"old":1}}"#)?;
+        preserve_wheel_selection(old.path(), staged.path())?;
+        assert!(!next.exists());
+        fs::write(&next, r#"{"hashes":{"new":2}}"#)?;
+        preserve_wheel_selection(old.path(), staged.path())?;
+        assert_eq!(read_json(&next)?, json!({"use_reference_drawables":true,"hashes":{"new":2}}));
+        fs::write(&prior, "{}")?;
+        fs::write(&next, "{}")?;
+        preserve_wheel_selection(old.path(), staged.path())?;
+        assert_eq!(read_json(&next)?, json!({}));
+        Ok(())
+    }
+    #[test]
+    fn saved_conversions_need_matching_version_and_source() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let old = tmp.path();
+        let src = old.join("import");
+        let ini = old.join("rvr-package.ini");
+        fs::write(&ini, "[package]\nname = demo_gta5\n")?;
+        assert!(reuse_package(old, &src, "demo", false)?);
+        fs::create_dir(&src)?;
+        fs::write(src.join("demo.ytd"), "textures")?;
+        fs::write(src.join("demo_hi.yft"), "model")?;
+        let cached = stamp(&src)?;
+        fs::write(old.join("rvr-source.txt"), &cached)?;
+        assert!(!reuse_package(old, &src, "demo", false)?);
+        let version = workshop_version()?;
+        fs::write(&ini, format!("[package]\nworkshop_version = {version}\n"))?;
+        assert!(reuse_package(old, &src, "demo", false)?);
+        assert!(!reuse_package(old, &src, "demo", true)?);
+        fs::write(src.join("demo_hi.yft"), "changed")?;
+        assert!(!reuse_package(old, &src, "demo", false)?);
+        fs::write(&ini, "[package]\nworkshop_version = 99.0.0\n")?;
+        assert!(reuse_package(old, &src, "demo", false)?);
+        assert!(reuse_package(old, &src, "demo", true).is_err());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "read-only parity check against a local Workshop collection"]
     fn existing_fleet() -> Result<()> {

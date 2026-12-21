@@ -223,14 +223,16 @@ pub fn encode_geometry(
         let bone = opts.rigid_bone.unwrap_or(0);
         if opts.rigid_bone.is_none() {
             report.push(
-                "assumption: unskinned geometry given rigid bone 0 (meshlet head bits 16-28)"
+                "assumption: unskinned geometry given rigid bone 0 (meshlet head bits 17-28)"
                     .into(),
             );
         }
-        if bone > 0x1FFF {
-            return Err("rigid bone index exceeds 13 bits".into());
+        if !(0..=0xFFF).contains(&bone) {
+            return Err("rigid bone index must fit in 12 unsigned bits".into());
         }
-        head_bits = 1 << 13 | bone as u32;
+        // Native rigid draws store the joint at bit 17 of the header, but
+        // the per-meshlet table stores the same index without a shift.
+        head_bits = (1 << 13) | ((bone as u32) << 1);
         per_meshlet = Some(vec![bone as u16; mls.len()]);
     } else if !weighted {
         let bi = vd.blend_indices.as_ref().unwrap();
@@ -343,4 +345,32 @@ pub fn decode_geometry(
         return Err(errs.join("; "));
     }
     Ok((vd, M::triangles(&mb)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rigid_header_matches_native_draws_and_unshifted_joint_table() {
+        let vd = VertexData {
+            positions: NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]),
+            ..Default::default()
+        };
+        let indices = NdArray::from_u16(vec![1, 3], &[0, 1, 2]);
+        let encode = |bone| {
+            let opts = EncodeOptions {
+                rigid_bone: Some(bone),
+                ..Default::default()
+            };
+            encode_geometry(&vd, &indices, &opts)
+        };
+        for (bone, upper) in [(4, 0xe008), (165, 0xe14a), (62, 0xe07c), (5, 0xe00a)] {
+            let block = M::parse(&encode(bone).unwrap().meshlet_block).unwrap();
+            assert_eq!(block.head >> 16, upper);
+            assert_eq!(block.per_meshlet.unwrap(), vec![bone as u16]);
+        }
+        assert!(encode(-1).is_err());
+        assert!(encode(4096).is_err());
+    }
 }

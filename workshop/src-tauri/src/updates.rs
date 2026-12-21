@@ -1,4 +1,4 @@
-//! Manual updates for the portable Windows distribution.
+//! Release checks and user-confirmed updates for the portable Windows distribution.
 use super::{converter, err, jobs, setup, Result};
 use semver::Version;
 use serde::{Deserialize, Serialize};

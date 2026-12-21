@@ -3801,6 +3801,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "unrar",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

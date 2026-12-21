@@ -48,12 +48,76 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<(String, [f32; 3])>)> {
         })
         .collect(), movers))
 }
+// Only override a donor's removable top when the source describes an
+// enclosed car. Missing metadata and movable roofs keep donor behavior.
+fn fixed_roof(row: roxmltree::Node<'_, '_>, bones: &HashSet<String>) -> bool {
+    text(row, "type") == "VEHICLE_TYPE_CAR"
+        && ["windscreen", "windscreen_r", "door_dside_f", "door_pside_f"]
+            .iter()
+            .all(|key| bones.contains(*key))
+        && !text(row, "flags").split_whitespace().any(|flag| {
+            matches!(
+                flag,
+                "FLAG_HAS_NO_ROOF" | "FLAG_EXTRAS_CONVERTIBLE" | "FLAG_ALLOW_HATS_NO_ROOF"
+            )
+        })
+        && ["animConvRoofDictName", "animConvRoofName"].iter().all(|key| {
+            let name = text(row, key);
+            name.is_empty() || name.eq_ignore_ascii_case("null")
+        })
+        && !bones.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop"))
+}
+
+#[test]
+fn fixed_roof_requires_an_enclosed_source_without_convertible_metadata() {
+    let mut bones: HashSet<_> = ["door_dside_f", "door_pside_f", "windscreen", "windscreen_r"]
+        .map(String::from)
+        .into_iter()
+        .collect();
+    let classify = |extra: &str, bones: &HashSet<String>| {
+        let xml = format!("<Item><type>VEHICLE_TYPE_CAR</type>{extra}</Item>");
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        fixed_roof(doc.root_element(), bones)
+    };
+    assert!(classify("<animConvRoofName>null</animConvRoofName>", &bones));
+    assert!(!classify("<flags>FLAG_HAS_NO_ROOF</flags>", &bones));
+    assert!(!classify("<flags>FLAG_EXTRAS_CONVERTIBLE</flags>", &bones));
+    assert!(!classify("<animConvRoofName>fold</animConvRoofName>", &bones));
+    bones.remove("windscreen_r");
+    assert!(!classify("", &bones));
+}
+
+// A cockpit layout describes seating and entry even when the author removed
+// the weapons. Keep the weapon requirement for armed jets, and only consider
+// an armed donor for an unarmed plane when its declared layout matches.
+fn plane_fit(layout: &str, donor_layout: u32, armed: bool, donor_armed: bool) -> Option<bool> {
+    let exact = !layout.is_empty() && j(layout) == donor_layout;
+    if armed != donor_armed && (armed || !exact) {
+        return None;
+    }
+    Some(exact)
+}
+
+#[test]
+fn unarmed_planes_keep_the_declared_cockpit_over_a_closer_wheel_match() {
+    let cockpit = "LAYOUT_PLANE_LAZER";
+    let airliner = "LAYOUT_PLANE_JUMBO";
+    let fighter = plane_fit(cockpit, j(cockpit), false, true).unwrap();
+    let jumbo = plane_fit(cockpit, j(airliner), false, false).unwrap();
+    assert!((fighter, 0.1) > (jumbo, 0.9));
+    assert_eq!(plane_fit(airliner, j(airliner), false, false), Some(true));
+    assert_eq!(plane_fit(airliner, j(cockpit), false, true), None);
+    assert_eq!(plane_fit("", j(cockpit), false, true), None);
+    assert_eq!(plane_fit(airliner, j(airliner), true, false), None);
+    assert_eq!(plane_fit(airliner, j(cockpit), true, true), Some(false));
+}
+
 fn select(
     vi: &Path,
     source: &Path,
     base: &str,
     layouts: &BTreeMap<String, Layout>,
-) -> Result<(String, String)> {
+) -> Result<(String, String, bool)> {
     let src = source.join(format!("{base}_hi.yft"));
     let input = rageconv::gta5::read_yft(if src.is_file() {
         src
@@ -97,14 +161,14 @@ fn select(
             || has("prop_1") && !has("gear_f")
         {
             "BOAT"
-        } else if all(&["wing_l", "wing_r", "gear_f"]) {
+        } else if rageconv::preview_style::fixed_wing_bones(has) {
             "PLANE"
         } else if has("rotor_main") {
             "HELI"
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), String::new()));
+            return Ok(("banshee".into(), String::new(), false));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -122,11 +186,11 @@ fn select(
             "seat_dside_f",
         ]) && !has("prop_3_fast")
         {
-            return Ok(("216cstreamer".into(), id));
+            return Ok(("216cstreamer".into(), id, false));
         }
         return Err("Unsupported propeller layout".into());
     }
-    let jet = ty == "PLANE" && has("weapon_1a") && !has("prop_1_fast");
+    let armed_jet = ty == "PLANE" && has("weapon_1a") && !has("prop_1_fast");
     let ski = has("handlebars") || flags("FLAG_IS_JETSKI") || get("layout") == "LAYOUT_BOAT_JETSKI";
     let kind = match ty {
         "CAR" => 0,
@@ -134,15 +198,15 @@ fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id)),
+        _ => return Ok(("banshee".into(), id, false)),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
     let mut best = None;
     for (n, d) in layouts {
         if n == "216cstreamer"
             || (n == "rhino") != tank
             || (n == "apc") != (amphib && !tank)
-            || (n == "lazer") != jet
         {
             continue;
         }
@@ -187,9 +251,22 @@ fn select(
         {
             continue;
         }
-        if kind == 1 && has("prop_1_fast") != other.contains_key("prop_1_fast") {
-            continue;
-        }
+        let cockpit_match = if kind == 1 {
+            if has("prop_1_fast") != other.contains_key("prop_1_fast") {
+                continue;
+            }
+            let Some(exact) = plane_fit(
+                get("layout"),
+                u(r, 256),
+                armed_jet,
+                other.contains_key("weapon_1a") && !other.contains_key("prop_1_fast"),
+            ) else {
+                continue;
+            };
+            exact
+        } else {
+            false
+        };
         let relevant = |k: &&String| {
             if kind == 9 {
                 k.starts_with("seat_")
@@ -219,9 +296,6 @@ fn select(
             {
                 score += 0.55
             }
-            if jet {
-                score += 0.55
-            }
             if kind == 0
                 && ["wheel_lm1", "wheel_rm1"]
                     .iter()
@@ -232,17 +306,17 @@ fn select(
         }
         // Keep the proven tie-break. Preferring a separate-roof-free donor
         // selected a configuration that repeatedly trapped during spawn.
-        let candidate = (score, n == "banshee", n.clone());
+        let candidate = (cockpit_match, score, n == "banshee", n.clone());
         if best.as_ref().is_none_or(|b| candidate > *b) {
             best = Some(candidate)
         }
     }
     let template = match best {
-        Some((_, _, t)) => t,
+        Some((_, _, _, t)) => t,
         None if kind == 0 && !tank => "banshee".into(),
         _ => return Err(format!("No compatible {ty} profile").into()),
     };
-    Ok((template, id))
+    Ok((template, id, enclosed))
 }
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
     let mut cpu = fs::read(vi.join(&d.identity))?;
@@ -283,7 +357,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id) = select(vi, source, base, layouts)?;
+    let (t, id, enclosed) = select(vi, source, base, layouts)?;
     let d = &layouts[&t];
     let dir = vi.join("native").join(&d.group);
     let movers = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
@@ -383,6 +457,10 @@ pub fn build(
     delta += "end\n";
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
+    ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if enclosed {
+        ini.push_str("roof = fixed\n");
+    }
     if handling == "private" {
         ini.push_str("family_handling = private\n");
     }

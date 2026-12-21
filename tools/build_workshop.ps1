@@ -49,5 +49,26 @@ try {
     Compress-Archive -LiteralPath $folder -DestinationPath $zip
     (Get-FileHash -LiteralPath $zip).Hash + '  Vehicle-Workshop-windows-x64.zip' |
         Set-Content -Encoding ascii -Path "$zip.sha256"
+
+    # Publish the complete portable app only after packaging succeeds. Keep the
+    # previous app with its own ZIP, and never merge stale files into a build.
+    $latest = Join-Path $root 'work/latest'
+    Split-Path $output -Leaf | Set-Content -Encoding ascii -LiteralPath "$folder/.workshop-build"
+    $archive = $null
+    if (Test-Path -LiteralPath $latest) {
+        $stamp = (Get-Content -LiteralPath "$latest/.workshop-build" -Raw).Trim()
+        if ($stamp -notmatch '^\d{8}-\d{6}-\d{3}$' -or (Get-Item -LiteralPath $latest).LinkType) {
+            throw "Cannot archive an unmanaged folder at $latest"
+        }
+        $archive = Join-Path $root "work/dist/$stamp/Vehicle Workshop"
+        [IO.Directory]::CreateDirectory((Split-Path $archive -Parent)) | Out-Null
+        [IO.Directory]::Move($latest, $archive)
+    }
+    try { [IO.Directory]::Move($folder, $latest) }
+    catch {
+        if ($archive) { [IO.Directory]::Move($archive, $latest) }
+        throw
+    }
+    Write-Host "Workshop app: $latest/vehicle-workshop.exe"
     Write-Output $zip
 } finally { $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags; Pop-Location }

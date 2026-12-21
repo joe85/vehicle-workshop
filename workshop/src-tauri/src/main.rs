@@ -40,8 +40,29 @@ fn dimensions(folder: &Path) -> Option<Dimensions> {
     .then_some(dims)
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "status", content = "version", rename_all = "lowercase")]
+enum PackageBuild {
+    Unknown,
+    Older(String),
+    Current(String),
+    Newer(String),
+}
+
+fn package_build(value: Option<&str>, current: &semver::Version) -> PackageBuild {
+    let Some(version) = value.and_then(|s| semver::Version::parse(s).ok()) else {
+        return PackageBuild::Unknown;
+    };
+    match version.cmp_precedence(current) {
+        std::cmp::Ordering::Less => PackageBuild::Older(version.to_string()),
+        std::cmp::Ordering::Equal => PackageBuild::Current(version.to_string()),
+        std::cmp::Ordering::Greater => PackageBuild::Newer(version.to_string()),
+    }
+}
+
 #[derive(Serialize, Debug)]
 struct Vehicle {
+    build: Option<PackageBuild>,
     dimensions: Option<Dimensions>,
     name: String,
     imported_at: u64,
@@ -118,10 +139,11 @@ fn created_ms(folder: &Path) -> u64 {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |age| age.as_millis() as u64)
 }
-fn installed(folder: PathBuf, thumbs: &Path) -> Option<Vehicle> {
+fn installed(folder: PathBuf, thumbs: &Path, current: &semver::Version) -> Option<Vehicle> {
     let ini = fs::read_to_string(folder.join("rvr-package.ini")).ok()?;
     let mut section = "";
     let mut name = None;
+    let mut version = None;
     let mut files = vec![];
     for line in ini.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -133,6 +155,7 @@ fn installed(folder: PathBuf, thumbs: &Path) -> Option<Vehicle> {
                 "[package]" if key.trim() == "name" && safe(val.trim()) => {
                     name = Some(val.trim().to_string())
                 }
+                "[package]" if key.trim() == "workshop_version" => version = Some(val.trim()),
                 "[files]" if safe(key.trim()) => files.push(key.trim().to_string()),
                 _ => {}
             }
@@ -149,6 +172,7 @@ fn installed(folder: PathBuf, thumbs: &Path) -> Option<Vehicle> {
     }
     let image = preview(&thumbs.join(format!("{name}.png")));
     Some(Vehicle {
+        build: Some(package_build(version, current)),
         imported_at: created_ms(&folder),
         name,
         folder,
@@ -181,6 +205,7 @@ fn imported(folder: PathBuf) -> Option<Vehicle> {
     }
     let image = preview(&folder.join("preview.png"));
     Some(Vehicle {
+        build: None,
         dimensions: dimensions(&folder),
         imported_at: created_ms(&folder),
         name,
@@ -208,14 +233,15 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
     let root = vehicles_root(&dir);
     let library = dir.join("imports");
     let thumbs = project().join("work/showroom/vehicles");
+    let current = &app.package_info().version;
     let mut cars: Vec<_> = entries(&root)
         .into_iter()
-        .filter_map(|p| installed(p, &thumbs))
+        .filter_map(|p| installed(p, &thumbs, current))
         .collect();
     if let Some(mods) = root.parent().and_then(Path::parent) {
         for mut car in entries(&mods.join(".workshop/vehicles"))
             .into_iter()
-            .filter_map(|p| installed(p, &thumbs))
+            .filter_map(|p| installed(p, &thumbs, current))
         {
             car.installed = false;
             cars.push(car);
@@ -268,7 +294,7 @@ async fn change_package(
         || root != vehicles_root(&dir)
         || !matches!(
             action.as_str(),
-            "prepare" | "install" | "uninstall" | "delete"
+            "prepare" | "install" | "rebuild" | "uninstall" | "delete"
         )
     {
         return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
@@ -282,8 +308,12 @@ async fn change_package(
         None
     };
     tauri::async_runtime::spawn_blocking(move || {
+        if action == "rebuild" {
+            launcher::closed().map_err(err)?;
+        }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -457,6 +487,27 @@ async fn gallery_image(
     }
     Ok(tauri::ipc::Response::new(bytes))
 }
+
+#[tauri::command]
+fn open_repository() -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::ptr::{null, null_mut};
+        use windows_sys::{core::w, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
+        // Only open the project URL. No paths or commands come from the webview.
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(), w!("open"), w!("https://github.com/joe85/vehicle-workshop"),
+                null(), null(), SW_SHOWNORMAL,
+            )
+        };
+        if result as isize > 32 {
+            return Ok(());
+        }
+    }
+    Err("Could not open the browser. Copy the link to visit GitHub.".into())
+}
+
 fn main() {
     updates::clean_previous_exe();
     tauri::Builder::default()
@@ -474,6 +525,7 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
+            open_repository,
             updates::check_update,
             updates::install_update,
             install_collection,
@@ -567,13 +619,25 @@ mod tests {
     fn disk_is_authoritative() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let scan = || installed(root.into(), root).unwrap();
+        let current = semver::Version::new(0, 1, 10);
+        let scan = || installed(root.into(), root, &current).unwrap();
         fs::write(
             root.join("rvr-package.ini"),
             "[package]\nname = car\n[files]\ncar.zft = hash",
         )
         .unwrap();
         assert_eq!(scan().missing, ["car.zft"]);
+        assert_eq!(scan().build, Some(PackageBuild::Unknown));
+        for (version, expected) in [
+            ("0.1.9", PackageBuild::Older("0.1.9".into())),
+            ("0.1.10", PackageBuild::Current("0.1.10".into())),
+            ("0.2.0", PackageBuild::Newer("0.2.0".into())),
+            ("broken", PackageBuild::Unknown),
+        ] {
+            fs::write(root.join("rvr-package.ini"),
+                format!("[package]\nname = car\nworkshop_version = {version}\n[files]\ncar.zft = hash")).unwrap();
+            assert_eq!(scan().build, Some(expected));
+        }
         fs::create_dir(root.join("addon")).unwrap();
         fs::write(root.join("addon/car.zft"), b"test").unwrap();
         assert!(scan().missing.is_empty());

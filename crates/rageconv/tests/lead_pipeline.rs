@@ -6,6 +6,32 @@ use rageconv::pyobj::{FromValue, ToValue};
 use rageconv::value::{Dict, DiffOptions, Value};
 
 #[test]
+fn middle_resource_has_both_streaming_slots() {
+    let plan = |sources: &[(&str, &[usize])]| {
+        let paths = sources.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>();
+        plan_levels(&paths, false, &mut |path| {
+            Ok(sources.iter().find(|(p, _)| *p == path).unwrap().1.to_vec())
+        })
+    };
+    for (sources, expected) in [
+        (vec![("body.yft", &[0][..])], [0, 0]),
+        (vec![("body_hi.yft", &[1][..])], [1, 1]),
+        (vec![("body.yft", &[0, 2][..])], [0, 0]),
+        (vec![("body_mid.yft", &[2][..])], [2, 2]),
+        (vec![("body.yft", &[0, 1, 3][..])], [0, 1]),
+        (vec![("body_mid.yft", &[0, 2][..])], [0, 2]),
+        (vec![("body_mid.yft", &[][..]), ("body_hi.yft", &[0][..])], [0, 0]),
+    ] {
+        let levels = plan(&sources).unwrap();
+        assert_eq!(levels[1].lods, expected);
+        assert_eq!(levels[1].distances, [30.0, 9998.0]);
+        assert_eq!(levels[0].lods.len(), 1);
+        assert_eq!(levels[2].lods.len(), 1);
+    }
+    assert!(plan(&[("body.yft", &[])]).is_err());
+}
+
+#[test]
 fn level_plans() {
     for case in CASES {
         let lods: Vec<(String, Vec<usize>)> =

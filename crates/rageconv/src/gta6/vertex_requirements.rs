@@ -45,6 +45,25 @@ pub fn required_slots(shader_hash: u32, table: Option<&J>) -> Option<Vec<i64>> {
     )
 }
 
+// A shared shader must work on every draw that uses it.
+pub(crate) fn stream_masks(drawable: &crate::ir::Drawable, selected: Option<&[usize]>) -> Vec<u32> {
+    let mut masks = vec![u32::MAX; drawable.shaders.len()];
+    for (level, lod) in drawable.lods.iter().enumerate() {
+        if selected.is_some_and(|indices| !indices.contains(&level)) { continue; }
+        for g in lod.iter().flat_map(|l| &l.models).flat_map(|m| &m.geometries) {
+            let v = &g.vertices;
+            let mut mask = 1u32;
+            if v.normals.is_some() { mask |= 1 << 2; }
+            if v.tangents.is_some() { mask |= 1 << 8; }
+            for slot in slot_keys(v) {
+                if (0..32).contains(&slot) { mask |= 1 << slot; }
+            }
+            if let Some(entry) = masks.get_mut(g.shader_index as usize) { *entry &= mask; }
+        }
+    }
+    masks
+}
+
 /// Slots that carry a value in IR (`_slot_values` keys), in Python dict order.
 fn slot_keys(v: &VertexData) -> Vec<i64> {
     let mut out = vec![];

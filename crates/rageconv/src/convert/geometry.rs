@@ -64,13 +64,52 @@ pub fn repair_mesh_normals(
     report: &mut ConversionReport,
     where_: &str,
 ) -> VertexData {
+    let mut result = v.clone();
+    repair_normals(&mut result, &mut triangles.clone(), true, false, report, where_);
+    result
+}
+
+/// When the secondary livery becomes the base texture, bring its UV set
+/// along. Some models include a dummy all-zero second stream.
+pub fn use_livery_uv(v: &mut VertexData) -> bool {
+    let Some(Some(uv)) = v.uvs.get(1) else { return false };
+    if uv.shape != [v.count(), 2] || v.count() < 3 {
+        return false;
+    }
+    let coords = rows_f32::<2>(uv);
+    if !coords.iter().flatten().all(|x| x.is_finite())
+        || !(0..2).all(|k| coords.iter().any(|row| row[k] != coords[0][k]))
+    {
+        return false;
+    }
+    v.uvs[0] = Some(uv.clone());
+    v.tangents = None;
+    true
+}
+
+/// Use the same surface orientation for gallery lighting and native geometry.
+pub fn repair_surface(g: &mut Geometry, smooth: bool, report: &mut ConversionReport, label: &str) {
+    repair_normals(&mut g.vertices, &mut g.indices, smooth, true, report, label);
+}
+
+fn repair_normals(
+    v: &mut VertexData,
+    triangles: &mut NdArray,
+    smooth: bool,
+    repair_inconsistent: bool,
+    report: &mut ConversionReport,
+    where_: &str,
+) {
     let normals = match &v.normals {
-        Some(n) if triangles.shape[0] >= 8 => n,
-        _ => return v.clone(),
+        Some(n) if matches!(triangles.shape.as_slice(), [count, 3] if *count >= 8) => n,
+        _ => return,
     };
     let p = rows_f32::<3>(&v.positions);
     let n = rows_f32::<3>(normals);
     let tris = tris_of(triangles);
+    if n.len() != p.len() || tris.iter().flatten().any(|&i| i >= p.len()) {
+        return;
+    }
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let faces: Vec<[f32; 3]> = tris
         .iter()
@@ -83,12 +122,39 @@ pub fn repair_mesh_normals(
             ]
         })
         .collect();
-    let all_pos = tris.iter().zip(&faces).all(|(t, f)| {
-        let s: [f32; 3] = std::array::from_fn(|c| n[t[0]][c] + n[t[1]][c] + n[t[2]][c]);
-        f[0] * s[0] + f[1] * s[1] + f[2] * s[2] > 0.0
-    });
-    if !all_pos {
-        return v.clone();
+    // Nearly perpendicular normals can change sign when the frame is packed.
+    // Require a small cosine margin before counting them as reliable.
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut positive = 0;
+    let mut reliable = 0;
+    for (t, &f) in tris.iter().zip(&faces) {
+        let s = std::array::from_fn(|c| n[t[0]][c] + n[t[1]][c] + n[t[2]][c]);
+        let d = dot(f, s);
+        if d > 0.0 {
+            positive += 1;
+            if d * d > 0.01_f32.powi(2) * dot(f, f) * dot(s, s) {
+                reliable += 1;
+            }
+        }
+    }
+    let inconsistent = |count: usize| reliable * 4 < count * 3;
+    let mut inconsistent_surface = false;
+    if repair_inconsistent && inconsistent(tris.len()) {
+        let valid: Vec<i64> = faces.iter().enumerate()
+            .filter(|(_, f)| **f != [0.; 3])
+            .map(|(i, _)| i as i64).collect();
+        if valid.is_empty() {
+            return;
+        }
+        if valid.len() < tris.len() {
+            *triangles = take_rows(triangles, &valid);
+            report.add("approximation", "geometry",
+                format!("{where_}: removed {} zero-area triangles", tris.len() - valid.len()));
+        }
+        inconsistent_surface = inconsistent(valid.len());
+    }
+    if !inconsistent_surface && (!smooth || positive != tris.len()) {
+        return;
     }
     let mut sums = vec![[0f32; 3]; p.len()];
     for corner in 0..3 {
@@ -104,7 +170,7 @@ pub fn repair_mesh_normals(
         .collect();
     let used: Vec<bool> = length.iter().map(|&l| l > 1e-12f32).collect();
     if !used.iter().any(|&u| u) {
-        return v.clone();
+        return;
     }
     for i in 0..sums.len() {
         if used[i] {
@@ -131,18 +197,21 @@ pub fn repair_mesh_normals(
             (au[m / 2 - 1] + au[m / 2]) / 2.0
         }
     };
-    if median >= 0.6f32 {
-        return v.clone();
+    if median >= 0.6f32 && !inconsistent_surface {
+        return;
     }
     let mask: Vec<bool> = (0..sums.len())
         .map(|i| used[i] && agreement[i] < 0.6f32)
         .collect();
-    let mut result = v.clone();
     let k = ncols(normals);
     let mut nd = normals.clone();
     let es = nd.dtype.size();
     for i in 0..sums.len() {
         if mask[i] {
+            // Preserve the authored smoothing of genuinely inverted normals.
+            if inconsistent_surface && agreement[i] <= -0.8 {
+                sums[i] = n[i].map(|c| -c);
+            }
             for c in 0..3 {
                 let at = (i * k + c) * es;
                 match nd.dtype {
@@ -161,16 +230,46 @@ pub fn repair_mesh_normals(
         let pf: Vec<[f64; 3]> = p.iter().map(|x| x.map(|y| y as f64)).collect();
         let (t, _) = derive_tangents_rows(&pf, &rows_f64::<3>(&nd), &rows_f64::<2>(uv0), &tris);
         let flat: Vec<f32> = t.iter().flatten().copied().collect();
-        result.tangents = Some(NdArray::from_f32(vec![t.len(), 4], &flat));
+        v.tangents = Some(NdArray::from_f32(vec![t.len(), 4], &flat));
     }
-    result.normals = Some(nd);
+    v.normals = Some(nd);
     let cnt = mask.iter().filter(|&&m| m).count();
     report.add(
         "approximation",
         "geometry",
         format!("{where_}: repaired {cnt} source normals from face areas"),
     );
-    result
+}
+
+#[test]
+fn livery_uv_uses_authored_coordinates_and_ignores_empty_channels() {
+    let base = NdArray::from_f32(vec![3, 2], &[0.; 6]);
+    let artwork = NdArray::from_f32(vec![3, 2], &[0., 0., 1., 0., 0., 1.]);
+    let mut v = VertexData {
+        positions: NdArray::from_f32(vec![3, 3], &[0.; 9]),
+        uvs: vec![Some(base.clone()), Some(base)],
+        ..Default::default()
+    };
+    assert!(!use_livery_uv(&mut v));
+    v.uvs[1] = Some(artwork.clone());
+    assert!(use_livery_uv(&mut v));
+    assert_eq!(v.uvs[0].as_ref().unwrap().data, artwork.data);
+}
+
+#[test]
+fn reversed_normals_are_repaired_without_reversing_the_faces() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0., 0., -1.].repeat(3)));
+    let mut faces = [0, 1, 2].repeat(8);
+    faces.extend_from_slice(&[0, 1, 1]);
+    g.indices = NdArray::from_u16(vec![9, 3], &faces);
+    repair_surface(&mut g, false, &mut ConversionReport::default(), "mesh");
+    assert_eq!(tris_of(&g.indices), vec![[0, 1, 2]; 8]);
+    assert_eq!(g.vertices.normals.as_ref().unwrap().as_f64_vec(), [0., 0., 1.].repeat(3));
+    let mut report = ConversionReport::default();
+    repair_surface(&mut g, false, &mut report, "mesh");
+    assert!(report.items.is_empty());
 }
 
 /// Result of `translate_geometry`: the encoded geometry, `enc.used_bones` (a Python attribute set on the
