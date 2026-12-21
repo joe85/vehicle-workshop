@@ -127,6 +127,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         .flat_map(|(_, b)| b.iter().copied())
         .collect();
     let mut used = HashSet::new();
+    let mut reference_parts = vec![];
     for (k, kind) in ["rim", "tyre"].iter().enumerate() {
         let stem = format!("{kind}_{name}");
         let template = manifest["resources"][&stem]["reference"]
@@ -205,7 +206,11 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         put(&mut d.blocks[part].1, 8, assigned[k]);
         put(&mut d.blocks[ids].1, 0, private);
         put(&mut d.blocks[comp].1, 8, private);
-        bind_drawable(&mut d.blocks[comp].1, template, &stem, native)?;
+        let reference = native || reference_drawable(&manifest["resources"][&stem])?;
+        if reference && !native {
+            reference_parts.push(stem.clone());
+        }
+        bind_drawable(&mut d.blocks[comp].1, template, &stem, reference)?;
         refs.extend([arch as u64, comp as u64, part as u64])
     }
     let (gb, g) = d
@@ -288,7 +293,25 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
     if native {
         report["use_reference_drawables"] = json!(true);
     }
+    if !reference_parts.is_empty() {
+        report["reference_drawable_parts"] = json!(reference_parts);
+    }
     Ok(report)
+}
+
+/// A part's `use_reference_drawable` switch (absent means the generated drawable).
+fn reference_drawable(resource: &Value) -> Result<bool> {
+    match resource.get(super::assemblies::REFERENCE_DRAWABLE) {
+        None => Ok(false),
+        Some(value) => Ok(value.as_bool().ok_or("Invalid wheel drawable selection")?),
+    }
+}
+
+#[test]
+fn reference_drawable_is_opt_in_per_part() {
+    assert!(!reference_drawable(&json!({"reference": "tyre_track_002"})).unwrap());
+    assert!(reference_drawable(&json!({"use_reference_drawable": true})).unwrap());
+    assert!(reference_drawable(&json!({"use_reference_drawable": "yes"})).is_err());
 }
 
 // Measured pairs replace both group choices. Some native profiles list

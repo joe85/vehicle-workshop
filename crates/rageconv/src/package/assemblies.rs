@@ -7,6 +7,10 @@ use rageconv::{
     materials::shadergroup as sg,
     value::{Dict, NdArray, Value as V},
 };
+/// Index of the tyre in `Split::parts` and in the rim/tyre template pairs.
+const TYRE: usize = 1;
+/// Per-part `rvr-wheels.txt` key: link the native template's drawable instead of the generated one.
+pub(super) const REFERENCE_DRAWABLE: &str = "use_reference_drawable";
 struct Split {
     parts: [Vec<Geometry>; 2],
     radius: f32,
@@ -401,6 +405,12 @@ fn generate(
         let reference = reference(vi, template, k)?;
         let stem = format!("{}_{name}", ["rim", "tyre"][k]);
         report["resources"][&stem]["reference"] = json!(template);
+        // Most GTA V tyres only use the base game's shared sidewall textures, which the source
+        // does not ship. The native tyre's textures do not fit GTA V tyre UVs, so draw the
+        // native tyre itself; the fit still comes from the measured source wheel.
+        if k == TYRE && !ships_diffuse(&f, &first.parts[TYRE], &textures) {
+            report["resources"][&stem][REFERENCE_DRAWABLE] = json!(true);
+        }
         if k == 0 {
             report["resources"][&stem]["measurements"] =
                 json!([first.radius as f64, first.outer as f64, (hi - lo) as f64])
@@ -516,4 +526,60 @@ pub fn write(vi: &Path, src: &Path, name: &str, paths: &[PathBuf], folder: &Path
         serde_json::to_vec(&manifest)?,
     )?;
     Ok(())
+}
+
+/// Whether any geometry's diffuse texture is one the source ships (`textures`, keyed lowercase).
+fn ships_diffuse(
+    f: &Fragment,
+    geometries: &[Geometry],
+    textures: &BTreeMap<String, Texture>,
+) -> bool {
+    geometries.iter().any(|g| {
+        usize::try_from(g.shader_index)
+            .ok()
+            .and_then(|i| f.drawable.shaders.get(i))
+            .is_some_and(|sh| {
+                sh.params.iter().any(|p| {
+                    p.kind == "texture"
+                        && p.name.as_deref() == Some("DiffuseSampler")
+                        && p.value
+                            .get("name")
+                            .and_then(V::as_str)
+                            .is_some_and(|n| textures.contains_key(&n.to_lowercase()))
+                })
+            })
+    })
+}
+
+#[test]
+fn shared_tyre_textures_are_not_shipped_diffuse() {
+    let tyre = |diffuse: &str| {
+        let mut value = Dict::new();
+        value.set("name", V::Str(diffuse.into()));
+        let param = ShaderParam {
+            name: Some("DiffuseSampler".into()),
+            kind: "texture".into(),
+            value: V::Dict(value),
+            ..Default::default()
+        };
+        let mut f = Fragment::default();
+        f.drawable.shaders.push(Shader {
+            params: vec![param],
+            ..Default::default()
+        });
+        f
+    };
+    let geometries = [Geometry::default()];
+    let shipped: BTreeMap<_, _> = [("tyre_wall".to_string(), Texture::default())].into();
+    assert!(!ships_diffuse(
+        &tyre("vehicle_generic_tyrewallblack"),
+        &geometries,
+        &shipped
+    ));
+    assert!(ships_diffuse(&tyre("Tyre_Wall"), &geometries, &shipped));
+    let unbound = [Geometry {
+        shader_index: -1,
+        ..Default::default()
+    }];
+    assert!(!ships_diffuse(&tyre("tyre_wall"), &unbound, &shipped));
 }
