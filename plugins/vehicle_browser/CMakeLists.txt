@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.24)
+project(workshop_browser VERSION 1.1.0 LANGUAGES CXX)
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64")
+  message(FATAL_ERROR "Use the MSVC x64 toolchain")
+endif()
+
+set(VISE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../work/vise-sdk"
+    CACHE PATH "VISE 0.9.1 checkout (read-only)")
+if(NOT EXISTS "${VISE_SOURCE}/sdk/include/vise.h")
+  message(FATAL_ERROR "Set VISE_SOURCE to the VISE checkout containing sdk/include/vise.h")
+endif()
+
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(WORKSHOP_RESPAWN_TRACE "Diagnose repeat spawns with a 10-second wait after loading" OFF)
+if(WORKSHOP_RESPAWN_TRACE)
+  add_compile_definitions(WORKSHOP_RESPAWN_TRACE=1)
+endif()
+add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+add_compile_options(/W4 /permissive- /utf-8 /EHsc)
+include_directories(src "${VISE_SOURCE}/sdk/include")
+
+add_library(collection STATIC src/collection.cpp)
+target_link_libraries(collection PUBLIC ole32 shell32 windowscodecs)
+add_library(workshop-browser MODULE src/plugin.cpp src/worker.cpp src/panel.cpp src/spawn.cpp)
+target_link_libraries(workshop-browser PRIVATE collection)
+set_target_properties(workshop-browser PROPERTIES PREFIX "" SUFFIX ".asi")
+install(TARGETS workshop-browser DESTINATION .)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(check-collection tests/check.cpp)
+  target_link_libraries(check-collection PRIVATE collection)
+  add_test(NAME collection COMMAND check-collection)
+
+  # Private test double for the two dynamically resolved menu exports.
+  add_library(menu_fixture MODULE tests/menu_fixture.cpp)
+  set_target_properties(menu_fixture PROPERTIES PREFIX "" OUTPUT_NAME "vise-menu" SUFFIX ".asi"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixture")
+  add_executable(check-plugin tests/host.cpp)
+  target_include_directories(check-plugin SYSTEM PRIVATE "${VISE_SOURCE}/plugins/vise-menu/src")
+  add_dependencies(check-plugin menu_fixture workshop-browser)
+  add_test(NAME integration COMMAND check-plugin $<TARGET_FILE:menu_fixture> $<TARGET_FILE:workshop-browser>)
+endif()

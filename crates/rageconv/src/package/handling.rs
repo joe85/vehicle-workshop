@@ -5,8 +5,11 @@ pub const GROUND: &str = "rvr-ground.txt";
 pub const FLIGHT: &str = "rvr-vtol.txt";
 const NORMAL: &str = "HANDLING_TYPE_FLYING";
 const VERTICAL: &str = "HANDLING_TYPE_VERTICAL_FLYING";
-const FIELDS: [(&str, usize, usize, usize, f64, f64); 6] = [
+const FIELDS: [(&str, usize, usize, usize, f64, f64); 7] = [
     ("fMass", 65, 208, 8, 1., 200000.),
+    // VI stores the front fraction in fDriveBias (0xBD115D49). Stock
+    // fDriveBiasFront and fDriveBiasRear at offsets 100/104 are both zero.
+    ("fDriveBiasFront", 86, 528, 96, 0., 1.),
     ("fBrakeForce", 86, 528, 180, 0., 10.),
     ("fHandBrakeForce", 86, 528, 204, 0., 10.),
     ("fSteeringLock", 86, 528, 8, 0., 90.),
@@ -363,6 +366,62 @@ mod tests {
 
     #[test]
     #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn drive_bias_changes_only_the_private_driving_component() -> Result<()> {
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let name = "drive_test_gta5";
+        let donor = "banshee";
+        let models = BTreeMap::from([(name.to_owned(), donor.to_owned())]);
+        let stock = fs::read(vi.join(CATALOG))?;
+        let pool = |raw: &[u8]| {
+            let mut p = vec![vec![]];
+            let mut pos = 16 * 121;
+            for i in 0..120 {
+                let end = pos + u(raw, 12 + 16 * i) as usize;
+                p.push(raw[pos..end].to_vec());
+                pos = end.next_multiple_of(16);
+            }
+            p
+        };
+        let driving = |p: &Pools, model: &str| {
+            let head = refs(p, q(&p[62], 0), u16at(&p[62], 8))
+                .into_iter()
+                .map(|r| read(p, r, 72))
+                .find(|row| u(row, 8) == j(model))
+                .unwrap();
+            let link = components(p, &head)
+                .into_iter()
+                .find(|&r| loc(r).0 == 86)
+                .unwrap();
+            read(p, link, 528)
+        };
+        let original = driving(&pool(&stock), donor);
+        for bias in [0.0_f32, 0.375, 1.0, -0.1, 1.1] {
+            fs::write(
+                dir.join("handling.meta"),
+                format!(
+                    r#"<Item><handlingName>TEST</handlingName><fDriveBiasFront value="{bias}"/></Item>"#
+                ),
+            )?;
+            let created = create(&vi, dir, dir, donor, name, "test")?;
+            if !(0.0..=1.0).contains(&bias) {
+                assert!(created.is_none());
+                continue;
+            }
+            assert!(created.is_some());
+            let ground = BTreeMap::from([(name.to_owned(), read_json(&dir.join(GROUND))?)]);
+            let out = pool(&extend(&vi, &models, &ground, &BTreeMap::new())?);
+            assert_eq!(driving(&out, donor), original);
+            let mut expected = original.clone();
+            put(&mut expected, 96, bias.to_bits());
+            assert_eq!(driving(&out, name), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
     fn private_handling_roundtrip() -> Result<()> {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
         let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
@@ -399,7 +458,16 @@ mod tests {
                 }
             }
             assert_eq!(changed, 1);
-            register(&mut doc, &vi, &name, &t, &layout, true, true)?;
+            register(
+                &mut doc,
+                &vi,
+                &name,
+                &t,
+                &layout,
+                true,
+                true,
+                &Default::default(),
+            )?;
             // Reopen serialized blocks so the assertions also cover relocation.
             let mut out = Doc::new(doc.data.clone(), 68, 0)?;
             family::verify_private(&out, &t, &name)?;

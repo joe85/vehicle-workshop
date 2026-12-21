@@ -55,7 +55,7 @@ pub fn vehicles(runner: &Path) -> io::Result<PathBuf> {
     }
     Ok(runner.join("mods/stream/vehicles"))
 }
-fn plain(p: &Path) -> io::Result<()> {
+pub(super) fn plain(p: &Path) -> io::Result<()> {
     let m = fs::symlink_metadata(p)?;
     #[cfg(windows)]
     {

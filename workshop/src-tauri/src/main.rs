@@ -77,6 +77,7 @@ struct Vehicle {
 struct Dashboard {
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
+    browser: bool,
     manual: bool,
     packaging: bool,
     previews: bool,
@@ -269,6 +270,7 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
     cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
     Ok(Dashboard {
         launcher: setup::target(&dir),
+        browser: setup::runner(&dir).as_deref().is_some_and(setup::browser_installed),
         runner: setup::runner(&dir),
         manual: dir.join("runner-path.txt").is_file(),
         packaging: converter::binary().is_file() && references::game(&dir).is_some(),
@@ -525,6 +527,7 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
+            setup::install_browser,
             open_repository,
             updates::check_update,
             updates::install_update,

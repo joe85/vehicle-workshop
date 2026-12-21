@@ -2,6 +2,7 @@ mod document;
 mod handling;
 mod identity;
 mod install;
+mod lights;
 mod vehicle;
 mod wheels;
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
@@ -71,11 +72,11 @@ fn register(
     d: &Layout,
     private: bool,
     private_family: bool,
+    lamps: &lights::Positions,
 ) -> Result<()> {
     doc.insert(t, name, private)?;
     family::clone(doc, t, name, private_family)?;
-    doc.registry(d, name, &fs::read(vi.join(&d.registry))?);
-    Ok(())
+    doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|s| s == "isolate-identity") {
@@ -116,7 +117,7 @@ mod tests {
                 "788D5D98A03605C049A461B2037482353A51BA56EA01C92EBBD37FDEA9E8A0EB",
             ),
         ] {
-            register(&mut doc, &vi, name, t, &layouts[t], false, false)?;
+            register(&mut doc, &vi, name, t, &layouts[t], false, false, &Default::default())?;
             let report = family_graph::Graph::new(&doc)?.check(name, t)?;
             assert_eq!(report["components"], 1);
             assert_eq!(

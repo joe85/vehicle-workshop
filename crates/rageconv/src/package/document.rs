@@ -205,7 +205,13 @@ impl Doc {
             }
         }
     }
-    pub fn registry(&mut self, d: &Layout, name: &str, raw: &[u8]) {
+    pub fn registry(
+        &mut self,
+        d: &Layout,
+        name: &str,
+        raw: &[u8],
+        lamps: &lights::Positions,
+    ) -> Result<()> {
         let base = self.blocks.len() - 1;
         let private = self.root_idx != 68;
         for (k, (t, o, len, fix)) in d.blocks.iter().enumerate() {
@@ -224,6 +230,10 @@ impl Doc {
             }
             self.blocks.push((if private { d.types[k] } else { *t }, b))
         }
+        if !lamps.is_empty() {
+            let road = d.group.starts_with("cars_") || matches!(d.group.as_str(), "trucks" | "motorbikes");
+            lights::place(&mut self.blocks, base, lamps, road)?;
+        }
         for s in if private { &d.local } else { &d.structs } {
             if self.known.insert(s.0) {
                 self.schemas.push(s.clone())
@@ -234,7 +244,8 @@ impl Doc {
             refs.reverse()
         }
         self.root(&refs.map(|i| (base + i) as u64));
-        self.flush()
+        self.flush();
+        Ok(())
     }
     // Relocate only resized blocks. The root and block numbers remain stable.
     pub fn flush(&mut self) {

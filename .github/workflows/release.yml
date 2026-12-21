@@ -42,6 +42,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - uses: actions/download-artifact@v4
         with:
           name: windows-x64
@@ -56,22 +60,29 @@ jobs:
           sha256sum --check "$zip.sha256"
           unzip -tq "$zip"
           unzip -Z1 "$zip" | tr '\\' '/' > contents.txt
-          for file in vehicle-workshop.exe rageconv.exe cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
+          for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
             grep -Fx "Vehicle Workshop/$file" contents.txt
           done
           # Workshop displays this section before installing a release. Include
           # direct commits as well as changes submitted through pull requests.
-          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
-          if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$GITHUB_REF_NAME" ]]; then
-            if ! gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME" \
-              --jq '.commits[] | select(.parents | length < 2) | "- " + (.commit.message | split("\n")[0])' > changes.md; then
-              echo "::warning::Could not compare releases. Using the release description."
-              : > changes.md
+          notes="$GITHUB_WORKSPACE/docs/releases/$GITHUB_REF_NAME.md"
+          if [[ -s "$notes" ]]; then
+            cp "$notes" release.md
+          else
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+            if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$GITHUB_REF_NAME" ]]; then
+              if ! gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME" \
+                --jq '.commits[] | select(.parents | length < 2) | "- " + (.commit.message | split("\n")[0])' > changes.md; then
+                echo "::warning::Could not compare releases. Using the release description."
+                : > changes.md
+              fi
+            fi
+            if [[ -s changes.md ]]; then
+              printf "### What's new\n\n" > release.md
+              cat changes.md >> release.md
             fi
           fi
-          if [[ -s changes.md ]]; then
-            printf "### What's new\n\n" > release.md
-            cat changes.md >> release.md
+          if [[ -s release.md ]]; then
             printf "\n### About Vehicle Workshop\n\n" >> release.md
           fi
           cat >> release.md <<'NOTES'
@@ -84,7 +95,7 @@ jobs:
           2. Follow setup to locate VODKA and check VISE. Close the game and launcher before installing VISE. To return later, choose **Settings → Open setup**.
           3. In **Settings → GTA VI game files**, choose your game folder if it was not detected. Confirm that Workshop and your launcher use the same runner.
           4. Drop a trusted ZIP, 7z or RAR onto **Import vehicle**. Include matching files such as `demo.yft` and `demo.ytd`, plus optional `demo_hi.yft` and `demo_mid.yft`. For packs, select the vehicles to import.
-          5. With the game closed, open **All Vehicles**, select a model and choose **Install**. Launch the game normally and use the displayed spawn ID in VISE.
+          5. With the game closed, open **All Vehicles**, select a model and choose **Install**. Launch the game and use the spawn ID in VISE or browse **Extensions & Custom Menus → Vehicle Workshop** with the optional menu installed.
 
           **Uninstall** keeps the package for reuse. **Delete** removes the imported copy, previews and package while preserving the original archive. Conversion quality varies by model. Some vehicles may have incomplete collision or damage effects.
           NOTES

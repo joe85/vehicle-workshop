@@ -409,6 +409,8 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub door_hinges: bool,
     pub recover_physics: bool,
     pub group_draw_buckets: bool,
@@ -575,6 +577,8 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub group_draw_buckets: bool,
     pub no_panel_bounds: bool,
     pub door_hinges: bool,
@@ -602,6 +606,8 @@ impl Default for ConvertOptions {
             door_hinges: false,
             no_panel_bounds: false,
             window_movers: vec![],
+            cabin_light: None,
+            high_beams: None,
             validate: true,
             order: "canonical".into(),
             name: None,
@@ -661,6 +667,9 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
                     format!("LOD {li} model {mi}: skipped {skipped} empty geometry batches (zero vertices and indices)"));
             }
         }
+    }
+    for extra in crate::convert::extras::resolve_painted_extras(&mut g5.fragment) {
+        report.add("approximation", "extras", format!("Kept painted finish over coincident extra: {extra}"));
     }
     for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
         report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
@@ -781,6 +790,8 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         door_hinges: o.door_hinges,
         no_panel_bounds: o.no_panel_bounds,
         window_movers: o.window_movers.clone(),
+        cabin_light: o.cabin_light,
+        high_beams: o.high_beams,
         lods: o.lods.clone(),
         lod_distances: o.lod_distances.clone(),
         prune_shaders: o.prune_shaders.unwrap_or(o.lods.is_some()),
@@ -825,6 +836,12 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
     let r = crate::container::rsc8::Rsc8::parse(&stored)?;
     t_.push(("container".into(), t.elapsed().as_secs_f64()));
     let mut stats = syn.stats.clone();
+    if suffix == "_hi" {
+        let lamps = frag.drawable.skeleton.as_ref()
+            .map(|rig| crate::skeleton::derive::lamp_positions(&g5.fragment.drawable, rig))
+            .transpose()?.unwrap_or_default();
+        stats.set("lamp_positions", lamps);
+    }
     stats.set("collision_audit", frag.extras.get("collision_audit").cloned().unwrap_or(Value::None));
     if let Some(assets) = &popts.texture_assets {
         stats.set("material_audit", crate::materials::audit::inspect(&frag.drawable, assets));
@@ -1048,6 +1065,7 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
     d.set("texture_binding", st.get("texture_binding").cloned().unwrap_or("reference".into()));
     d.set("derived_bones", g("derived_bones"));
     d.set("pilot_sockets", g("pilot_sockets"));
+    d.set("lamp_positions", g("lamp_positions"));
     if let Some(Value::Dict(w)) = st.get("wheels") {
         for (k, v) in w.iter() {
             d.set(k.clone(), v.clone());
@@ -1113,6 +1131,8 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<(String, [f32; 3]
         door_hinges: a.door_hinges,
         no_panel_bounds: a.no_panel_bounds,
         window_movers,
+        cabin_light: a.cabin_light,
+        high_beams: a.high_beams,
         name: a.name.clone(),
         textures: a.textures.clone(),
         texture_binding: a.texture_binding.clone(),

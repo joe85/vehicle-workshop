@@ -30,6 +30,14 @@ You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**. Workshop can inst
 3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
+## Browse vehicles in VISE
+
+With the game and launcher closed, choose **Settings → Open setup → Install Workshop menu**. This optional plugin requires **VISE 0.9.1** with the VISE menu. If you're using an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first. Workshop leaves existing plugins in place.
+
+Open **Extensions & Custom Menus → Vehicle Workshop** in VISE. Use Left/Right on the first row to browse installed vehicles and their previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selection. Leave eight metres of open space ahead. Choose **Refresh vehicles** to rescan the list.
+
+See the [menu guide](plugins/vehicle_browser/README.md) for manual installation, controls and build instructions.
+
 ## Check for updates
 
 Workshop checks GitHub for updates in the background each time it starts. A download icon next to the version in the bottom-left corner means an update is available. Click the version and choose **View updates** to read the changelog.

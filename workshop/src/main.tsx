@@ -13,7 +13,7 @@ import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
-type Dashboard = {runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Dashboard = {browser:boolean; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
 type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
@@ -788,8 +788,14 @@ function Workshop(){
         {data.manual&&<p>Workshop will use this folder. Select the same runner in your VODKA launcher.</p>}
         {data.runner&&<>
           <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
-          {data.launcher?<p>{data.root===data.launcher?"Vehicle streaming is available.":"A custom vehicles folder is active. Review it in Settings."}</p>:<>
-            <p>Close VODKA and its launcher. Workshop will download VISE 0.9.0 from GitHub, verify it and run its installer with the VISE menu in the folder above.</p>
+          {data.launcher?<><p>{data.root===data.launcher?"Vehicle streaming is available.":"A custom vehicles folder is active. Review it in Settings."}</p>
+            <div className="setupLine"><strong>Vehicle Workshop menu</strong><span>{data.browser?"Installed":"Optional"}</span></div>
+            {data.browser?<p>In VISE, open Extensions &amp; Custom Menus → Vehicle Workshop to browse and spawn vehicles.</p>:<>
+              <p>Requires VISE 0.9.1 with the VISE menu. Close VODKA and its launcher before installing.</p>
+              <button className="outline" disabled={!!busy} onClick={()=>setupAction("Installing menu…","install_browser")}>Install Workshop menu</button>
+            </>}
+          </>:<>
+            <p>Close VODKA and its launcher. Workshop will download VISE 0.9.1 from GitHub, verify it and run its installer with the VISE menu in the folder above.</p>
             <button className="setupPrimary" disabled={!!busy} onClick={()=>setupAction("Installing VISE…","install_vise")}>Download &amp; install VISE</button>
           </>}
         </>}

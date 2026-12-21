@@ -144,6 +144,10 @@ struct Dims {
     source: &'static str,
 }
 
+pub const DISC_SOURCE: &str =
+    "GTA V fragment composite disc bound (radius = disc radius, width = 2 x margin)";
+pub const CYLINDER_SOURCE: &str = "GTA V fragment composite cylinder bound";
+
 fn bound_dims(b: &Bound) -> Option<Dims> {
     let x = &b.extras;
     let arr = |k: &str| x.get(k).and_then(|v| v.as_nd()).map(|a| a.as_f64_vec());
@@ -153,13 +157,12 @@ fn bound_dims(b: &Bound) -> Option<Dims> {
         "disc" => Some(Dims {
             radius: pymax(hi[1], hi[2]),
             width: 2.0 * x.get("margin").and_then(|v| v.as_f64()).unwrap_or(f64::NAN),
-            source:
-                "GTA V fragment composite disc bound (radius = disc radius, width = 2 x margin)",
+            source: DISC_SOURCE,
         }),
         "cylinder" => Some(Dims {
             radius: pymax(hi[1], hi[2]),
             width: hi[0] - lo[0],
-            source: "GTA V fragment composite cylinder bound",
+            source: CYLINDER_SOURCE,
         }),
         _ => None,
     }
@@ -172,15 +175,10 @@ fn tyre_geometry(drawable: Option<&Drawable>) -> Result<Option<Dict>, String> {
         return Ok(None);
     };
     let mut p: Vec<[f64; 3]> = vec![];
-    let mut parts = 0;
     for m in &l.models {
         for g in &m.geometries {
             p.extend(rows_f64::<3>(&g.vertices.positions));
-            parts += 1;
         }
-    }
-    if parts == 0 {
-        return Err("need at least one array to concatenate".into());
     }
     if p.is_empty() {
         return Ok(None);
@@ -285,9 +283,18 @@ pub fn extract_wheels(frag: &Fragment) -> Result<Value, String> {
     };
     let mut by_group: Vec<(Option<String>, Vec<usize>)> = vec![];
     for (ci, ch) in frag.children.iter().enumerate() {
-        let key = usize::try_from(ch.group_index)
-            .ok()
-            .and_then(|g| groups.get(g).cloned());
+        // Exporters often leave the physics group name empty. A wheel
+        // child's explicit bone tag then identifies its collision shape.
+        let key = bones
+            .iter()
+            .find(|b| b.tag == ch.bone_tag && b.tag != 0)
+            .map(|b| b.name.to_lowercase())
+            .filter(|name| wheel_name(name).is_some())
+            .or_else(|| {
+                usize::try_from(ch.group_index)
+                    .ok()
+                    .and_then(|g| groups.get(g).cloned())
+            });
         match by_group.iter_mut().find(|e| e.0 == key) {
             Some(e) => e.1.push(ci),
             None => by_group.push((key, vec![ci])),

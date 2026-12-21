@@ -406,6 +406,8 @@ use std::collections::{HashMap, HashSet};
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
+    pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub door_hinges: bool,
     pub recover_physics: bool,
     pub group_draw_buckets: bool,
@@ -780,7 +782,7 @@ pub fn prepare_from_gta5(
     o: &PrepareOptions,
 ) -> Result<Fragment, String> {
     use crate::convert::tank;
-    use crate::skeleton::{derive::derive_skeleton, translate::translate_skeleton};
+    use crate::skeleton::{derive::derive_with_lights, translate::translate_skeleton};
     let quartered = super::window_collision::quarter_windows(&g5.fragment);
     if quartered.is_some() {
         report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
@@ -790,11 +792,15 @@ pub fn prepare_from_gta5(
         super::recovery::recover(original, report)
     } else { None };
     let src0 = recovered.as_ref().unwrap_or(original);
-    let d5 = &src0.drawable;
+    let wipers = if o.recover_physics && !o.tank && o.derived_bones == "native" {
+        super::wipers::prepare(&src0.drawable, report)
+    } else { None };
+    let d5 = wipers.as_ref().unwrap_or(&src0.drawable);
     let reg = ShaderRegistry::load()?;
     // ---- skeleton
     let sk_in = d5.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
-    let (mut sk5, dplan) = derive_skeleton(sk_in, &o.derived_bones, Some(d5), Some(&mut *report))?;
+    let (mut sk5, dplan) = derive_with_lights(sk_in, &o.derived_bones, Some(d5), Some(&mut *report),
+        o.cabin_light.map(|lamp| lamp.position()), o.high_beams)?;
     super::window_collision::align_movers(&mut sk5, &o.window_movers, report)?;
     if o.tank && o.derived_bones == "native" {
         sk5 = tank::gunner_markers(&sk5)?;
@@ -842,10 +848,19 @@ pub fn prepare_from_gta5(
     let mut skx = Dict::new();
     skx.set("gta6", Value::Dict(sg6));
     let sk = Skeleton { bones: bones.clone(), extras: skx };
+    // Keep physics on the original joints. Only the visible brake carrier
+    // follows the non-spinning caliper sibling instead of the rotating hub.
+    let mut remap: Vec<i64> = tsk.bone_remap.iter().map(|&x| x as i64).collect();
+    for (source, target) in &dplan.caliper_meshes {
+        if let Some(index) = bones.iter().position(|b| b.name == *target) {
+            remap[*source] = index as i64;
+            report.add("info", SUB, format!("Bound {} geometry to {target}", sk_in.bones[*source].name));
+        }
+    }
     let stage = SkeletonStage {
         bones,
         skeleton: sk.clone(),
-        remap: tsk.bone_remap.iter().map(|&x| x as i64).collect(),
+        remap,
         joint_limits: Value::List(tsk.joint_limits.iter().map(|j| j.to_value()).collect()),
         derived_bones: dplan.as_dict(),
     };
@@ -966,6 +981,9 @@ pub fn prepare_from_gta5(
         let mut windowed;
         let src = if o.derived_bones == "native" {
             windowed = crate::gta6::window_collision::window_collisions(src0, report)?;
+            if o.recover_physics && !o.tank {
+                super::recovery::align_crossed_wheels(&mut windowed, &sk5, report)?;
+            }
             if o.door_hinges && !o.tank {
                 super::recovery::hinges(&mut windowed, &sk5, report)?;
             }
@@ -1398,6 +1416,9 @@ pub fn materials_and_geometry(
             );
         }
         extras.set("v_shader", plan.v_shader.as_str());
+        if let Some(source) = d5.shaders.get(index) {
+            lamp_lenses::record_lamp_inputs(source, &mat, o.available_textures.as_ref(), &mut extras)?;
+        }
         extras.set("source_material", crate::materials::audit::source(index, rec, &names, &plan, assets));
         if plan.v_shader == "vehicle_vehglass"
             && !plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("DiffuseColorTint"))
@@ -1468,16 +1489,25 @@ pub fn materials_and_geometry(
         }
     }
     let mut lens_variants: Variants = vec![];
-    let mut emitter_variants: Variants = vec![];
+    let mut emitters = lamp_lenses::RearEmitters::default();
+    let cabin = match o.cabin_light {
+        Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
+            .position(|b| b.name.eq_ignore_ascii_case("interiorlight"))
+            .map(|i| (p, i as i64)),
+        _ => None,
+    };
+    let mut cabin_variants = std::collections::HashMap::new();
     let low = |b: &crate::ir::Bone| b.name.to_lowercase();
     let stream_bones: Vec<i64> = bones
         .iter()
         .enumerate()
         .filter(|(_, b)| {
             let n = low(b);
-            ["bumper_", "door_", "taillight_", "brakelight_", "hub_"]
+            ["bumper_", "door_", "taillight_", "brakelight_", "hub_", "caliper_"]
                 .iter()
                 .any(|p| n.starts_with(p))
+                || n.starts_with("wiper_")
+                || n.starts_with("headlight_hi_")
                 || n == "steeringwheel"
                 || n == "bonnet"
                 || n == "boot"
@@ -1510,7 +1540,7 @@ pub fn materials_and_geometry(
     // A meshlet shared by a moving pane or bonnet and fixed trim cannot
     // be culled independently when the panel moves or the glass breaks.
     for (i, bone) in bones.iter().enumerate() {
-        if matches!(low(bone).as_str(), "bonnet" | "steeringwheel" | "hub_lf" | "hub_rf"
+        if low(bone).starts_with("caliper_") || matches!(low(bone).as_str(), "bonnet" | "steeringwheel" | "hub_lf" | "hub_rf"
             | "window_lf" | "window_rf" | "window_lr" | "window_rr"
             | "windscreen" | "windscreen_r") || (o.recover_physics &&
             (low(bone) == "boot" || low(bone).starts_with("window_quarter_"))) {
@@ -1522,6 +1552,23 @@ pub fn materials_and_geometry(
         .as_ref()
         .ok_or("'NoneType' object has no attribute 'bones'")?
         .bones;
+    let mut rear_lenses = if o.derived_bones == "native" {
+        lamp_lenses::RearLenses::new(d5, v5_bones, bones)
+    } else {
+        Default::default()
+    };
+    let mut emitter_remap = remap.clone();
+    if let Some(pair) = o.high_beams.filter(|_| o.derived_bones == "native") {
+        for (side, extra) in ["l", "r"].into_iter().zip(pair.emitters) {
+            let Some(name) = extra else { continue };
+            let Some(source) = v5_bones.iter().position(|b| b.name.eq_ignore_ascii_case(name)) else { continue };
+            let high = format!("headlight_hi_{side}");
+            if let Some(target) = bones.iter().position(|b| b.name == high) {
+                emitter_remap[source] = target as i64;
+                report.add("info", SUB, format!("Bound {name} emitter to {high}"));
+            }
+        }
+    }
     let mut lods: Vec<Option<Lod>> = vec![];
     for (out_slot, &li5) in sel.iter().enumerate() {
         let Some(l) = &d5.lods[li5] else {
@@ -1549,22 +1596,26 @@ pub fn materials_and_geometry(
             let lenses = SplitLenses::new(&panels, v5_bones, &shaders)?;
             let mut gi = 0usize;
             for (source_geometry, g0) in panels.into_iter().enumerate() {
+                // Only move the emitter draw. An extra can also own trim or a lens.
+                let remap = if d5.shaders.get(g0.shader_index as usize)
+                    .and_then(|s| s.name.as_deref()) == Some("vehicle_lightsemissive") {
+                    &emitter_remap
+                } else { remap };
                 for (pre1, g1) in staged(report, |r| {
                     lenses.apply(g0, v5_bones, &mut shaders, reg, &mut lens_variants, r)
                 })? {
                     report.items.extend(pre1);
                     for (pre2, g2) in staged(report, |r| {
-                        lamp_lenses::split_rear_emitter(
+                        emitters.split(
                             g1,
                             v5_bones,
                             &mut shaders,
                             reg,
-                            &mut emitter_variants,
                             r,
                         )
                     })? {
                         report.items.extend(pre2);
-                        for (pre3, g3) in staged(report, |r| {
+                        for (pre3, mut g3) in staged(report, |r| {
                             split_emblem(
                                 g2,
                                 d5,
@@ -1576,25 +1627,45 @@ pub fn materials_and_geometry(
                             )
                         })? {
                             report.items.extend(pre3);
-                            let mut ng = geometry_body(
-                                g3,
-                                gi,
-                                d5,
-                                &shaders,
-                                &primary_panels,
-                                &livery_uv,
-                                &white_modulation,
-                                &chrome_variants,
-                                remap,
-                                nb,
-                                &stream_bones,
-                                &isolate,
-                                o.preserve_skin && m.skinned,
-                                report,
-                            )?;
-                            ng.extras.set("source_geometry", source_geometry as i64);
-                            geos.push(ng);
-                            gi += 1;
+                            // Stock cars bind the reflector to interiorlight, the transparent
+                            // cover to its glass child. Only rebind the identified emitter.
+                            let mount = cabin.and_then(|(p, target)| {
+                                let q = crate::skeleton::derive::cabin_emitter(d5, &g3)?;
+                                (0..3).all(|k| (q[k]-p[k]).abs() < 0.005).then_some(target)
+                            });
+                            if mount.is_some() {
+                                let si = g3.shader_index;
+                                if let std::collections::hash_map::Entry::Vacant(e) = cabin_variants.entry(si) {
+                                    let variant = lamp_lenses::reflector(&shaders[si as usize], reg)?;
+                                    e.insert(shaders.len() as i64);
+                                    shaders.push(variant);
+                                }
+                                g3.shader_index = cabin_variants[&si];
+                                g3.vertices.colors.clear();
+                                report.add("info", SUB, "Bound ceiling reflector to interiorlight");
+                            }
+                            for (part, glass) in rear_lenses.bind(g3, v5_bones, &mut shaders, reg, report)? {
+                                let mut ng = geometry_body(
+                                    part,
+                                    gi,
+                                    d5,
+                                    &shaders,
+                                    &primary_panels,
+                                    &livery_uv,
+                                    &white_modulation,
+                                    &chrome_variants,
+                                    remap,
+                                    glass.or(mount),
+                                    nb,
+                                    &stream_bones,
+                                    &isolate,
+                                    o.preserve_skin && m.skinned,
+                                    report,
+                                )?;
+                                ng.extras.set("source_geometry", source_geometry as i64);
+                                geos.push(ng);
+                                gi += 1;
+                            }
                         }
                     }
                 }
@@ -1619,6 +1690,9 @@ pub fn materials_and_geometry(
                 },
                 extras,
             });
+        }
+        if !o.lowest_detail && v5_bones.iter().any(|b| b.name == "wiper_arm_lf_mover" && b.extras.get("derived").is_some()) {
+            super::wipers::add_mask(d5, l, &mut models, &mut shaders, skel, reg, report)?;
         }
         lods.push(Some(Lod {
             models,
@@ -1742,6 +1816,7 @@ fn geometry_body(
     white_modulation: &HashSet<i64>,
     chrome_variants: &[(i64, i64)],
     remap: &[i64],
+    mount: Option<i64>,
     nb: i64,
     stream_bones: &[i64],
     isolate: &[i64],
@@ -1784,7 +1859,7 @@ fn geometry_body(
         g.vertices = fill_missing(&g.vertices, &g.indices, h, report, &where_, None);
     }
     let bmap: Option<Vec<i64>> = match &g.bone_palette {
-        Some(p) if !p.is_empty() => Some(p.iter().map(|&b| remap[b as usize]).collect()),
+        Some(p) if !p.is_empty() => Some(p.iter().map(|&b| mount.unwrap_or_else(|| remap[b as usize])).collect()),
         _ => None,
     };
     let need8 = sh_hash
