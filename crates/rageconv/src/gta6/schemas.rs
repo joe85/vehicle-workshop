@@ -45,14 +45,43 @@ const FRAG_DRAWABLE_FIELDS: &[(usize, &str, &str)] = &[
 
 pub static FRAG_DRAWABLE: LazyLock<Schema> = LazyLock::new(|| s("fragDrawable", 0x110, FRAG_DRAWABLE_FIELDS));
 
+/// Size of the root drawable of a standalone wheel resource (`rim_*.zdr` / `tyre_*.zdr`).
+///
+/// The 1.0.2.1 title places this object with a constructor that fixes up pointer members at +0xC0, +0xC8,
+/// +0xD0 and +0xD8, and every stock wheel drawable (references/1.0.2.1/wheels/*.zdr) is 0xF0 bytes, with
+/// +0xC0..+0xD8 null, 0xF at +0xE0 and the next block at +0xF0. At 0xD0 bytes the page map landed at +0xD0,
+/// so the title read its page counts (1 CPU, 2 GPU = 0x201) as the pointer at +0xD8 and stopped on the
+/// pointer-fixup assertion when the wheel streamed in.
+pub const WHEEL_DRAWABLE_SIZE: usize = 0xF0;
+/// Value of the u32 at +0xE0 in every stock 1.0.2.1 wheel drawable.
+pub const WHEEL_DRAWABLE_E0: i128 = 0xF;
+
 pub static WHEEL_DRAWABLE: LazyLock<Schema> = LazyLock::new(|| {
-    let f: Vec<(usize, &str, &str)> = FRAG_DRAWABLE_FIELDS
+    let mut f: Vec<(usize, &str, &str)> = FRAG_DRAWABLE_FIELDS
         .iter()
         .filter(|(o, _, _)| *o < 0xd0)
         .map(|&(o, n, t)| if o == 8 { (o, "page_map", "ptr") } else { (o, n, t) })
         .collect();
-    s("WheelDrawable", 0xd0, &f)
+    f.extend_from_slice(&[
+        (0xD0, "unk_d0", "optr"), (0xD8, "unk_d8", "optr"), (0xE0, "unk_e0", "u32"), (0xE4, "unk_e4", "u32"),
+        (0xE8, "unk_e8", "u64"),
+    ]);
+    s("WheelDrawable", WHEEL_DRAWABLE_SIZE, &f)
 });
+
+#[cfg(test)]
+mod wheel_drawable_tests {
+    use super::*;
+
+    #[test]
+    fn wheel_drawable_covers_the_title_pointer_members() {
+        assert_eq!(WHEEL_DRAWABLE.size, WHEEL_DRAWABLE_SIZE);
+        for name in ["unk_c0", "unk_c8", "unk_d0", "unk_d8"] {
+            assert!(WHEEL_DRAWABLE.idx(name).is_some(), "WheelDrawable lacks {name}");
+        }
+        assert!(WHEEL_DRAWABLE.idx("unk_e0").is_some());
+    }
+}
 
 pub static SHADER_GROUP: LazyLock<Schema> = LazyLock::new(|| {
     s("ShaderGroup", 0x40, &[

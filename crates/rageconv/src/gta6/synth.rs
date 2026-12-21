@@ -1553,6 +1553,7 @@ impl<'r> Gta6Synthesizer<'r> {
                 ("lod_dist", FV::floats(&dist)),
                 ("render_mask", FV::List(masks.iter().map(|&m| FV::Int(m)).collect())),
                 ("name", r(nm)), ("geometry_table",r(table)), ("level_word",FV::Int(0x103)),
+                ("unk_e0", FV::Int(S::WHEEL_DRAWABLE_E0)),
             ])));
         }
         let skel = self.add(cstr("skel", 0));
