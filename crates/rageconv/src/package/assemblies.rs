@@ -178,7 +178,8 @@ fn reference(vi: &Path, stem: &str, k: usize) -> Result<Reference> {
     let s = &group.shaders[0];
     let mut sh = Shader {
         name_hash: s.name_hash,
-        draw_bucket: s.draw_bucket,
+        // Every native wheel material sets the flag bit; without it the wheels are not drawn.
+        draw_bucket: s.encoded_draw_bucket(),
         ..Default::default()
     };
     sh.extras
