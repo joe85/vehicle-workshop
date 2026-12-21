@@ -593,7 +593,7 @@ function Workshop(){
     </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
       <h2>Settings</h2>
       <Updates updates={updates} busy={!!busy} queued={queue.length>0} run={run}/>
-      <article><h3>VODKA and VISE</h3><p>{data?.runner?data.launcher?"VISE detected":"VISE unavailable":"VODKA folder needed"}</p>
+      <article><h3>Runner and VISE</h3><p>{data?.runner?data.launcher?"VISE detected":"VISE unavailable":"Runner folder needed"}</p>
         <code>{data?.runner}</code>
         <button className="outline" disabled={!!busy} onClick={()=>{setSetupError("");welcome.current?.showModal()}}>Open setup</button>
       </article>
@@ -616,7 +616,7 @@ function Workshop(){
       <article><label className="motionSetting"><input type="checkbox" checked={motion}
         onChange={e=>{setMotion(e.target.checked);localStorage.setItem("workshop.motion",e.target.checked?"on":"off")}}/>
         Animate vehicle previews</label></article>
-      <article><h3>VISE vehicles folder</h3><p>{data?.launcher===data?.root?data?.manual?"Using the selected VODKA installation.":"Using your regular VODKA launcher.":data?.launcher?"Custom folder active. VODKA vehicles folder is "+data.launcher:"Regular launcher unavailable. Check VODKA and the VISE streaming plugin."}</p>
+      <article><h3>VISE vehicles folder</h3><p>{data?.launcher===data?.root?data?.manual?"Using the selected runner folder.":"Using your launcher settings.":data?.launcher?"Custom folder active. Launcher vehicles folder is "+data.launcher:"Check the runner folder and the VISE streaming plugin."}</p>
         <code>{data?.root}</code><button className="outline" onClick={()=>run("Choosing folder",async()=>{await invoke("choose",{folder:true});await refresh()})}><FolderOpen size={18}/>Choose folder</button>
         {data?.launcher && data.root!==data.launcher && <button className="outline" disabled={!!busy} onClick={()=>run("Detecting launcher",async()=>{await invoke("use_launcher");await refresh()})}>Use regular launcher</button>}
       </article>
@@ -629,8 +629,8 @@ function Workshop(){
           if(count!==null){
             const current=await refresh()
             if(current.root!==data.root||current.cars.filter(c=>c.installed).length<count)throw new Error("Check Installed vehicles to confirm this collection.")
-            setCollection("Installed "+count+" vehicles. Start VODKA normally.")
-            setSuccess(count+" vehicles installed in VODKA")
+            setCollection("Installed "+count+" vehicles. Start the game normally.")
+            setSuccess(count+" vehicles installed")
           }
         })}>Install collection</button>
         {collection&&<p role="status">{collection}</p>}
@@ -779,17 +779,17 @@ function Workshop(){
       <p>Get ready to bring your vehicles into GTA VI.</p></header>
     <article>
       {!data?<p>Checking your installation…</p>:<>
-        <div className="setupLine"><strong>VODKA</strong><span>{data.runner?data.manual?"Selected":"Detected":"Folder needed"}</span></div>
-        {data.runner?<code>{data.runner}</code>:<p>Choose the installation folder containing vodka.exe.</p>}
+        <div className="setupLine"><strong>VODKA or VIctory Suspect</strong><span>{data.runner?data.manual?"Selected":"Detected":"Folder needed"}</span></div>
+        {data.runner?<code>{data.runner}</code>:<p>Choose the installation folder containing vodka.exe or victory-suspect.exe.</p>}
         <div className="setupActions">
-          <button className="outline" disabled={!!busy} onClick={()=>setupAction("Choosing folder…","choose_runner")}><FolderOpen size={17}/>{data.runner?"Change folder":"Locate VODKA"}</button>
+          <button className="outline" disabled={!!busy} onClick={()=>setupAction("Choosing folder…","choose_runner")}><FolderOpen size={17}/>{data.runner?"Change folder":"Locate runner"}</button>
           {data.manual&&<button disabled={!!busy} onClick={()=>setupAction("Detecting…","use_launcher")}>Use launcher settings</button>}
         </div>
-        {data.manual&&<p>Workshop will use this folder. Select the same runner in your VODKA launcher.</p>}
+        {data.manual&&<p>Workshop will use this folder. Select the same runner in your launcher.</p>}
         {data.runner&&<>
           <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
           {data.launcher?<p>{data.root===data.launcher?"Vehicle streaming is available.":"A custom vehicles folder is active. Review it in Settings."}</p>:<>
-            <p>Close VODKA and its launcher. Workshop will download VISE 0.9.0 from GitHub, verify it and run its installer with the VISE menu in the folder above.</p>
+            <p>Close the game and its launcher. Workshop will download VISE 0.9.0 from GitHub, verify it and run its installer with the VISE menu in the folder above.</p>
             <button className="setupPrimary" disabled={!!busy} onClick={()=>setupAction("Installing VISE…","install_vise")}>Download &amp; install VISE</button>
           </>}
         </>}

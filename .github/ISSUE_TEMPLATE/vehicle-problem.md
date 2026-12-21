@@ -15,4 +15,4 @@ about: Report a problem importing, installing or using a vehicle.
 **Other observations**
 
 
-**VODKA version**
+**Runner and version (VODKA or VIctory Suspect)**

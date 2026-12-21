@@ -10,7 +10,8 @@ const BUNDLE: &str = "VISE-Runner-Bundle-0.9.0-windows-x64";
 const SHA256: &str = "267dc614118ade7307a99246eaee01c975920d6eba5134f08eb2efddff7bce6d";
 
 fn valid(folder: &Path) -> bool {
-    folder.is_absolute() && folder.join("vodka.exe").is_file()
+    folder.is_absolute()
+        && (folder.join("vodka.exe").is_file() || folder.join(launcher::SUSPECT_EXE).is_file())
 }
 pub fn runner(dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(dir.join("runner-path.txt")) {
@@ -31,12 +32,12 @@ pub fn clear_manual(dir: &Path) -> Result<()> {
 #[tauri::command]
 pub(super) async fn choose_runner(app: tauri::AppHandle) -> Result<()> {
     if let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("Choose the VODKA folder containing vodka.exe")
+        .set_title("Choose the folder containing vodka.exe or victory-suspect.exe")
         .pick_folder()
         .await
     {
         if !valid(folder.path()) {
-            return Err("Choose the folder containing vodka.exe.".into());
+            return Err("Choose the folder containing vodka.exe or victory-suspect.exe.".into());
         }
         let dir = data(&app)?;
         fs::write(
@@ -87,7 +88,7 @@ pub(super) fn system(program: &str) -> Result<Command> {
 }
 fn check_target(dir: &Path, folder: &Path) -> Result<()> {
     if runner(dir).as_deref() != Some(folder) || !valid(folder) {
-        return Err("VODKA folder changed. Select the runner folder again.".into());
+        return Err("Runner folder changed. Select the runner folder again.".into());
     }
     if launcher::vehicles(folder).is_ok() {
         return Err("VISE is already installed. Refresh setup.".into());
@@ -201,6 +202,22 @@ mod tests {
         assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
         assert!(check_target(dir, dir).is_err());
     }
+    #[test]
+    fn accepts_a_manually_selected_suspect_build() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        fs::write(dir.join("runner-path.txt"), dir.to_str().unwrap()).unwrap();
+        fs::write(dir.join("VIctory-Suspect-Launcher.exe"), "").unwrap();
+        assert!(runner(dir).is_none());
+        fs::write(dir.join("victory-suspect.exe"), "").unwrap();
+        assert_eq!(runner(dir).as_deref(), Some(dir));
+        assert!(target(dir).is_none());
+        fs::create_dir(dir.join("plugins")).unwrap();
+        fs::write(dir.join("vise_core.dll"), "").unwrap();
+        fs::write(dir.join("plugins/vise-vfs.asi"), "").unwrap();
+        assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
+    }
+
     #[test]
     fn rejects_corrupt_download_before_extraction() {
         let t = tempfile::tempdir().unwrap();
