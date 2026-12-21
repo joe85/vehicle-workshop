@@ -665,6 +665,10 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
     for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
         report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
     }
+    for j in crate::convert::chunks::join_chunked_geometries(&mut g5.fragment)? {
+        report.add("info", "geometry", format!(
+            "LOD {} model {}: joined exporter-split body geometries ({} -> {})", j.lod, j.model, j.before, j.after));
+    }
     let t = Instant::now();
     let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
     // Match gallery precedence. A YTD overrides a same-named drawable texture.

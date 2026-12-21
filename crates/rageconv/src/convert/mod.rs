@@ -1,4 +1,5 @@
 //! Port of rageconv/convert/.
+pub mod chunks;
 pub mod extras;
 pub mod geometry;
 pub mod gunship;
