@@ -273,6 +273,22 @@ pyobj! {
     }
 }
 
+impl MaterialPlan {
+    /// Palette paint using the game's neutral base. An imported texture with
+    /// the same name has a texture action and must keep its authored inputs.
+    pub(crate) fn native_paint_base(&self) -> bool {
+        self.v_shader.starts_with("vehicle_paint")
+            && self.actions.iter().any(|a| {
+                a.action == "native"
+                    && (a.source.eq_ignore_ascii_case("DiffuseTex")
+                        || a.source.eq_ignore_ascii_case("DiffuseSampler"))
+                    && a.source_value.as_str().is_some_and(|name| {
+                        name.eq_ignore_ascii_case("vehicle_generic_smallspecmap")
+                    })
+            })
+    }
+}
+
 impl ParamAction {
     /// Python `source_value` as a list of floats (value parameters), else None.
     pub fn source_floats(&self) -> Option<Vec<f64>> {

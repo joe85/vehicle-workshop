@@ -124,6 +124,13 @@ pub(crate) fn apply(
     let name = if supplied {
         details.set("method", "source map");
         source
+    } else if slots == PANEL && plan.native_paint_base() {
+        // The preview's R/G intensity and smoothness encoding isn't verified
+        // for layered paint. Replacing both native maps can black out the
+        // runtime palette. Keep the source scalars in the audit for now.
+        details.set("method", "native panel finish");
+        extras.set("finish", Value::Dict(details));
+        return Ok(());
     } else if let (Some(intensity), Some(falloff)) =
         (scalar(plan, "SpecularColor"), scalar(plan, "Specular"))
     {
@@ -274,15 +281,111 @@ mod tests {
         }
     }
     #[test]
-    fn finish_survives_shader_selection_and_reuses_linear_textures() {
+    fn palette_paint_keeps_native_maps_when_only_scalars_are_available() {
+        let reg = ShaderRegistry::load().unwrap();
+        for target in ["standard_vehicle_2lyr", "standard_vehicle_2lyr_lod"] {
+            for (shader, strength, exponent) in
+                [("vehicle_paint1", 0.5, 180.), ("vehicle_paint3", 0., 50.)]
+            {
+                let mut mat = reg.instantiate(target, None).unwrap();
+                crate::materials::mapping::_panel_defaults(&mut mat).unwrap();
+                let before = mat.textures.clone();
+                let mut src = plan(strength, exponent);
+                src.v_shader = shader.into();
+                src.actions.push(ParamAction {
+                    source: "DiffuseTex".into(),
+                    action: "native".into(),
+                    source_value: "vehicle_generic_smallspecmap".into(),
+                    ..Default::default()
+                });
+                src.actions.push(ParamAction {
+                    source: "SpecularTex".into(),
+                    source_value: "vehicle_generic_smallspecmap".into(),
+                    ..Default::default()
+                });
+                let mut generated = Vec::new();
+                let mut extras = Dict::new();
+                apply(
+                    &mut src,
+                    &mut mat,
+                    "test",
+                    &HashMap::new(),
+                    &mut generated,
+                    &mut extras,
+                )
+                .unwrap();
+                assert_eq!(mat.textures, before);
+                assert!(generated.is_empty());
+                assert_eq!(src.unsupported.len(), 2);
+                let finish = extras.get("finish").unwrap();
+                assert_eq!(
+                    finish.get("method").and_then(Value::as_str),
+                    Some("native panel finish")
+                );
+                assert!(finish.get("binding").is_none());
+            }
+        }
+    }
+    #[test]
+    fn supplied_panel_inputs_keep_their_finish() {
+        let reg = ShaderRegistry::load().unwrap();
+        for (base, has_map) in [("native", true), ("texture", false), ("texture", true)] {
+            let mut mat = reg.instantiate("standard_vehicle_2lyr", None).unwrap();
+            crate::materials::mapping::_panel_defaults(&mut mat).unwrap();
+            let mut src = plan(0.5, 180.);
+            src.actions.push(ParamAction {
+                source: "DiffuseSampler".into(),
+                action: base.into(),
+                source_value: "vehicle_generic_smallspecmap".into(),
+                ..Default::default()
+            });
+            src.actions.push(ParamAction {
+                source: "SpecularTex".into(),
+                source_value: "metal".into(),
+                ..Default::default()
+            });
+            let mut assets = HashMap::new();
+            if has_map {
+                assets.insert("metal".into(), Texture::default());
+            }
+            if base == "texture" {
+                assets.insert("vehicle_generic_smallspecmap".into(), Texture::default());
+            }
+            let mut generated = Vec::new();
+            apply(
+                &mut src,
+                &mut mat,
+                "test",
+                &assets,
+                &mut generated,
+                &mut Dict::new(),
+            )
+            .unwrap();
+            assert_eq!(generated.len(), usize::from(!has_map));
+            for slot in PANEL {
+                let binding = mat
+                    .texture(slot)
+                    .unwrap()
+                    .unwrap()
+                    .get("source_texture")
+                    .and_then(Value::as_str);
+                assert_eq!(
+                    binding,
+                    if has_map {
+                        Some("metal")
+                    } else {
+                        generated[0].name.as_deref()
+                    }
+                );
+            }
+        }
+    }
+    #[test]
+    fn single_layer_materials_reuse_linear_textures() {
         let reg = ShaderRegistry::load().unwrap();
         let mut generated = Vec::new();
-        for target in [
-            "standard_vehicle",
-            "standard_vehicle_2lyr",
-            "standard_vehicle_2lyr_lod",
-        ] {
-            let mut mat = reg.instantiate(target, None).unwrap();
+        for _ in 0..2 {
+            let mut mat = reg.instantiate("standard_vehicle", None).unwrap();
             let mut src = plan(0.6, 80.);
             apply(
                 &mut src,
@@ -298,21 +401,14 @@ mod tests {
             let texture = &generated[0];
             assert_eq!(texture.dxgi_format, 71);
             assert_eq!(texture.mips[0][..2], endpoint(0.6, 80.).to_le_bytes());
-            let slots: &[u32] = if target == "standard_vehicle" {
-                &[SPEC]
-            } else {
-                &PANEL
-            };
-            for slot in slots {
-                assert_eq!(
-                    mat.texture(*slot)
-                        .unwrap()
-                        .unwrap()
-                        .get("source_texture")
-                        .and_then(Value::as_str),
-                    texture.name.as_deref()
-                );
-            }
+            assert_eq!(
+                mat.texture(SPEC)
+                    .unwrap()
+                    .unwrap()
+                    .get("source_texture")
+                    .and_then(Value::as_str),
+                texture.name.as_deref()
+            );
         }
     }
     #[test]

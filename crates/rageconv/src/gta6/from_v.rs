@@ -448,6 +448,111 @@ fn decode_rgba_bytes(data: &[u8], w: i64, h: i64, fmt: i64) -> Result<Vec<u8>, S
         .map_err(|e| format!("{e:?}"))
 }
 
+// A fully transparent livery adds no colour. Only flatten it when we can
+// read the complete surface, so missing assets or partial decals stay layered.
+fn empty_livery(tex: &Texture) -> bool {
+    let Some(data) = tex.mips.first() else { return false };
+    let Some(pixels) = tex.width.checked_mul(tex.height) else { return false };
+    if tex.width <= 0 || tex.height <= 0 || pixels > 4096 * 4096 {
+        return false;
+    }
+    decode_rgba_bytes(data, tex.width, tex.height, tex.dxgi_format).is_ok_and(|rgba| {
+        rgba.len() == pixels as usize * 4 && rgba.chunks_exact(4).all(|p| p[3] == 0)
+    })
+}
+
+#[test]
+fn only_completely_transparent_liveries_allow_fixed_paint() {
+    let mut tex = Texture {
+        width: 2,
+        height: 1,
+        dxgi_format: 28,
+        mips: vec![vec![255, 255, 255, 0, 0, 0, 0, 0]],
+        ..Default::default()
+    };
+    assert!(empty_livery(&tex));
+    for alpha in [1, 128, 255] {
+        tex.mips[0][7] = alpha;
+        assert!(!empty_livery(&tex));
+    }
+    tex.dxgi_format = -1;
+    assert!(!empty_livery(&tex));
+    tex.mips.clear();
+    assert!(!empty_livery(&tex));
+}
+
+fn fixed_paint_eligible(
+    plan: &MaterialPlan,
+    shader: Option<&Shader>,
+    assets: Option<&HashMap<String, Texture>>,
+) -> bool {
+    if !plan.native_paint_base() {
+        return false;
+    }
+    match plan.v_shader.as_str() {
+        "vehicle_paint1" => true,
+        "vehicle_paint3" => {
+            // Keep authored detail maps on their original layered material.
+            if plan.actions.iter().any(|a| {
+                (a.source.eq_ignore_ascii_case("BumpTex") || a.source.eq_ignore_ascii_case("SpecularTex"))
+                    && a.source_value.as_str().is_some_and(|name| {
+                        assets.is_some_and(|a| a.contains_key(&name.to_ascii_lowercase()))
+                    })
+            }) {
+                return false;
+            }
+            shader
+                .and_then(|s| s.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler2")))
+                .and_then(|p| p.value.get("name")?.as_str())
+                .and_then(|name| assets?.get(&name.to_ascii_lowercase()))
+                .is_some_and(empty_livery)
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn fixed_paint_requires_a_known_empty_overlay_and_no_local_detail_map() {
+    use mapping::ParamAction;
+    let mut plan = MaterialPlan {
+        v_shader: "vehicle_paint3".into(),
+        ..Default::default()
+    };
+    plan.actions.push(ParamAction {
+        source: "DiffuseTex".into(),
+        action: "native".into(),
+        source_value: "vehicle_generic_smallspecmap".into(),
+        ..Default::default()
+    });
+    let mut reference = Dict::new();
+    reference.set("name", "Overlay");
+    let mut shader = Shader::default();
+    shader.params.push(crate::ir::ShaderParam {
+        name: Some("DiffuseSampler2".into()),
+        value: Value::Dict(reference),
+        ..Default::default()
+    });
+    let tex = Texture {
+        width: 1,
+        height: 1,
+        dxgi_format: 28,
+        mips: vec![vec![255, 255, 255, 0]],
+        ..Default::default()
+    };
+    let assets = HashMap::from([("overlay".into(), tex), ("detail".into(), Texture::default())]);
+    assert!(!fixed_paint_eligible(&plan, Some(&shader), None));
+    assert!(fixed_paint_eligible(&plan, Some(&shader), Some(&assets)));
+    for name in ["BumpTex", "SpecularTex"] {
+        plan.actions.push(ParamAction {
+            source: name.into(),
+            source_value: "detail".into(),
+            ..Default::default()
+        });
+        assert!(!fixed_paint_eligible(&plan, Some(&shader), Some(&assets)));
+        plan.actions.pop();
+    }
+}
+
 fn has_list_prefix(plan: &MaterialPlan, prefix: [f64; 3]) -> bool {
     plan.actions.iter().any(|a| {
         a.source.to_lowercase() == "diffusecolor"
@@ -1202,12 +1307,8 @@ pub fn materials_and_geometry(
                 None
             };
             let swatch = swatch.filter(|_| {
-                plan.v_shader == "vehicle_paint1" && reg.contains("standard_vehicle")
-                    && plan.actions.iter().any(|a| {
-                        matches!(a.source.to_lowercase().as_str(), "diffusesampler" | "diffusetex")
-                            && a.action == "native"
-                            && a.source_value.as_str().is_some_and(|v| v.eq_ignore_ascii_case("vehicle_generic_smallspecmap"))
-                    })
+                reg.contains("standard_vehicle")
+                    && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)
             });
             if let Some((name, key, hash)) = swatch {
                 let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
