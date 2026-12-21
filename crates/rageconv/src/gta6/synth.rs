@@ -1425,7 +1425,21 @@ impl<'r> Gta6Synthesizer<'r> {
         let mut all_boxes: Vec<Box3> = vec![];
         let mut dist = [9998.0f64; 4];
         let mut masks = [0i128; 4];
-        for (li, lod) in d.lods.iter().take(4).enumerate() {
+        // Leave no empty LOD slot after a filled one. The 1.0.2.1 title draws the level it is handed
+        // without an empty-check (game code +0x5575bae, crashing ~15-30 m from the vehicle), so fill
+        // each gap with a copy of the level before it. Wheel drawables only have high and medium slots.
+        let slots = if wheel.is_some() { 2 } else { 4 };
+        let mut padded: Vec<Option<crate::ir::Lod>> = d.lods.iter().take(4).cloned().collect();
+        padded.resize(4, None);
+        for i in 1..slots {
+            if padded[i].is_none() {
+                if let Some(mut c) = padded[i - 1].clone() {
+                    c.distance = 9998.0;
+                    padded[i] = Some(c);
+                }
+            }
+        }
+        for (li, lod) in padded.iter().enumerate() {
             let Some(lod) = lod else {
                 lod_nodes.push(None);
                 continue;
