@@ -117,12 +117,22 @@ fn unarmed_planes_keep_the_declared_cockpit_over_a_closer_wheel_match() {
     assert_eq!(plane_fit(airliner, j(cockpit), true, true), Some(false));
 }
 
+pub(super) const PLANE: u32 = 1;
+
+#[derive(Default)]
+pub(super) struct Fit {
+    plane: bool,
+    enclosed: bool,
+    cabin: Option<rageconv::skeleton::derive::CabinLight>,
+    front: lights::Positions,
+}
+
 pub(super) fn select(
     vi: &Path,
     source: &Path,
     base: &str,
     layouts: &BTreeMap<String, Layout>,
-) -> Result<(String, String, bool, Option<rageconv::skeleton::derive::CabinLight>, lights::Positions)> {
+) -> Result<(String, String, Fit)> {
     let src = source.join(format!("{base}_hi.yft"));
     let input = rageconv::gta5::read_yft(if src.is_file() {
         src
@@ -182,7 +192,7 @@ pub(super) fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), get("handlingId").into(), false, None, front()?));
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { front: front()?, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -200,7 +210,7 @@ pub(super) fn select(
             "seat_dside_f",
         ]) && !has("prop_3_fast")
         {
-            return Ok(("216cstreamer".into(), id, false, None, Default::default()));
+            return Ok(("216cstreamer".into(), id, Fit { plane: true, ..Fit::default() }));
         }
         return Err("Unsupported propeller layout".into());
     }
@@ -208,11 +218,11 @@ pub(super) fn select(
     let ski = has("handlebars") || flags("FLAG_IS_JETSKI") || get("layout") == "LAYOUT_BOAT_JETSKI";
     let kind = match ty {
         "CAR" => 0,
-        "PLANE" => 1,
+        "PLANE" => PLANE,
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, false, None, front()?)),
+        _ => return Ok(("banshee".into(), id, Fit { front: front()?, ..Fit::default() })),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -337,7 +347,7 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
-    Ok((template, id, enclosed, cabin, front))
+    Ok((template, id, Fit { plane: kind == PLANE, enclosed, cabin, front }))
 }
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
     identity_with_fit(vi, d, t, name, &Default::default(), None)
@@ -393,7 +403,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, enclosed, cabin, front) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
     let d = &layouts[&t];
     if !tune.is_empty() && !d.group.starts_with("cars_") {
         return Err("Only imported cars can be tuned".into());
@@ -506,7 +516,11 @@ pub fn build(
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     let marine = d.group.starts_with("boats_");
-    if t == "216cstreamer" || (!marine && d.group != "flyers" && t != "lazer") {
+    // Plane donors span both flyers and military. Keep the selected airframe
+    // and only override its handling when the import supplies both modes.
+    if plane {
+        handling::flight(source, &folder, &id)?;
+    } else if !marine && d.group != "flyers" {
         if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, d.group.starts_with("cars_"), tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
@@ -530,6 +544,8 @@ pub fn build(
     }
     if handling == "private" {
         ini.push_str("family_handling = private\n");
+    } else if plane && folder.join(handling::FLIGHT).is_file() {
+        ini.push_str("family_handling = flight\n");
     }
     ini.push_str("\n[files]\n");
     for (f, hash) in files {

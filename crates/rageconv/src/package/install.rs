@@ -187,8 +187,8 @@ fn generate(
                 values.insert(n.clone(), serde_json::from_slice(&bytes)?);
             }
         }
-        // Old packages keep their original registration when another car
-        // is installed. Only newly prepared ground packages opt in.
+        // Only rebuilt packages opt into rekeying their configuration and
+        // profile records. Aircraft use the handling catalog without a private AI file.
         let ini = fs::read_to_string(p.join("rvr-package.ini"))?;
         let option = |key: &str, value: &str| {
             ini.lines()
@@ -204,6 +204,13 @@ fn generate(
             handling::verify_ai(ai.get(16..).ok_or("Missing AI payload")?, n)?;
             private_families.push((n, t));
         }
+        let flight_family = option("family_handling", "flight") && flights.contains_key(n);
+        if flights.contains_key(n)
+            && (ground.contains_key(n)
+                || !d.model(t).is_some_and(|(_, row)| u(row, 560) == vehicle::PLANE))
+        {
+            return Err(format!("Unexpected flight handling family for {n}").into());
+        }
         let lamps = lights::from_manifest(&ini)?;
         register(
             &mut d,
@@ -212,10 +219,13 @@ fn generate(
             t,
             &layouts[t],
             ground.contains_key(n) || flights.contains_key(n),
-            private_family,
+            private_family || flight_family,
             &lamps,
         )?;
         report["records"][n] = json!({"template":t});
+        if flight_family {
+            report["records"][n]["family_handling"] = json!("flight");
+        }
         if option("aircraft_entries", "right_left") {
             let key = transport::register_layout(&mut d, n, t)?;
             report["records"][n]["aircraft_layout"] = json!(key);
@@ -268,6 +278,9 @@ fn generate(
         let graph = family_graph::Graph::new(&serialized)?;
         for (name, template) in models {
             report["records"][name]["configuration"] = graph.check(name, template)?;
+            if report["records"][name]["family_handling"] == "flight" {
+                family::verify_links(&serialized, template, name)?;
+            }
         }
         for (name, template) in private_families {
             family::verify_private(&serialized, template, name)?;
