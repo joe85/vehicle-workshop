@@ -152,7 +152,7 @@ fn parse_xml(data: &[u8]) -> Option<Element> {
     Some(Element::from_node(doc.root_element()))
 }
 
-pub fn model_entry(folder: &Path, filename: &str, model: &str) -> Option<Element> {
+pub(crate) fn meta_root(folder: &Path, filename: &str) -> Option<Element> {
     let path = folder.join(filename);
     let meta = std::fs::metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > 8_000_000 {
@@ -166,7 +166,11 @@ pub fn model_entry(folder: &Path, filename: &str, model: &str) -> Option<Element
     {
         return None;
     }
-    let root = parse_xml(&data)?;
+    parse_xml(&data)
+}
+
+pub fn model_entry(folder: &Path, filename: &str, model: &str) -> Option<Element> {
+    let root = meta_root(folder, filename)?;
     let m = model.to_lowercase();
     root.iter("Item")
         .into_iter()

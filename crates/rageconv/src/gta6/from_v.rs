@@ -406,6 +406,7 @@ use std::collections::{HashMap, HashSet};
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
+    pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub door_hinges: bool,
@@ -806,6 +807,10 @@ pub fn prepare_from_gta5(
         sk5 = tank::gunner_markers(&sk5)?;
     }
     let mut tsk = translate_skeleton(&sk5, d5.extras.get("joints"), Some(&mut *report))?;
+    if let Some(plan) = o.aircraft_entries {
+        crate::convert::entry::bind_aircraft_entries(&mut tsk,plan)?;
+        report.add("approximation", SUB, "Bound canopy roles to authored aircraft entry sides using paired native animations");
+    }
     if o.tank {
         if o.derived_bones == "native" && tank::align_gunner(&mut tsk)? {
             report.add("approximation", SUB, "Aligned the independent upper turret with the VI gunner frame");

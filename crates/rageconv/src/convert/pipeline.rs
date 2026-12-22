@@ -409,6 +409,7 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub door_hinges: bool,
@@ -577,6 +578,7 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub group_draw_buckets: bool,
@@ -608,6 +610,7 @@ impl Default for ConvertOptions {
             window_movers: vec![],
             cabin_light: None,
             high_beams: None,
+            aircraft_entries: None,
             validate: true,
             order: "canonical".into(),
             name: None,
@@ -792,6 +795,7 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         window_movers: o.window_movers.clone(),
         cabin_light: o.cabin_light,
         high_beams: o.high_beams,
+        aircraft_entries: o.aircraft_entries,
         lods: o.lods.clone(),
         lod_distances: o.lod_distances.clone(),
         prune_shaders: o.prune_shaders.unwrap_or(o.lods.is_some()),
@@ -1133,6 +1137,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<(String, [f32; 3]
         window_movers,
         cabin_light: a.cabin_light,
         high_beams: a.high_beams,
+        aircraft_entries: a.aircraft_entries,
         name: a.name.clone(),
         textures: a.textures.clone(),
         texture_binding: a.texture_binding.clone(),

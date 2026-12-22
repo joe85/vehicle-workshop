@@ -402,6 +402,10 @@ pub fn build(
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.recover_physics = d.group.starts_with("cars_");
+    if transport::supported(&t) {
+        options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
+            .filter(|p| p.pilot_right || p.swap_panels);
+    }
     options.high_beams = lights::high_beams(&front, |name| rig.contains_key(name));
     if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
         options.cabin_light = cabin;
@@ -511,6 +515,9 @@ pub fn build(
     }
     if !lamps.is_empty() {
         ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps)?);
+    }
+    if options.aircraft_entries.is_some_and(|p| p.pilot_right) {
+        ini.push_str("aircraft_entries = right_left\n");
     }
     if enclosed {
         ini.push_str("roof = fixed\n");

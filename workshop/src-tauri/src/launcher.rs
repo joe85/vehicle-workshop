@@ -148,6 +148,8 @@ fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
 }
 const MASTER: &str = "stream/rvr_generated/lights_and_vehicleinfo.zmt";
 const REPORT: &str = "stream/rvr_generated/rvr-generated.txt";
+const VEHICLE_LAYOUTS: &str = "stream/rvr_generated/vw_layout_tj80oia.zmt";
+const VEHICLE_ENTRIES: &str = "stream/rvr_generated/vw_entry_w3imx9a.zmt";
 const HANDLING: &str = "platform/data/vehiclehandling.zmt";
 fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     for d in ["stream", "stream/vehicles", "stream/rvr_generated"] {
@@ -159,6 +161,16 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     }
     let info = json(&tmp.join(REPORT))?;
     check(&tmp.join(MASTER), &info["sha256"])?;
+    if let Some(sum) = info.get("layout_stream_sha256") {
+        copy_file(&src.join(VEHICLE_LAYOUTS), &tmp.join(VEHICLE_LAYOUTS))?;
+        check(&tmp.join(VEHICLE_LAYOUTS), sum)?;
+        if let Some(entries) = info.get("entry_stream_sha256") {
+            copy_file(&src.join(VEHICLE_ENTRIES), &tmp.join(VEHICLE_ENTRIES))?;
+            check(&tmp.join(VEHICLE_ENTRIES), entries)?;
+        }
+    } else if info.get("transport_sha256").is_some() {
+        return Err(invalid("Rebuild the aircraft in Workshop before migrating its legacy layout."));
+    }
     if info.get("vtol").is_some() {
         plain(&src.join("platform"))?;
         plain(&src.join("platform/data"))?;
@@ -447,9 +459,11 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        fs::write(src.join(VEHICLE_LAYOUTS), b"demo").unwrap();
+        fs::write(src.join(VEHICLE_ENTRIES), b"demo").unwrap();
         fs::write(
             src.join(REPORT),
-            serde_json::json!({"addons":["demo"],"sha256":sum}).to_string(),
+            serde_json::json!({"addons":["demo"],"sha256":sum,"layout_stream_sha256":sum,"entry_stream_sha256":sum}).to_string(),
         )
         .unwrap();
         let mut ini = String::from(
@@ -467,7 +481,14 @@ mod tests {
             .contains("Checksum"));
         assert!(!root.join("demo").exists());
         fs::write(model.join("addon/demo.zft"), b"demo").unwrap();
+        fs::write(src.join(VEHICLE_LAYOUTS), b"damaged").unwrap();
+        assert!(publish(&src, &root).is_err());
+        assert!(!root.join("demo").exists());
+        fs::write(src.join(VEHICLE_LAYOUTS), b"demo").unwrap();
         assert_eq!(publish(&src, &root).unwrap(), 1);
+        for file in [VEHICLE_LAYOUTS, VEHICLE_ENTRIES] {
+            assert_eq!(fs::read(temp.path().join("runner/mods").join(file)).unwrap(), b"demo");
+        }
         assert!(root.join("demo/addon/demo.zft").is_file());
         assert!(root
             .parent()

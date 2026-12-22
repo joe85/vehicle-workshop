@@ -137,6 +137,20 @@ fn snapshot(
             }
         }
     }
+    if let Some(hash)=info.get("transport_sha256") {
+        let path=root.parent().and_then(Path::parent).ok_or("Invalid mod directory")?.join(transport::LEGACY_PATH);
+        plain(&path)?;
+        if *hash!=digest(&fs::read(path)?){return Err("Transport override was modified".into());}
+    }
+    for (file, key) in transport::STREAMS {
+        if let Some(hash) = info.get(key) {
+            let path = generated.join(file);
+            plain(&path)?;
+            if *hash != digest(&fs::read(path)?) {
+                return Err(format!("Aircraft metadata changed outside Workshop: {file}").into());
+            }
+        }
+    }
     Ok((names, info))
 }
 fn generate(
@@ -202,6 +216,16 @@ fn generate(
             &lamps,
         )?;
         report["records"][n] = json!({"template":t});
+        if option("aircraft_entries", "right_left") {
+            let key = transport::register_layout(&mut d, n, t)?;
+            report["records"][n]["aircraft_layout"] = json!(key);
+            if report.get("layout_stream_sha256").is_none() {
+                for ((file, key), data) in transport::STREAMS.into_iter().zip(transport::overlays(vi)?) {
+                    report[key] = json!(digest(&data));
+                    fs::write(stage.join(file), data)?;
+                }
+            }
+        }
         if layouts[t].group.starts_with("cars_") {
             if let Some(axles) = wheels::from_manifest(&ini)? {
                 wheels::fit_axles(&mut d, n, axles, None)?;
@@ -675,6 +699,22 @@ pub fn change(
             moves.push((stage.join(CATALOG), catalog))
         }
     }
+    // Migrate only Workshop-owned overrides already verified by snapshot.
+    if before.1.get("transport_sha256").is_some() {
+        moves.push((mods.join(transport::LEGACY_PATH), stage.join("previous-transport")));
+    }
+    for (file, key) in transport::STREAMS {
+        let next = stage.join(file);
+        let path = generated.join(file);
+        if before.1.get(key).is_some() {
+            moves.push((path.clone(), stage.join(format!("previous-{file}"))));
+        } else if next.exists() && path.try_exists()? {
+            return Err(format!("Another mod owns {file}").into());
+        }
+        if next.exists() {
+            moves.push((next, path));
+        }
+    }
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
@@ -770,6 +810,9 @@ mod tests {
         let rebuilt = read_json(&tmp.path().join(REPORT))?;
         assert_eq!(rebuilt["vtol"]["sha256"], info["vtol"]["sha256"]);
         assert_eq!(rebuilt["sha256"], info["sha256"]);
+        for (_, key) in transport::STREAMS {
+            assert_eq!(rebuilt[key], info[key]);
+        }
         Ok(())
     }
     #[test]
