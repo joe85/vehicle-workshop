@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip"><strong>Download for Windows x64</strong></a>
   · <a href="#getting-started">Getting started</a>
+  · <a href="#tune-a-car">Tune a car</a>
   · <a href="#report-a-problem">Report a problem</a>
   · <a href="#submit-a-pull-request">Submit a pull request</a>
 </p>
@@ -58,17 +59,45 @@ Open **All Vehicles** and select a vehicle to see its gallery. With the game clo
 
 ## Tune a car
 
-Open an imported car in **All Vehicles** and select **Tune car**. Workshop reads the matching entry in `handling.meta` and uses the selected GTA VI donor for missing values. If the car has no handling file, you can start with the donor alone.
+Open **All Vehicles**, select an imported car and choose **Tune car** next to **Overview**. You can tune a car before its first install or change one you’ve already installed. Workshop needs the original import to rebuild the car.
 
-Switch between **Overview** and **Tune car** without losing your draft. Use **Replay** to watch a simulated 1 km run, or choose an opponent and select **Race** to compare quarter-mile times. Each comparison uses the car's own gearing. The lap estimate uses a 2 km test circuit. In-game results can differ. Select **How it works** to see the assumptions.
+### Try a different drivetrain
 
-In **Transmission**, choose 1–10 forward gears, set their ratios in descending order, and enter a negative ratio for reverse. **Reset to donor** restores just the gearbox. Added gears start with suggested ratios. The simulator estimates shift speeds from the donor's original top gear and maximum gearbox speed, assuming a fixed final drive. Workshop leaves the game's final drive setting unchanged.
+1. In **Powertrain**, find **Front drive bias**. Use the slider or type a value. `0` sends all torque to the rear wheels, `1` sends it all to the front, and `0.5` splits it evenly.
+2. In **Drag race**, select **Original setup** and click **Race** to compare your draft with the car before any tuning. You can also race against your last **Saved setup**, the stock **Donor**, or another imported car.
+3. Use the reset arrow beside the field to undo the edit, or choose **Review changes** to keep going. Switching between **Overview** and **Tune car** keeps your draft. Closing the vehicle window discards unapplied changes.
 
-Adjust the sliders or enter exact values, then choose **Review changes**. **Apply and rebuild** prepares an uninstalled car for its next install. **Apply and reinstall** replaces an installed car. Close the game and launcher first. Cancel if the car is registered in-game or you’re unsure.
+![Tune car showing the Integra’s front drive bias changed from 1 to 0.5, with a simulated quarter mile of 13.54 seconds versus 16.08 seconds for the original setup](docs/screenshots/tuning.png)
 
-Workshop saves your overrides with the import and keeps the original XML intact. **Reset all** restores the imported and donor values after you review and apply. Deleting the import also deletes its tune.
+In this example, changing the Integra from front-wheel drive to a 50/50 split cut its **simulated** quarter-mile time from 16.08 to 13.54 seconds. In-game results can differ.
 
-The editor lists skipped fields. GTA V gear counts, clutch settings, drive force and top speed do not transfer directly. The torque and engine inertia controls adjust the GTA VI donor engine. Suspension changes apply to both axles.
+**Replay** shows a separate 1 km run with speed, RPM and gear changes. The lap estimate uses a 2 km test circuit. Some settings, including suspension damping and steering lock, affect the saved car without changing the estimates. Select **How it works** for the simulation assumptions.
+
+### Where the settings come from
+
+Workshop starts with a stock GTA VI car called the **donor**. It then reads the matching entry in the mod’s `handling.meta`. **Imported** marks values Workshop could translate. **Donor** marks settings supplied by the stock car, including engine torque and inertia. If the mod has no matching handling file, you can still tune the donor settings.
+
+Expand **Handling source** to see the donor, how many values came from the import and which fields Workshop skipped. GTA V gear counts, clutch settings, drive force and top speed do not transfer directly. Your edits take priority over both sources. Edited sliders show **Tuned**.
+
+| Tab | What you can adjust |
+| --- | --- |
+| Powertrain | Front drive bias, engine torque, engine inertia and air resistance |
+| Transmission | Forward gear count, individual gear ratios and reverse |
+| Grip | Steering lock, traction bias and low-speed grip loss |
+| Brakes | Brake force, front brake bias and handbrake force |
+| Suspension | Damping, travel, ride height and anti-roll force on both axles |
+| Body | Mass, center of mass, rotational inertia and oil volume |
+
+**Transmission** starts with the donor’s gearbox. Choose 1–10 forward gears and enter progressively lower ratios from first to last. Reverse takes a negative value. Workshop suggests ratios for added gears. Raising a gear’s ratio gives more pull and a lower speed at redline. The redline estimates use the donor’s original top gear and gearbox speed. Workshop leaves the game’s final drive setting unchanged.
+
+### Apply or reset a tune
+
+Choose **Review changes** to see the old and new values. Select a row to edit it again.
+
+- **Apply and rebuild** saves the tune and prepares an uninstalled car. Choose **Install** when you’re ready to use it.
+- **Apply and reinstall** replaces the installed car. Close the game and launcher first and back up your saves. **Cancel if you registered the car in-game or you’re unsure.**
+
+Workshop saves the tune alongside the import and leaves the original XML intact. **Reset to donor** in **Transmission** restores only the gearbox. **Reset all** restores the original mix of imported and donor settings. Review and apply the reset to replace a saved tune. Deleting the import also deletes its tune.
 
 ## Spawn a vehicle in VISE
 
