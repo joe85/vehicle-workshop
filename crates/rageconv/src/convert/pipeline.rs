@@ -788,6 +788,8 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
     let mut popts = crate::gta6::from_v::PrepareOptions {
+        reversed_front_entries: o.derived_bones == "native"
+            && crate::convert::entry::reversed_front_entries(folder, &model),
         group_draw_buckets: o.group_draw_buckets,
         recover_physics: o.recover_physics,
         door_hinges: o.door_hinges,

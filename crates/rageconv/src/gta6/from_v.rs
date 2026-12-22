@@ -406,6 +406,7 @@ use std::collections::{HashMap, HashSet};
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
+    pub reversed_front_entries: bool,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
@@ -810,6 +811,12 @@ pub fn prepare_from_gta5(
     if let Some(plan) = o.aircraft_entries {
         crate::convert::entry::bind_aircraft_entries(&mut tsk,plan)?;
         report.add("approximation", SUB, "Bound canopy roles to authored aircraft entry sides using paired native animations");
+    } else if o.reversed_front_entries && !o.tank {
+        if crate::convert::entry::bind_front_entries(&mut tsk)? {
+            report.add("approximation", SUB, "Applied vehiclelayouts.meta front door and handle links using native entry animations");
+        } else {
+            report.add("info", SUB, "Kept existing door bindings: rig did not confirm reversed front entry links");
+        }
     }
     if o.tank {
         if o.derived_bones == "native" && tank::align_gunner(&mut tsk)? {
