@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const SUSPECT_EXE: &str = "victory-suspect.exe";
+
 fn invalid(msg: &str) -> Error {
     Error::new(ErrorKind::InvalidData, msg)
 }
@@ -26,14 +28,40 @@ pub fn detect() -> io::Result<PathBuf> {
     let config =
         PathBuf::from(std::env::var_os("APPDATA").ok_or_else(|| invalid("Missing APPDATA"))?)
             .join("app.skuza.vodka/launcher-config.json");
-    resolve(&config)
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    resolve(&config, local.as_deref())
 }
-fn resolve(config: &Path) -> io::Result<PathBuf> {
+
+fn suspect_runner(home: &Path) -> io::Result<PathBuf> {
+    let doc = json(&home.join("launcher/config.json"))?;
+    let tag = doc["selected"]
+        .as_str()
+        .filter(|s| {
+            s.starts_with('v')
+                && s.len() <= 64
+                && !s.contains("..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        })
+        .ok_or_else(|| invalid("Select a version in the VIctory Suspect launcher."))?;
+    let runner = home.join("versions").join(tag);
+    if !runner.is_absolute() || !runner.join(SUSPECT_EXE).is_file() {
+        return Err(invalid("VIctory Suspect runner missing."));
+    }
+    Ok(runner)
+}
+
+fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
     if config
         .with_extension("json.before-launch-vise-cars")
         .try_exists()?
     {
         return Err(invalid("Finish the temporary VISE launcher session first."));
+    }
+    // Never switch an existing VODKA installation to another runner on a config error.
+    if !config.try_exists()? {
+        let local = local.ok_or_else(|| invalid("Missing LOCALAPPDATA"))?;
+        return suspect_runner(&local.join("VIctorySuspect"));
     }
     let doc = json(config)?;
     let exe = PathBuf::from(
@@ -266,6 +294,14 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
     }
     install_selected(src, root)
 }
+#[cfg(any(windows, test))]
+fn runner_process(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "vodka.exe" | "vodka-launcher.exe" | SUSPECT_EXE | "victory-suspect-launcher.exe"
+    )
+}
+
 pub fn closed() -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -280,16 +316,9 @@ pub fn closed() -> io::Result<()> {
         .creation_flags(0x08000000)
         .output()?;
         if !list.status.success()
-            || String::from_utf8_lossy(&list.stdout).lines().any(|l| {
-                matches!(
-                    l.split('"')
-                        .nth(1)
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "vodka.exe" | "vodka-launcher.exe"
-                )
-            })
+            || String::from_utf8_lossy(&list.stdout)
+                .lines()
+                .any(|l| runner_process(l.split('"').nth(1).unwrap_or("")))
         {
             return Err(invalid("Close the game and launcher before installing."));
         }
@@ -349,10 +378,47 @@ mod tests {
             serde_json::json!({"paths":{"larpExe":p.join("vodka.exe")}}).to_string(),
         )
         .unwrap();
-        assert_eq!(resolve(&c).unwrap(), p);
+        assert_eq!(resolve(&c, None).unwrap(), p);
         fs::write(c.with_extension("json.before-launch-vise-cars"), "").unwrap();
-        assert!(resolve(&c).is_err());
+        assert!(resolve(&c, None).is_err());
     }
+    #[test]
+    fn detects_only_the_selected_suspect_engine() {
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path();
+        let vodka = local.join("launcher-config.json");
+        let home = local.join("VIctorySuspect");
+        let selected = home.join("versions/v1.0.1-local");
+        fs::create_dir_all(&selected).unwrap();
+        fs::create_dir(home.join("launcher")).unwrap();
+        let config = home.join("launcher/config.json");
+        fs::write(&config, r#"{"selected":"v1.0.1-local"}"#).unwrap();
+        fs::write(selected.join("VIctory-Suspect-Launcher.exe"), "").unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::write(selected.join("victory-suspect.exe"), "").unwrap();
+        assert_eq!(resolve(&vodka, Some(local)).unwrap(), selected);
+        fs::write(&vodka, "{}").unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::remove_file(&vodka).unwrap();
+        fs::write(&config, r#"{"selected":"v2.0"}"#).unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::write(&config, r#"{"selected":"v1.0.1-local/../v1.0.1-local"}"#).unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+    }
+
+    #[test]
+    fn recognizes_both_runners_and_launchers() {
+        for name in [
+            "vodka.exe",
+            "vodka-launcher.exe",
+            "VIctory-Suspect.exe",
+            "VIctory-Suspect-Launcher.exe",
+        ] {
+            assert!(runner_process(name));
+        }
+        assert!(!runner_process("victory-suspect-helper.exe"));
+    }
+
     #[test]
     fn protects_existing_stream() {
         let t = tempfile::tempdir().unwrap();

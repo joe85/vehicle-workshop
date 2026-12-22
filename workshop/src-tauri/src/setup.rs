@@ -10,7 +10,8 @@ const BUNDLE: &str = "VISE-Runner-Bundle-0.9.1-windows-x64";
 const SHA256: &str = "22237d6acde43eb4e04fc2fcad8d23ce2191569620d764fead37f52ffe84a0b9";
 
 fn valid(folder: &Path) -> bool {
-    folder.is_absolute() && folder.join("vodka.exe").is_file()
+    folder.is_absolute()
+        && (folder.join("vodka.exe").is_file() || folder.join(launcher::SUSPECT_EXE).is_file())
 }
 pub fn runner(dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(dir.join("runner-path.txt")) {
@@ -31,12 +32,12 @@ pub fn clear_manual(dir: &Path) -> Result<()> {
 #[tauri::command]
 pub(super) async fn choose_runner(app: tauri::AppHandle) -> Result<()> {
     if let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("Choose the VODKA folder containing vodka.exe")
+        .set_title("Choose the folder containing vodka.exe or victory-suspect.exe")
         .pick_folder()
         .await
     {
         if !valid(folder.path()) {
-            return Err("Choose the folder containing vodka.exe.".into());
+            return Err("Choose the folder containing vodka.exe or victory-suspect.exe.".into());
         }
         let dir = data(&app)?;
         fs::write(
@@ -61,7 +62,7 @@ pub(super) fn browser_installed(folder: &Path) -> bool {
 #[tauri::command]
 pub(super) fn install_browser(app: tauri::AppHandle, folder: PathBuf) -> Result<()> {
     if runner(&data(&app)?).as_deref() != Some(&folder) || !valid(&folder) {
-        return Err("VODKA folder changed. Check setup again.".into());
+        return Err("Runner folder changed. Check setup again.".into());
     }
     launcher::closed().map_err(err)?;
     let source = super::converter::portable_dir()
@@ -120,7 +121,7 @@ pub(super) fn system(program: &str) -> Result<Command> {
 }
 fn check_target(dir: &Path, folder: &Path) -> Result<()> {
     if runner(dir).as_deref() != Some(folder) || !valid(folder) {
-        return Err("VODKA folder changed. Select the runner folder again.".into());
+        return Err("Runner folder changed. Select the runner folder again.".into());
     }
     if launcher::vehicles(folder).is_ok() {
         return Err("VISE is already installed. Refresh setup.".into());
@@ -253,6 +254,22 @@ mod tests {
         assert!(copy_browser(&source, runner).is_err());
         assert_eq!(fs::read(plugins.join(BROWSER)).unwrap(), b"browser");
         assert_eq!(fs::read(plugins.join("vise-menu.asi")).unwrap(), b"menu");
+    }
+
+    #[test]
+    fn accepts_a_manually_selected_suspect_build() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        fs::write(dir.join("runner-path.txt"), dir.to_str().unwrap()).unwrap();
+        fs::write(dir.join("VIctory-Suspect-Launcher.exe"), "").unwrap();
+        assert!(runner(dir).is_none());
+        fs::write(dir.join("victory-suspect.exe"), "").unwrap();
+        assert_eq!(runner(dir).as_deref(), Some(dir));
+        assert!(target(dir).is_none());
+        fs::create_dir(dir.join("plugins")).unwrap();
+        fs::write(dir.join("vise_core.dll"), "").unwrap();
+        fs::write(dir.join("plugins/vise-vfs.asi"), "").unwrap();
+        assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
     }
 
     #[test]
