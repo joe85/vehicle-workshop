@@ -11,7 +11,7 @@ type Field = {key:string; min:number; max:number; source:number|null; donor:numb
 type Profile = {transmission:Transmission; donor:string; handling:string|null; skipped:string[]; fields:Field[]; overrides:Tune}
 type Props = {name:string; visible:boolean; installed:boolean; busy:boolean; stage:string; opponents:{name:string;title:string}[]; apply:(tune:Tune, report:(s:string)=>void)=>void}
 
-const groups = ["Powertrain","Transmission","Grip","Brakes","Suspension","Body"] as const
+const groups = ["Powertrain","Transmission","Grip","Brakes","Body"] as const
 // Slider ranges favor ordinary cars. The number input accepts the full converter range.
 const labels:Record<string,[typeof groups[number],string,string,number,number?]> = {
   fDriveBiasFront:["Powertrain","Front drive bias","Share of drive torque sent to the front wheels. Use 0 for rear drive or 1 for front drive.",.01],
@@ -24,12 +24,6 @@ const labels:Record<string,[typeof groups[number],string,string,number,number?]>
   fBrakeForce:["Brakes","Brake force","Higher force slows the car harder until the tires lose grip.",.01,3],
   fBrakeBiasFront:["Brakes","Front brake bias","Fraction of braking applied at the front. An even split is 0.5.",.005],
   fHandBrakeForce:["Brakes","Handbrake force","Controls how strongly the handbrake slows the wheels.",.01,3],
-  fSuspensionCompDamp:["Suspension","Compression damping","Higher values resist compression over bumps.",.05,10],
-  fSuspensionReboundDamp:["Suspension","Rebound damping","Higher values slow the suspension’s return after a bump.",.05,12],
-  fSuspensionUpperLimit:["Suspension","Compression travel (m)","Maximum upward wheel travel from rest.",.005,.5],
-  fSuspensionLowerLimit:["Suspension","Extension travel (m)","More negative values allow the wheels to drop farther.",.005],
-  fSuspensionRaise:["Suspension","Ride height offset (m)","Positive values raise the body. Negative values lower it.",.005],
-  fAntiRollBarForce:["Suspension","Anti-roll force","Higher values resist body roll while cornering.",.01,3],
   fMass:["Body","Mass (kg)","Changes vehicle weight and momentum during collisions.",1,5000],
   "vecCentreOfMassOffset.x":["Body","Center of mass · lateral (m)","Moves weight across the car. Positive is right.",.005],
   "vecCentreOfMassOffset.y":["Body","Center of mass · longitudinal (m)","Positive values move weight toward the front axle.",.005],
@@ -155,7 +149,7 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
           <summary>Handling source · {profile.donor}</summary>
           <p>{profile.handling?profile.handling+" · "+fields.filter(f=>f.source!==null).length+" imported values":"No matching handling.meta. Starting from the donor."}</p>
           <p>Donor · <b>{profile.donor}</b></p>
-          <p>Torque and engine inertia use GTA VI settings. Suspension edits apply to both axles.</p>
+          <p>Torque and engine inertia use GTA VI settings. Suspension settings come from the donor.</p>
           {!!profile.skipped.length&&<details><summary>Skipped fields ({profile.skipped.length})</summary>
             {profile.skipped.map((key,i)=><small key={i}>{key}</small>)}</details>}
         </details>

@@ -12,7 +12,6 @@ enum Component {
     Body,
     Driving,
     Engine,
-    Suspension,
 }
 use Component::*;
 
@@ -22,7 +21,6 @@ impl Component {
             Body => (65, 208),
             Driving => (86, 528),
             Engine => (93, 352),
-            Suspension => (96, 72),
         }
     }
 }
@@ -71,15 +69,7 @@ impl Field {
         let (pool, size) = self.component.layout();
         let link = link_index(links, pool)?;
         let data = read(p, links[link], size);
-        let decode = |bytes: &[u8]| f32::from_bits(u(bytes, self.offset)) as f64 / self.scale;
-        if matches!(self.component, Suspension) {
-            Ok(axles(p, &data)?
-                .chunks_exact(AXLE_SIZE)
-                .map(decode)
-                .collect())
-        } else {
-            Ok(vec![decode(&data)])
-        }
+        Ok(vec![f32::from_bits(u(&data, self.offset)) as f64 / self.scale])
     }
 }
 
@@ -102,12 +92,6 @@ const FIELDS: &[Field] = &[
     Field::new("fBrakeForce", Driving, 180, 0., 10., 1.),
     Field::new("fBrakeBiasFront", Driving, 184, 0., 1., 1.),
     Field::new("fHandBrakeForce", Driving, 204, 0., 10., 1.),
-    Field::new("fSuspensionCompDamp", Suspension, 8, 0., 20., 0.1),
-    Field::new("fSuspensionReboundDamp", Suspension, 12, 0., 20., 0.1),
-    Field::new("fSuspensionUpperLimit", Suspension, 140, 0., 1., 1.),
-    Field::new("fSuspensionLowerLimit", Suspension, 144, -1., 0., 1.),
-    Field::new("fSuspensionRaise", Suspension, 156, -0.5, 0.5, 1.),
-    Field::new("fAntiRollBarForce", Suspension, 172, 0., 10., 1.),
     Field::new("fMass", Body, 8, 1., 200000., 1.),
     Field::new("vecCentreOfMassOffset.x", Body, 32, -2., 2., 1.),
     Field::new("vecCentreOfMassOffset.y", Body, 36, -3., 3., 1.),
@@ -137,7 +121,19 @@ pub fn load(source: &Path) -> Result<Tune> {
         return Ok(Tune::new());
     }
     install::plain(&path)?;
-    let tune = serde_json::from_slice(&fs::read(path)?)?;
+    let mut tune: Tune = serde_json::from_slice(&fs::read(path)?)?;
+    // Ignore retired v0.1.2 overrides on disk. Keep rejecting unknown settings
+    // and new attempts to edit the donor's suspension.
+    for key in [
+        "fSuspensionCompDamp",
+        "fSuspensionReboundDamp",
+        "fSuspensionUpperLimit",
+        "fSuspensionLowerLimit",
+        "fSuspensionRaise",
+        "fAntiRollBarForce",
+    ] {
+        tune.remove(key);
+    }
     validate(&tune)?;
     Ok(tune)
 }
@@ -149,22 +145,10 @@ fn link_index(links: &[u64], pool: usize) -> Result<usize> {
         .ok_or_else(|| format!("Missing handling component {pool}").into())
 }
 
-const AXLE_SIZE: usize = 240;
-const AXLE_POOL: usize = 105;
-fn axles<'a>(p: &'a Pools, data: &[u8]) -> Result<&'a [u8]> {
-    let (pool, start) = loc(q(data, 8));
-    let n = u16at(data, 16);
-    if pool != AXLE_POOL || n == 0 || n != u16at(data, 18) {
-        return Err("Unexpected suspension array".into());
-    }
-    p[pool]
-        .get(start..start + n * AXLE_SIZE)
-        .ok_or_else(|| "Invalid suspension array".into())
-}
-
 pub(super) fn apply(p: &mut Pools, links: &mut [u64], params: &Value) -> Result<()> {
     transmission::apply(p, links, params)?;
-    // Copy each component once. Axle records are shared through another pointer.
+    // Older installed packages can still supply suspension keys. Only clone
+    // components in FIELDS so those packages keep their donor suspension too.
     let mut cloned = HashSet::new();
     for f in FIELDS {
         let Some(value) = params[f.key].as_f64() else {
@@ -176,26 +160,15 @@ pub(super) fn apply(p: &mut Pools, links: &mut [u64], params: &Value) -> Result<
         let (pool, size) = f.component.layout();
         let idx = link_index(links, pool)?;
         if cloned.insert(pool) {
-            let mut data = read(p, links[idx], size);
-            if matches!(f.component, Suspension) {
-                let copy = axles(p, &data)?.to_vec();
-                set(&mut data, 8, push(p, AXLE_POOL, &copy, 16));
-            }
+            let data = read(p, links[idx], size);
             links[idx] = push(p, pool, &data, 16)
         }
         let start = loc(links[idx]).1;
         let bits = ((value * f.scale) as f32).to_bits();
-        if matches!(f.component, Suspension) {
-            let base = loc(q(&p[pool], start + 8)).1;
-            for axle in 0..u16at(&p[pool], start + 16) {
-                put(&mut p[AXLE_POOL], base + axle * AXLE_SIZE + f.offset, bits)
-            }
-        } else {
-            put(&mut p[pool], start + f.offset, bits);
-            // Native three-component vectors repeat X in the fourth SIMD lane.
-            if f.key.ends_with(".x") {
-                put(&mut p[pool], start + f.offset + 12, bits)
-            }
+        put(&mut p[pool], start + f.offset, bits);
+        // Native three-component vectors repeat X in the fourth SIMD lane.
+        if f.key.ends_with(".x") {
+            put(&mut p[pool], start + f.offset + 12, bits)
         }
     }
     Ok(())
@@ -338,6 +311,40 @@ mod tests {
     }
 
     #[test]
+    fn imports_drag_and_skips_all_suspension_fields() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        fs::write(
+            tmp.path().join("handling.meta"),
+            r#"<Item><handlingName>TEST</handlingName>
+            <fDriveBiasFront value="1"/><fInitialDragCoeff value="8.5"/>
+            <fBrakeBiasFront value="0.45"/><fTractionBiasFront value="0.5"/>
+            <fSuspensionCompDamp value="1"/><fSuspensionReboundDamp value="2"/>
+            <fSuspensionUpperLimit value="0.1"/><fSuspensionLowerLimit value="-0.1"/>
+            <fSuspensionRaise value="0"/><fAntiRollBarForce value="0.9"/>
+            <vecInertiaMultiplier x="1" y="1" z="1.5"/></Item>"#,
+        )?;
+        let imported = profile(tmp.path(), "test", "", true)?;
+        assert_eq!(
+            imported.skipped,
+            [
+                "fSuspensionCompDamp",
+                "fSuspensionReboundDamp",
+                "fSuspensionUpperLimit",
+                "fSuspensionLowerLimit",
+                "fSuspensionRaise",
+                "fAntiRollBarForce",
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(imported.values)?,
+            json!({"fInitialDragCoeff":8.5,
+                "fDriveBiasFront":1.0,"fBrakeBiasFront":0.45,"fTractionBiasFront":0.5,
+                "vecInertiaMultiplier.x":1.0,"vecInertiaMultiplier.y":1.0,"vecInertiaMultiplier.z":1.5})
+        );
+        Ok(())
+    }
+
+    #[test]
     fn invalid_edits_are_rejected() {
         for (key, v) in [
             ("fMass", f64::NAN),
@@ -350,38 +357,53 @@ mod tests {
     }
 
     #[test]
-    fn cloned_axles_preserve_untouched_data_and_units() -> Result<()> {
+    fn legacy_tunes_keep_supported_edits_and_reject_new_suspension_edits() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join(FILE);
+        let legacy = json!({
+            "fMass": 1420.0, "fDriveBiasFront": 1.0,
+            "fSuspensionCompDamp": 1.2, "fSuspensionReboundDamp": 2.1,
+            "fSuspensionUpperLimit": 0.09, "fSuspensionLowerLimit": -0.1,
+            "fSuspensionRaise": 0.05, "fAntiRollBarForce": 0.8
+        });
+        let bytes = serde_json::to_vec(&legacy)?;
+        fs::write(&path, &bytes)?;
+        assert!(validate(&serde_json::from_slice(&bytes)?).is_err());
+        assert_eq!(
+            serde_json::to_value(load(tmp.path())?)?,
+            json!({"fMass": 1420.0, "fDriveBiasFront": 1.0})
+        );
+        assert_eq!(fs::read(&path)?, bytes);
+        fs::write(&path, r#"{"fSuspensionRaise":0.1,"unknown":1}"#)?;
+        assert!(load(tmp.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn old_profiles_reuse_donor_suspension_and_preserve_body_units() -> Result<()> {
         let mut p = vec![vec![]; 121];
-        let mut axle = vec![0; AXLE_SIZE * 2];
-        put(&mut axle, 8, 0.28f32.to_bits());
-        put(&mut axle, AXLE_SIZE + 8, 0.254f32.to_bits());
-        let ptr = push(&mut p, AXLE_POOL, &axle, 16);
         let mut component = [0; 72];
+        let ptr = push(&mut p, 105, &[1; 480], 16);
         set(&mut component, 8, ptr);
         put(&mut component, 16, 0x20002);
-        let mut links = [
-            push(&mut p, 96, &component, 16),
-            push(&mut p, 65, &[0; 208], 16),
-        ];
-        apply(
-            &mut p,
-            &mut links,
-            &json!({"fSuspensionRaise":0.05,"fSuspensionReboundDamp":2.1,
-           "fInitialDragCoeff":9.5,"vecCentreOfMassOffset.x":-0.11}),
-        )?;
-        assert_eq!(read(&p, ptr, axle.len()), axle);
-        assert_eq!(read(&p, 96, 72), component);
-        let new = read(&p, links[0], 72);
-        let changed = axles(&p, &new)?;
-        for offset in [0, AXLE_SIZE] {
-            assert_eq!(u(changed, offset + 8), u(&axle, offset + 8));
-            assert_eq!(u(changed, offset + 12), 0.21f32.to_bits());
-            assert_eq!(u(changed, offset + 156), 0.05f32.to_bits());
+        let suspension = push(&mut p, 96, &component, 8);
+        let donor = [suspension, push(&mut p, 65, &[0; 208], 16)];
+        for _ in 0..2 {
+            let mut links = donor;
+            apply(
+                &mut p,
+                &mut links,
+                &json!({"fSuspensionRaise":0.05,"fSuspensionReboundDamp":2.1,
+                    "fAntiRollBarForce":0.7,"fInitialDragCoeff":9.5,"vecCentreOfMassOffset.x":-0.11}),
+            )?;
+            assert_eq!(links[0], suspension);
+            assert_eq!(p[96], component);
+            assert_eq!(p[105], [1; 480]);
+            let body = read(&p, links[1], 208);
+            assert_eq!(u(&body, 12), 0.00095f32.to_bits());
+            assert_eq!(u(&body, 32), (-0.11f32).to_bits());
+            assert_eq!(u(&body, 44), u(&body, 32));
         }
-        let body = read(&p, links[1], 208);
-        assert_eq!(u(&body, 12), 0.00095f32.to_bits());
-        assert_eq!(u(&body, 32), (-0.11f32).to_bits());
-        assert_eq!(u(&body, 44), u(&body, 32));
         Ok(())
     }
 
@@ -422,6 +444,10 @@ mod tests {
             apply(&mut p, &mut links, &tune)?;
             let edited = transmission::describe(&p, &links)?;
             assert_eq!(edited["ratios"], json!([-3., 3.5, 2., 1.]));
+            let suspension = link_index(&orig, 96)?;
+            assert_eq!(links[suspension], orig[suspension]);
+            assert_eq!(p[96], before[96]);
+            assert_eq!(p[105], before[105]);
             assert_eq!(edited["maxSpeed"], gearbox["maxSpeed"]);
             assert_eq!(transmission::describe(&p, &orig)?, gearbox);
             for (pool, bytes) in before.iter().enumerate() {

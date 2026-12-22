@@ -23,8 +23,8 @@ dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:
 }
 .tune{flex:1}
 .tune button:disabled{cursor:default;opacity:.45}
-.tuneNav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--border);padding:0 6px;flex:none}
-.tuneNav button{font-size:13px;position:relative;padding:9px 4px;border-radius:0;color:#c7c7cd;border-bottom:2px solid transparent}
+.tuneNav{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--border);padding:0 6px;flex:none}
+.tuneNav button{flex:1 1 33%;font-size:13px;position:relative;padding:9px 4px;border-radius:0;color:#c7c7cd;border-bottom:2px solid transparent}
 .tuneNav button[aria-pressed=true]{color:var(--amber);border-color:currentColor;font-weight:600}
 .tuneNav i{position:absolute;right:1px;top:8px;width:4px;height:4px;background:var(--amber);border-radius:50%}
 .tuneBody{display:grid;grid-template-columns:clamp(360px,31vw,480px) minmax(0,1fr);min-height:0;flex:1}

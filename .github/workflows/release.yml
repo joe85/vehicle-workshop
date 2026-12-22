@@ -66,7 +66,12 @@ jobs:
           # Workshop displays this section before installing a release. Include
           # direct commits as well as changes submitted through pull requests.
           notes="$GITHUB_WORKSPACE/docs/releases/$GITHUB_REF_NAME.md"
+          title="Vehicle Workshop $GITHUB_REF_NAME"
           if [[ -s "$notes" ]]; then
+            heading=$(head -n 1 "$notes")
+            if [[ "${heading,,}" == "### "*hotfix ]]; then
+              title+=" - ${heading:4}"
+            fi
             cp "$notes" release.md
           else
             previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
@@ -100,4 +105,4 @@ jobs:
           **Uninstall** keeps the package for reuse. **Delete** removes the imported copy, previews and package while preserving the original archive. Conversion quality varies by model. Some vehicles may have incomplete collision or damage effects.
           NOTES
           gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Vehicle Workshop $GITHUB_REF_NAME" --notes-file release.md
+            --verify-tag --title "$title" --notes-file release.md

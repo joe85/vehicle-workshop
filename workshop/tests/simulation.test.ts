@@ -9,7 +9,7 @@ const car={
   ...ratioSettings([-3,...gears.map(v=>60/v)]),gearSpeedScale:60,
   fMass:1550, fEngineTorqueMultiplier:300, fEngineInertia:0.16, fDriveBiasFront:0.4,
   fInitialDragCoeff:8, fBrakeForce:0.8, fBrakeBiasFront:0.57, fLowSpeedTractionLossMult:0.5,
-  fSuspensionRaise:0, "vecCentreOfMassOffset.y":0, "vecCentreOfMassOffset.z":0
+  "vecCentreOfMassOffset.y":0, "vecCentreOfMassOffset.z":0
 }
 const run=simulate(car)
 check(run.finish!==null && Math.abs(run.end.distance-1000)<1e-6,"Run ends at 1 km")

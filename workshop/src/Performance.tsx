@@ -184,7 +184,7 @@ export function Performance({setup,rival,against,choose,opponents,loading,error}
       holding final drive constant as you edit. We assume a 7,000 rpm redline, 0.24 s shifts and dry tires.
       The model treats torque as peak N·m, scales air resistance with drag, and estimates launch grip from drive split,
       weight transfer and low-speed grip loss. The flying lap uses four 375 m straights and four 125 m bends with simplified braking.
-      Steering, damping, suspension travel, anti-roll, rotational body inertia, traction bias, handbrake and oil settings
+      Steering, rotational body inertia, traction bias, handbrake and oil settings
       are saved to the car but aren't simulated. The drag race covers a quarter mile (1,320 ft). The full-throttle run continues to 1 km. Both have a 120 s limit.
     </div>}
     <div className="dynStats">{stats.map(([title,value,unit,sub])=><div key={title}>

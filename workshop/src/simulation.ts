@@ -30,7 +30,7 @@ function dynamics(s:Setup){
   const rpm=(v:number,g:number)=>clamp(v/gears[g],0.24,1)
   // Approximate axle load and longitudinal weight transfer for a 2.65 m wheelbase.
   const front=clamp(0.52+s["vecCentreOfMassOffset.y"]/2.65,0.15,0.85)
-  const height=clamp(0.52+s["vecCentreOfMassOffset.z"]+s.fSuspensionRaise,0.1,1.4)
+  const height=clamp(0.52+s["vecCentreOfMassOffset.z"],0.1,1.4)
   const grip=1.08*gravity
   const limit=(v:number)=>{
     const mu=grip/(1+s.fLowSpeedTractionLossMult*0.13*Math.max(0,1-v/14))

@@ -71,9 +71,13 @@ Open **All Vehicles**, select an imported car and choose **Tune car** next to **
 
 In this example, changing the Integra from front-wheel drive to a 50/50 split cut its **simulated** quarter-mile time from 16.08 to 13.54 seconds. In-game results can differ.
 
-**Replay** shows a separate 1 km run with speed, RPM and gear changes. The lap estimate uses a 2 km test circuit. Some settings, including suspension damping and steering lock, affect the saved car without changing the estimates. Select **How it works** for the simulation assumptions.
+**Replay** shows a separate 1 km run with speed, RPM and gear changes. The lap estimate uses a 2 km test circuit. Steering lock affects the saved car without changing the estimates. Select **How it works** for the simulation assumptions.
 
 ### Where the settings come from
+
+**Upgrading from v0.1.2?** Imported suspension settings could cause GTA VI to crash during startup. With the game and launcher closed, open an affected car and choose **Rebuild and reinstall** to regenerate the shared handling file. Back up your saves first. Cancel if you registered the car in-game or are unsure.
+
+Workshop keeps the donor’s suspension settings. It ignores suspension values in `handling.meta` and older saved tunes. Other supported edits still apply.
 
 Workshop starts with a stock GTA VI car called the **donor**. It then reads the matching entry in the mod’s `handling.meta`. **Imported** marks values Workshop could translate. **Donor** marks settings supplied by the stock car, including engine torque and inertia. If the mod has no matching handling file, you can still tune the donor settings.
 
@@ -85,7 +89,6 @@ Expand **Handling source** to see the donor, how many values came from the impor
 | Transmission | Forward gear count, individual gear ratios and reverse |
 | Grip | Steering lock, traction bias and low-speed grip loss |
 | Brakes | Brake force, front brake bias and handbrake force |
-| Suspension | Damping, travel, ride height and anti-roll force on both axles |
 | Body | Mass, center of mass, rotational inertia and oil volume |
 
 **Transmission** starts with the donor’s gearbox. Choose 1–10 forward gears and enter progressively lower ratios from first to last. Reverse takes a negative value. Workshop suggests ratios for added gears. Raising a gear’s ratio gives more pull and a lower speed at redline. The redline estimates use the donor’s original top gear and gearbox speed. Workshop leaves the game’s final drive setting unchanged.
