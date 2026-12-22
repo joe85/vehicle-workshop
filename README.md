@@ -30,14 +30,6 @@ You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**. Workshop can inst
 3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
-## Browse vehicles in VISE
-
-With the game and launcher closed, choose **Settings → Open setup → Install Workshop menu**. This optional plugin requires **VISE 0.9.1** with the VISE menu. If you're using an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first. Workshop leaves existing plugins in place.
-
-Open **Extensions & Custom Menus → Vehicle Workshop** in VISE. Use Left/Right on the first row to browse installed vehicles and their previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selection. Leave eight metres of open space ahead. Choose **Refresh vehicles** to rescan the list.
-
-See the [menu guide](plugins/vehicle_browser/README.md) for manual installation, controls and build instructions.
-
 ## Check for updates
 
 Workshop checks GitHub for updates in the background each time it starts. A download icon next to the version in the bottom-left corner means an update is available. Click the version and choose **View updates** to read the changelog.
@@ -58,11 +50,31 @@ On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or 
 
 ![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
 
-Open **All Vehicles** and select a vehicle to see its gallery. With the game closed, click **Install**. Wait for the green confirmation, then launch the game normally and enter the displayed spawn ID in VISE. For example, the Supra below uses `a80_gta5`.
+Open **All Vehicles** and select a vehicle to see its gallery. With the game closed, click **Install**. Wait for the green confirmation before launching the game.
 
 ![Supra A80 gallery showing the spawn ID, four preview angles and Install button](docs/screenshots/gallery.jpg)
 
 **Uninstall** keeps the converted package for later. **Delete** permanently removes the imported copy, previews, package and saved name. Your original archive stays intact. If you registered the vehicle in-game, **cancel either action**.
+
+## Spawn a vehicle in VISE
+
+### Spawn by name
+
+You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.
+
+### Spawn with the optional Workshop menu
+
+**One-time setup** requires VISE 0.9.1 with the VISE menu. If you have an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first.
+
+1. Close the game and launcher. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. Workshop leaves existing plugins in place.
+2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
+3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
+
+Choose **Refresh vehicles** to rescan the list.
+
+![VISE Vehicle Workshop menu with gc_01integ_gta5 selected and a preview of the white Integra Type R](docs/screenshots/vise-vehicle-workshop.png)
+
+See the [menu guide](plugins/vehicle_browser/README.md) for manual installation, controls and build instructions.
 
 ## Report a problem
 
