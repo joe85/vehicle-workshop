@@ -195,7 +195,6 @@ impl Doc {
         }
         let p = self.append(i, &r, 16);
         self.root(&[p]);
-        self.flush();
         Ok(())
     }
     pub fn schemas_from(&mut self, defs: &[Schema]) {
@@ -244,7 +243,6 @@ impl Doc {
             refs.reverse()
         }
         self.root(&refs.map(|i| (base + i) as u64));
-        self.flush();
         Ok(())
     }
     // Relocate only resized blocks. The root and block numbers remain stable.

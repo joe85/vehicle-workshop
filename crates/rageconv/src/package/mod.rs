@@ -115,6 +115,7 @@ mod tests {
             );
         }
         let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        let mut incremental = Doc::stock(fs::read(vi.join(MASTER))?)?;
         for (name, t, hash) in [
             (
                 "wv_sample_gta5",
@@ -130,11 +131,29 @@ mod tests {
             register(&mut doc, &vi, name, t, &layouts[t], false, false, &Default::default())?;
             let report = family_graph::Graph::new(&doc)?.check(name, t)?;
             assert_eq!(report["components"], 1);
+            // Reproduce the original serialization schedule for the pinned
+            // hashes. The compact image must publish exactly the same blocks.
+            let layout = &layouts[t];
+            incremental.insert(t, name, false)?;
+            incremental.flush();
+            family::clone(&mut incremental, t, name, false)?;
+            incremental.registry(
+                layout,
+                name,
+                &fs::read(vi.join(&layout.registry))?,
+                &Default::default(),
+            )?;
+            incremental.flush();
             assert_eq!(
-                digest(&loose(3, doc.data.clone(), &[])),
+                digest(&loose(3, incremental.data.clone(), &[])),
                 hash.to_lowercase()
             );
         }
+        doc.flush();
+        assert!(doc.data.len() < incremental.data.len());
+        let compact = Doc::new(doc.data, 68, 0)?;
+        let original = Doc::new(incremental.data, 68, 0)?;
+        assert!(compact.blocks == original.blocks);
         Ok(())
     }
 }

@@ -246,7 +246,6 @@ fn generate(
             report["records"][n]["custom_wheels"] = wheels::link(&mut d, vi, p, n)?;
         }
     }
-    d.flush();
     for class in ["rhino", "maverick"] {
         for (n, t) in models {
             if t == class && vehicle::weapon(&mut d, &dirs[n], n, t)? {
@@ -261,6 +260,8 @@ fn generate(
         report["vtol"] = hashes;
         fs::write(stage.join(CATALOG), catalog)?;
     }
+    // Each flush relocates growing tables and leaves their old space in
+    // the image. Serialize once, after every vehicle has updated the blocks.
     d.flush();
     if !models.is_empty() {
         let serialized = Doc::new(std::mem::take(&mut d.data), 68, 0)?;

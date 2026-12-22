@@ -457,6 +457,7 @@ mod tests {
                 true,
                 &Default::default(),
             )?;
+            doc.flush();
             // Reopen serialized blocks so the assertions also cover relocation.
             let mut out = Doc::new(doc.data.clone(), 68, 0)?;
             family::verify_private(&out, &t, &name)?;

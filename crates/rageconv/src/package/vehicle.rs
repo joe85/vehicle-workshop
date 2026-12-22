@@ -353,8 +353,8 @@ fn identity_with_fit(
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)?;
     if let Some(axles) = axles {
         wheels::fit_axles(&mut doc, name, axles, None)?;
-        doc.flush();
     }
+    doc.flush();
     identity::check(&doc, d, name)?;
     Ok(doc.data)
 }

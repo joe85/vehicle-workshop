@@ -340,6 +340,7 @@ mod tests {
             let name = format!("test_{template}_gta5");
             register(&mut d, &vi, &name, template, layout, false, false, &Default::default())?;
         }
+        d.flush();
         let reopened = Doc::new(d.data, 68, 0)?;
         let graph = Graph::new(&reopened)?;
         for template in donors.keys() {

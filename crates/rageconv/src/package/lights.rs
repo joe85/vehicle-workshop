@@ -633,11 +633,13 @@ mod tests {
                 tables.push((positions.clone(), keys.clone()));
             }
             assert_eq!(tables[0], tables[1]);
+            local.flush();
             let reopened = Doc::new(local.data, layout.root, 0)?;
             assert!(reopened.blocks == local.blocks, "private registry {name}");
             assert_eq!(shared.blocks.len() - previous, layout.blocks.len());
             checked += 1;
         }
+        shared.flush();
         let reopened = Doc::new(shared.data, 68, 0)?;
         assert!(reopened.blocks == shared.blocks, "shared registry");
         eprintln!("Verified {checked} registry layouts");
