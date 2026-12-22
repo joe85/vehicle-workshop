@@ -585,7 +585,7 @@ pub struct ConvertOptions {
     pub no_panel_bounds: bool,
     pub door_hinges: bool,
     pub recover_physics: bool,
-    pub window_movers: Vec<(String, [f32; 3])>,
+    pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
     pub validate: bool,
     pub order: String,
     pub name: Option<String>,
@@ -633,6 +633,132 @@ fn stem_of(p: &str) -> String {
 
 /// Convert one GTA V body file into one GTA VI detail-level resource (`convert`).
 pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<ConversionResult, String> {
+    convert_level(yft, ytds, o, &mut BodyLevels::default())
+}
+
+#[derive(Default)]
+struct BodyLevels {
+    rig: Option<crate::skeleton::translate::TranslatedSkeleton>,
+    near: Option<(String, usize)>,
+    high: Option<(Fragment, Vec<crate::ir::Texture>)>,
+}
+
+// The near _mid slot can be visible right up to the door. When both
+// slots would duplicate a reduced base mesh, use the converted high body
+// for the first slot. Its physics and glass draw IDs refer to model 0.
+fn fill_near_slot(
+    mid: &mut Fragment, textures: &mut Vec<crate::ir::Texture>,
+    mut high: Fragment, high_textures: Vec<crate::ir::Texture>,
+) -> bool {
+    let (h, m) = (&mut high.drawable, &mut mid.drawable);
+    let (Some(a), Some(b)) = (&h.skeleton, &m.skeleton) else { return false };
+    if a.bones.len() != b.bones.len() || !a.bones.iter().zip(&b.bones).all(|(a, b)| {
+        a.name == b.name && a.parent == b.parent && a.translation == b.translation
+            && a.rotation == b.rotation && a.scale == b.scale
+    }) {
+        return false;
+    }
+    let (Some(Some(near)), [Some(first), Some(_), ..]) = (h.lods.first_mut(), m.lods.as_slice()) else {
+        return false;
+    };
+    let indices = |l: &crate::ir::Lod| l.models.iter().flat_map(|m| &m.geometries)
+        .map(|g| g.indices.size()).sum::<usize>();
+    if indices(near) <= indices(first) {
+        return false;
+    }
+    // A YFT can supply embedded textures in addition to the common YTD.
+    // Don't combine conflicting dictionaries under the same texture keys.
+    let mut extra = vec![];
+    for t in high_textures {
+        if let Some(other) = textures.iter().find(|x| x.key64 == t.key64) {
+            if other.name != t.name || other.dxgi_format != t.dxgi_format
+                || other.width != t.width || other.height != t.height || other.mips != t.mips {
+                return false;
+            }
+        } else {
+            extra.push(t);
+        }
+    }
+    textures.extend(extra);
+    near.distance = first.distance;
+    let mut far = m.lods[1].take().unwrap();
+    for g in far.models.iter_mut().flat_map(|m| &mut m.geometries) {
+        g.shader_index += h.shaders.len() as i64;
+    }
+    h.shaders.append(&mut m.shaders);
+    h.lods.truncate(1);
+    h.lods.push(Some(far));
+    // Let synth derive bounds from both sets of geometry.
+    h.bbox_min = None;
+    h.bbox_max = None;
+    h.bounding_sphere = None;
+    *mid = high;
+    true
+}
+
+#[cfg(test)]
+mod near_slot_tests {
+    use super::fill_near_slot;
+    use crate::ir::{Bone, Fragment, Geometry, Lod, Model, Shader, Skeleton, Texture};
+    use crate::value::NdArray;
+
+    fn body(indices: usize, distances: &[f64]) -> Fragment {
+        let mut f = Fragment::default();
+        f.drawable.skeleton = Some(Skeleton {
+            bones: vec![Bone { name: "chassis".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        f.drawable.shaders = vec![Shader::default()];
+        for &distance in distances {
+            let geometry = Geometry {
+                indices: NdArray::from_u16(vec![indices], &vec![0; indices]),
+                ..Default::default()
+            };
+            let model = Model { geometries: vec![geometry], ..Default::default() };
+            f.drawable.lods.push(Some(Lod { models: vec![model], distance, ..Default::default() }));
+        }
+        f
+    }
+
+    #[test]
+    fn detailed_first_slot_keeps_glass_owner_and_far_shader() {
+        let mut mid = body(3, &[30., 9998.]);
+        let mut high = body(6, &[15.]);
+        high.extras.set("vehicle_glass_raw", "high");
+        let mut textures = vec![Texture { key64: Some(1), ..Default::default() }];
+        let mut from_high = textures.clone();
+        from_high.push(Texture { key64: Some(2), ..Default::default() });
+        assert!(fill_near_slot(&mut mid, &mut textures, high, from_high));
+        assert_eq!(textures.len(), 2);
+        assert_eq!(mid.extras.get("vehicle_glass_raw").unwrap().as_str(), Some("high"));
+        let slots: Vec<_> = mid.drawable.lods.iter().flatten().map(|l| {
+            let g = &l.models[0].geometries[0];
+            (l.distance, g.indices.size(), g.shader_index)
+        }).collect();
+        assert_eq!(slots, [(30., 6, 0), (9998., 3, 1)]);
+    }
+
+    #[test]
+    fn incompatible_near_source_keeps_both_original_slots() {
+        let mut mid = body(3, &[30., 9998.]);
+        let mut high = body(6, &[15.]);
+        let mut textures = vec![Texture { key64: Some(1), ..Default::default() }];
+        let mut other = textures.clone();
+        other[0].mips.push(vec![123]);
+        assert!(!fill_near_slot(&mut mid, &mut textures, high.clone(), other));
+        high.drawable.skeleton.as_mut().unwrap().bones[0].name = "other".into();
+        assert!(!fill_near_slot(&mut mid, &mut textures, high, vec![]));
+        assert!(!fill_near_slot(&mut mid, &mut textures, body(3, &[15.]), vec![]));
+        assert_eq!(mid.drawable.lods.iter().flatten().count(), 2);
+        assert_eq!(mid.drawable.shaders.len(), 1);
+        assert!(textures[0].mips.is_empty());
+    }
+}
+
+fn convert_level(
+    yft: &str, ytds: &[String], o: &ConvertOptions,
+    levels: &mut BodyLevels,
+) -> Result<ConversionResult, String> {
     use std::time::Instant;
     if o.textures != "pack" && o.textures != "embedded" {
         return Err(format!("textures must be 'pack' or 'embedded', not '{}'", o.textures));
@@ -814,7 +940,7 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
     };
-    let mut frag = crate::gta6::from_v::prepare_from_gta5(&g5, &mut report, &popts)?;
+    let mut frag = crate::gta6::from_v::prepare_level(&g5, &mut report, &popts, &mut levels.rig)?;
     for tx in std::mem::take(&mut frag.drawable.embedded_textures) {
         let name = tx.name.clone().ok_or("Unnamed generated finish")?;
         keys.push((name.clone(), tx.key64.ok_or("Missing finish texture key")?));
@@ -822,6 +948,23 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
             assets.insert(name, tx.clone());
         }
         texs.push(tx);
+    }
+    if suffix == "_mid" {
+        if let Some((high, high_textures)) = levels.high.take() {
+            let count = texs.len();
+            if fill_near_slot(&mut frag, &mut texs, high, high_textures) {
+                for tx in &texs[count..] {
+                    let name = tx.name.clone().ok_or("Unnamed high-detail texture")?;
+                    keys.push((name.clone(), tx.key64.ok_or("Missing high-detail texture key")?));
+                    if let Some(assets) = &mut popts.texture_assets {
+                        assets.insert(name.to_lowercase(), tx.clone());
+                    }
+                }
+            } else {
+                levels.near = None;
+                report.add("info", "levels", "No compatible higher-detail body for the near middle slot");
+            }
+        }
     }
     t_.push(("translate".into(), t.elapsed().as_secs_f64()));
     let mut external: Vec<(String, String)> = vec![];
@@ -889,6 +1032,9 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
         let reg = crate::validate::registry::load();
         validation = Some(crate::validate::structural::validate_bytes(&stored, Some(&ks), reg.as_ref(), "<bytes>"));
         t_.push(("validate".into(), t.elapsed().as_secs_f64()));
+    }
+    if suffix == "_hi" && levels.near.is_some() {
+        levels.high = Some((frag, texs));
     }
     let total: f64 = t_.iter().map(|(_, v)| v).sum();
     t_.push(("total".into(), total));
@@ -970,7 +1116,17 @@ pub fn convert_levels(
     base: &ConvertOptions,
 ) -> Result<Vec<(String, ConversionResult, LevelSpec)>, String> {
     let mut out = vec![];
-    for sp in plan_levels(sources, keep_unmapped_lods, &mut |p| present_lods(p))? {
+    // plan_levels emits the highest-detail body first. Scope its joint
+    // layout to this vehicle, even when the other levels use different YFTs.
+    let plan = plan_levels(sources, keep_unmapped_lods, &mut |p| present_lods(p))?;
+    let mut levels = BodyLevels::default();
+    let (high, mid) = (&plan[0], &plan[1]);
+    if base.recover_physics && high.source != mid.source && level_suffix(&mid.source).is_empty()
+        && matches!(mid.lods.as_slice(), [a, b] if a == b)
+    {
+        levels.near = Some((high.source.clone(), high.lods[0]));
+    }
+    for mut sp in plan {
         let o = ConvertOptions {
             level: Some(sp.level.clone()),
             lods: Some(sp.lods.clone()),
@@ -978,7 +1134,19 @@ pub fn convert_levels(
             approximation: sp.approximation.clone(),
             ..base.clone()
         };
-        let mut res = convert(&sp.source, ytds, &o)?;
+        let mut res = convert_level(&sp.source, ytds, &o, &mut levels)?;
+        if sp.level == "_mid" {
+            if let Some((path, slot)) = &levels.near {
+                sp.lods[0] = *slot;
+                sp.notes.clear();
+                sp.approximation = Some(format!("Near slot from {}, far slot from {}", basename(path), basename(&sp.source)));
+                let mut first = slot_dict(0, *slot);
+                first.as_dict_mut().unwrap().set("source", basename(path));
+                res.stats.set("lods", Value::List(vec![first, slot_dict(1, sp.lods[1])]));
+                res.stats.set("approximation", sp.approximation.clone());
+                res.report.add("approximation", "levels", sp.approximation.as_deref().unwrap());
+            }
+        }
         for n in &sp.notes {
             res.report.add("info", "levels", n.clone());
         }
@@ -1130,7 +1298,7 @@ pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
     convert_with_movers(a, vec![])
 }
 
-pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<(String, [f32; 3])>) -> Result<i32, String> {
+pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
     let base = ConvertOptions {
         group_draw_buckets: a.group_draw_buckets,
         recover_physics: a.recover_physics,

@@ -414,7 +414,7 @@ pub struct PrepareOptions {
     pub recover_physics: bool,
     pub group_draw_buckets: bool,
     pub no_panel_bounds: bool,
-    pub window_movers: Vec<(String, [f32; 3])>,
+    pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
     pub lods: Option<Vec<usize>>,
     pub lod_distances: Option<Vec<f64>>,
     pub prune_shaders: bool,
@@ -783,6 +783,15 @@ pub fn prepare_from_gta5(
     report: &mut ConversionReport,
     o: &PrepareOptions,
 ) -> Result<Fragment, String> {
+    prepare_level(g5, report, o, &mut None)
+}
+
+pub(crate) fn prepare_level(
+    g5: &crate::gta5::Gta5Fragment,
+    report: &mut ConversionReport,
+    o: &PrepareOptions,
+    body_rig: &mut Option<crate::skeleton::translate::TranslatedSkeleton>,
+) -> Result<Fragment, String> {
     use crate::convert::tank;
     use crate::skeleton::{derive::derive_with_lights, translate::translate_skeleton};
     let quartered = super::window_collision::quarter_windows(&g5.fragment);
@@ -828,6 +837,13 @@ pub fn prepare_from_gta5(
         let drop = tank::fit_driver(&mut tsk, src0)?;
         if drop != 0.0 {
             report.add("approximation", SUB, format!("Lowered tank driver socket {drop:.3} m for hull clearance"));
+        }
+    }
+    if o.derived_bones == "native" && !o.tank {
+        if let Some(high) = body_rig {
+            tsk.match_body_layout(high, report);
+        } else {
+            *body_rig = Some(tsk.clone());
         }
     }
     let bones: Vec<crate::ir::Bone> = tsk
@@ -1149,13 +1165,9 @@ fn physics_stage(
     let mut arrays = Dict::new();
     arrays.set("transforms_raw", Value::Bytes(raw_t));
     arrays.set("child_flags", Value::List(flags));
-    let bvh = match cx.get("bvh") {
-        None | Some(Value::None) | Some(Value::Bool(false)) => false,
-        Some(Value::Dict(d)) => !d.is_empty(),
-        Some(Value::Int(i)) => *i != 0,
-        Some(_) => true,
-    };
-    arrays.set("bvh", bvh);
+    // Native vehicle composites carry a spatial index even when the V
+    // source omitted it. Synth builds it from the final child order and poses.
+    arrays.set("bvh", !comp.children.is_empty());
     let mut ex = Dict::new();
     ex.set("gta6", Value::Dict(g6));
     ex.set("arrays", Value::Dict(arrays));

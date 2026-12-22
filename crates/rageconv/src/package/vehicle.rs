@@ -1,10 +1,10 @@
 use super::*;
-use rageconv::{container::rsc8::Rsc8, hashes::bone_tag};
+use rageconv::{container::rsc8::Rsc8, gta6::window_collision::WindowMover, hashes::bone_tag};
 type Bones = HashMap<String, (u32, String)>;
 pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
     Ok(native_rig(bytes)?.0)
 }
-fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<(String, [f32; 3])>)> {
+fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
     let ptr = |o: usize| -> Result<usize> {
         let v = u64::from_le_bytes(
             bytes
@@ -34,8 +34,13 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<(String, [f32; 3])>)> {
     for (index, (name, _, parent)) in names.iter().enumerate() {
         let Some((door, _, _)) = names.get(*parent) else { continue };
         if name.starts_with("window_") && name.ends_with("_mover") && door.starts_with("door_") {
-            let offset = a + 80 * index + 16;
-            movers.push((name.clone(), [0,1,2].map(|k| f32::from_bits(u(bytes, offset + 4*k)))));
+            let offset = a + 80 * index;
+            let component = |k: usize| f32::from_bits(u(bytes, offset + 4 * k));
+            movers.push(WindowMover {
+                name: name.clone(),
+                translation: [4, 5, 6].map(component),
+                rotation: [0, 1, 2, 3].map(component),
+            });
         }
     }
     Ok((names
