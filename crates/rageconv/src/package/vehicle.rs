@@ -1,7 +1,7 @@
 use super::*;
 use rageconv::{container::rsc8::Rsc8, hashes::bone_tag};
 type Bones = HashMap<String, (u32, String)>;
-fn native(bytes: &[u8]) -> Result<Bones> {
+pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
     Ok(native_rig(bytes)?.0)
 }
 fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<(String, [f32; 3])>)> {
@@ -117,19 +117,25 @@ fn select(
     source: &Path,
     base: &str,
     layouts: &BTreeMap<String, Layout>,
-) -> Result<(String, String, bool)> {
+) -> Result<(String, String, bool, Option<rageconv::skeleton::derive::CabinLight>, lights::Positions)> {
     let src = source.join(format!("{base}_hi.yft"));
     let input = rageconv::gta5::read_yft(if src.is_file() {
         src
     } else {
         source.join(format!("{base}.yft"))
     })?;
-    let bones = input
+    let source_rig = input
         .fragment
         .drawable
         .skeleton
-        .ok_or("Missing source skeleton")?
-        .bones;
+        .as_ref()
+        .ok_or("Missing source skeleton")?;
+    let bones = source_rig.bones.as_slice();
+    let front = || -> Result<lights::Positions> {
+        Ok(rageconv::skeleton::derive::lamp_points(&input.fragment.drawable, source_rig)?
+            .into_iter().filter(|(n, _)| n.starts_with("headlight_") || n.starts_with("extralight_"))
+            .map(|(n, p)| (n, p.map(|v| v as f32))).collect())
+    };
     let names: HashSet<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
     let has = |k: &str| names.contains(k);
     let all = |keys: &[&str]| keys.iter().all(|k| has(k));
@@ -168,7 +174,7 @@ fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), String::new(), false));
+            return Ok(("banshee".into(), String::new(), false, None, front()?));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -186,7 +192,7 @@ fn select(
             "seat_dside_f",
         ]) && !has("prop_3_fast")
         {
-            return Ok(("216cstreamer".into(), id, false));
+            return Ok(("216cstreamer".into(), id, false, None, Default::default()));
         }
         return Err("Unsupported propeller layout".into());
     }
@@ -198,7 +204,7 @@ fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, false)),
+        _ => return Ok(("banshee".into(), id, false, None, front()?)),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -316,16 +322,37 @@ fn select(
         None if kind == 0 && !tank => "banshee".into(),
         _ => return Err(format!("No compatible {ty} profile").into()),
     };
-    Ok((template, id, enclosed))
+    // Sample the most detailed source once, even when lower levels omit the headliner.
+    let cabin = if layouts[&template].group.starts_with("cars_") {
+        rageconv::skeleton::derive::cabin_light(&input.fragment.drawable, enclosed)
+    } else {
+        None
+    };
+    let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
+    Ok((template, id, enclosed, cabin, front))
 }
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
+    identity_with_fit(vi, d, t, name, &Default::default(), None)
+}
+fn identity_with_fit(
+    vi: &Path,
+    d: &Layout,
+    t: &str,
+    name: &str,
+    lamps: &lights::Positions,
+    axles: Option<wheels::Axles>,
+) -> Result<Vec<u8>> {
     let mut cpu = fs::read(vi.join(&d.identity))?;
     if q(&cpu, d.key) != h(t) {
         return Err("Wrong stock identity".into());
     }
     set(&mut cpu, d.key, h(name));
     let mut doc = Doc::new(cpu, d.root, d.used)?;
-    doc.registry(d, name, &fs::read(vi.join(&d.registry))?);
+    doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)?;
+    if let Some(axles) = axles {
+        wheels::fit_axles(&mut doc, name, axles, None)?;
+        doc.flush();
+    }
     identity::check(&doc, d, name)?;
     Ok(doc.data)
 }
@@ -357,18 +384,22 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, enclosed) = select(vi, source, base, layouts)?;
+    let (t, id, enclosed, cabin, front) = select(vi, source, base, layouts)?;
     let d = &layouts[&t];
     let dir = vi.join("native").join(&d.group);
-    let movers = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
+    let (rig, movers) = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
         .into_iter().find(|path| path.is_file())
-        .map(|path| -> Result<_> { Ok(native_rig(&fs::read(path)?)?.1) })
+        .map(|path| -> Result<_> { native_rig(&fs::read(path)?) })
         .transpose()?.unwrap_or_default();
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.recover_physics = d.group.starts_with("cars_");
+    options.high_beams = lights::high_beams(&front, |name| rig.contains_key(name));
+    if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
+        options.cabin_light = cabin;
+    }
     let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
     if status != 0 {
@@ -398,6 +429,8 @@ pub fn build(
         "rvr-delta 1\n; identity keys only: shared-document records pending experiment E3\n",
     );
     let mut sockets = vec![];
+    let mut lamps = lights::Positions::new();
+    let mut axles = None;
     let mut audit = json!({});
     let mut collision = json!({});
     let mut review = std::collections::BTreeSet::new();
@@ -412,6 +445,15 @@ pub fn build(
         )?;
         delta += &format!("uniq u64 {:016x}\n", h(&stem));
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
+        if s == "_hi" {
+            lamps = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
+            if options.cabin_light.is_none() {
+                lamps.remove("interiorlight");
+            }
+            if !wheels::CUSTOM_WHEELS && d.group.starts_with("cars_") {
+                axles = wheels::dimensions(&report);
+            }
+        }
         collision[&stem] = report["collision_audit"].clone();
         if let Some(rows) = collision[&stem].as_array() {
             for row in rows.iter().filter(|row| row["review"] == true) {
@@ -444,7 +486,7 @@ pub fn build(
             serde_json::to_vec(&sockets[0])?,
         )?
     }
-    let cpu = identity(vi, d, &t, name)?;
+    let cpu = identity_with_fit(vi, d, &t, name, &lamps, axles)?;
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     let marine = d.group.starts_with("boats_");
@@ -458,6 +500,12 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if let Some(axles) = axles {
+        ini += &format!("wheel_axles = {}\n", serde_json::to_string(&axles)?);
+    }
+    if !lamps.is_empty() {
+        ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps)?);
+    }
     if enclosed {
         ini.push_str("roof = fixed\n");
     }
@@ -473,7 +521,10 @@ pub fn build(
         digest(delta.as_bytes())
     );
     fs::write(folder.join("rvr-package.ini"), ini)?;
-    if !marine && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military") {
+    if wheels::CUSTOM_WHEELS
+        && !marine
+        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
+    {
         assemblies::write(vi, source, name, &textures, &folder)?
     }
     Ok(folder)

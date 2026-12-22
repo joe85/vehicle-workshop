@@ -6,8 +6,8 @@ use std::{
     process::Command,
 };
 
-const BUNDLE: &str = "VISE-Runner-Bundle-0.9.0-windows-x64";
-const SHA256: &str = "267dc614118ade7307a99246eaee01c975920d6eba5134f08eb2efddff7bce6d";
+const BUNDLE: &str = "VISE-Runner-Bundle-0.9.1-windows-x64";
+const SHA256: &str = "22237d6acde43eb4e04fc2fcad8d23ce2191569620d764fead37f52ffe84a0b9";
 
 fn valid(folder: &Path) -> bool {
     folder.is_absolute()
@@ -50,6 +50,39 @@ pub(super) async fn choose_runner(app: tauri::AppHandle) -> Result<()> {
             fs::remove_file(old).map_err(err)?
         }
     }
+    Ok(())
+}
+
+const BROWSER: &str = "workshop-browser.asi";
+
+pub(super) fn browser_installed(folder: &Path) -> bool {
+    folder.join("plugins").join(BROWSER).is_file()
+}
+
+#[tauri::command]
+pub(super) fn install_browser(app: tauri::AppHandle, folder: PathBuf) -> Result<()> {
+    if runner(&data(&app)?).as_deref() != Some(&folder) || !valid(&folder) {
+        return Err("Runner folder changed. Check setup again.".into());
+    }
+    launcher::closed().map_err(err)?;
+    let source = super::converter::portable_dir()
+        .ok_or("Open the extracted Windows release to install the menu.")?
+        .join("rageconv")
+        .join(BROWSER);
+    copy_browser(&source, &folder)
+}
+
+fn copy_browser(source: &Path, folder: &Path) -> Result<()> {
+    launcher::vehicles(folder).map_err(err)?;
+    let plugins = folder.join("plugins");
+    launcher::plain(&plugins).map_err(err)?;
+    if !plugins.join("vise-menu.asi").is_file() {
+        return Err("Install VISE 0.9.1 with the VISE menu first.".into());
+    }
+    let mut input = fs::File::open(source).map_err(err)?;
+    let mut stage = tempfile::NamedTempFile::new_in(&plugins).map_err(err)?;
+    std::io::copy(&mut input, &mut stage).map_err(err)?;
+    stage.persist_noclobber(plugins.join(BROWSER)).map_err(err)?;
     Ok(())
 }
 
@@ -117,7 +150,7 @@ fn download_install(dir: PathBuf, folder: PathBuf) -> Result<()> {
     check_target(&dir, &folder)?;
     let tmp = tempfile::tempdir().map_err(err)?;
     let zip = tmp.path().join("vise.zip");
-    let url = format!("https://github.com/letilav0/VISE/releases/download/v0.9.0/{BUNDLE}.zip");
+    let url = format!("https://github.com/letilav0/VISE/releases/download/v0.9.1/{BUNDLE}.zip");
     let download = system("curl.exe")?
         .args([
             "-q",
@@ -132,7 +165,7 @@ fn download_install(dir: PathBuf, folder: PathBuf) -> Result<()> {
             "--max-time",
             "180",
             "--max-filesize",
-            "14640432",
+            "100000000",
             "--output",
         ])
         .arg(&zip)
@@ -202,6 +235,27 @@ mod tests {
         assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
         assert!(check_target(dir, dir).is_err());
     }
+    #[test]
+    fn browser_requires_vise_menu_and_preserves_existing_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = tmp.path();
+        let plugins = runner.join("plugins");
+        fs::create_dir(&plugins).unwrap();
+        fs::write(runner.join("vise_core.dll"), b"core").unwrap();
+        fs::write(plugins.join("vise-vfs.asi"), b"vfs").unwrap();
+        let source = runner.join(BROWSER);
+        fs::write(&source, b"browser").unwrap();
+        assert!(copy_browser(&source, runner).is_err());
+        assert!(!browser_installed(runner));
+        fs::write(plugins.join("vise-menu.asi"), b"menu").unwrap();
+        copy_browser(&source, runner).unwrap();
+        assert!(browser_installed(runner));
+        fs::write(&source, b"other").unwrap();
+        assert!(copy_browser(&source, runner).is_err());
+        assert_eq!(fs::read(plugins.join(BROWSER)).unwrap(), b"browser");
+        assert_eq!(fs::read(plugins.join("vise-menu.asi")).unwrap(), b"menu");
+    }
+
     #[test]
     fn accepts_a_manually_selected_suspect_build() {
         let t = tempfile::tempdir().unwrap();

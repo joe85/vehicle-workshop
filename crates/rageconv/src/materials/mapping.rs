@@ -413,8 +413,7 @@ fn tex_name_lower(rec: &ShaderRecord, slot: usize) -> Option<String> {
         .map(|t| t.name.clone().unwrap_or_default().to_lowercase())
 }
 
-// A texture name can refer to a shared placeholder or to an actual local
-// overlay. Only route local artwork with both cutout and visible pixels.
+// Local overlays can be cutout artwork or continuous tint over a lens.
 pub(crate) fn masked_overlay(
     shader: &ir::Shader,
     assets: Option<&HashMap<String, ir::Texture>>,
@@ -429,19 +428,23 @@ pub(crate) fn masked_overlay(
         .and_then(|name| assets?.get(&name.to_lowercase()))
     else { return false };
     tex.mips.first().and_then(|mip| decode(mip, tex.width, tex.height, tex.dxgi_format).ok())
-        .is_some_and(|rgba| has_cutout(&rgba))
+        .is_some_and(|rgba| needs_overlay_alpha(&rgba))
 }
 
-fn has_cutout(rgba: &[u8]) -> bool {
-    rgba.chunks_exact(4).any(|p| p[3] == 0) && rgba.chunks_exact(4).any(|p| p[3] >= 128)
+fn needs_overlay_alpha(rgba: &[u8]) -> bool {
+    let mut alpha = rgba.chunks_exact(4).map(|p| p[3]);
+    // Fully clear, opaque, and single-step compression noise are not masks.
+    alpha.clone().any(|a| a < 254) && alpha.any(|a| a > 1)
 }
 
 #[test]
-fn overlay_needs_clear_and_visible_pixels() {
-    assert!(has_cutout(&[255,255,255,0, 255,255,255,255]));
-    assert!(!has_cutout(&[255,255,255,0]));
-    assert!(!has_cutout(&[255,255,255,255]));
-    assert!(!has_cutout(&[255,255,255,0, 0,0,0,1]));
+fn overlay_accepts_cutouts_and_uniform_translucent_lenses() {
+    assert!(needs_overlay_alpha(&[255,255,255,0, 255,255,255,255]));
+    assert!(needs_overlay_alpha(&[0,0,0,111]));
+    assert!(needs_overlay_alpha(&[250,12,0,126]));
+    assert!(!needs_overlay_alpha(&[255,255,255,0]));
+    assert!(!needs_overlay_alpha(&[255,255,255,255]));
+    assert!(!needs_overlay_alpha(&[255,255,255,0, 0,0,0,1]));
 }
 
 // A plain GTA V "default" surface has no vehicle paint selector. Both

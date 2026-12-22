@@ -1,4 +1,4 @@
-//! Port of rageconv/convert/extras.py: exclude script-controlled bike attachments that intersect the road.
+//! Resolve overlapping optional finishes and script-controlled bike attachments.
 //!
 //! Private copies of other areas' helpers: `worlds` (skeleton.derive._worlds with
 //! skeleton.vi_skeleton.quat_to_matrix) and `permute_vertexdata` (geometry.encode).
@@ -241,6 +241,109 @@ fn is_extra(name: &str) -> bool {
     name.strip_prefix("extra_")
         .map(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or(false)
+}
+
+// Some mods ship the same optional part twice with different finishes.
+// Compare the actual triangles, ignoring UV seams, winding and sub-mm noise.
+type Face = [[i32; 3]; 3];
+
+fn same_surface(a: &BTreeSet<Face>, b: &BTreeSet<Face>) -> bool {
+    a.len().min(b.len()) >= 24 && a.intersection(b).count() * 100 >= 95 * a.len().max(b.len())
+}
+
+#[test]
+fn finish_variants_need_matching_triangles_not_just_extents() {
+    let faces = |step| {
+        (0..=60)
+            .step_by(step)
+            .map(|i| [[0, 0, 0], [i, 1, 0], [0, 1, 1]])
+            .collect::<BTreeSet<Face>>()
+    };
+    let a = faces(1);
+    assert!(same_surface(&a, &a));
+    assert!(!same_surface(&a, &faces(2)));
+    assert!(!same_surface(&faces(4), &faces(4)));
+}
+
+pub fn resolve_painted_extras(frag: &mut Fragment) -> Vec<String> {
+    let d = &mut frag.drawable;
+    let Some(rig) = &d.skeleton else {
+        return vec![];
+    };
+    let candidates: Vec<_> = rig
+        .bones
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| is_extra(&b.name.to_ascii_lowercase()))
+        .map(|(i, b)| (i as i64, b.parent))
+        .collect();
+    if candidates.len() < 2 {
+        return vec![];
+    }
+    let mut removed = BTreeSet::new();
+    // Decide separately at each LOD so a sole lower-detail variant survives.
+    for lod in d.lods.iter_mut().flatten() {
+        let mut parts = std::collections::BTreeMap::<i64, (BTreeSet<Face>, usize)>::new();
+        for g in lod.models.iter().flat_map(|m| &m.geometries) {
+            if g.bone_palette.as_ref().is_some_and(|pal| {
+                !pal.is_empty() && !candidates.iter().any(|(b, _)| pal.contains(b))
+            }) {
+                continue;
+            }
+            let Some(own) = owners(g) else { continue };
+            let paint = d
+                .shaders
+                .get(g.shader_index as usize)
+                .and_then(|s| s.name.as_deref())
+                .is_some_and(|s| s.starts_with("vehicle_paint"));
+            for t in 0..g.indices.size() / 3 {
+                let ids = [0, 1, 2].map(|k| g.indices.get_int(3 * t + k) as usize);
+                let Some(&b) = own.get(ids[0]) else { continue };
+                if !candidates.iter().any(|(id, _)| *id == b)
+                    || !ids.iter().all(|&i| own.get(i) == Some(&b))
+                {
+                    continue;
+                }
+                let mut face = ids.map(|i| {
+                    [0, 1, 2]
+                        .map(|k| (g.vertices.positions.get_f64(i * 3 + k) * 1000.).round() as i32)
+                });
+                face.sort_unstable();
+                let (faces, painted) = parts.entry(b).or_default();
+                if faces.insert(face) && paint {
+                    *painted += 1;
+                }
+            }
+        }
+        let mut hidden = BTreeSet::new();
+        for &(b, parent) in &candidates {
+            let Some((faces, 0)) = parts.get(&b) else {
+                continue;
+            };
+            if candidates.iter().any(|&(peer, p)| {
+                p == parent
+                    && parts.get(&peer).is_some_and(|(other, n)| {
+                        *n * 2 > other.len() && same_surface(faces, other)
+                    })
+            }) {
+                hidden.insert(b);
+            }
+        }
+        if hidden.is_empty() {
+            continue;
+        }
+        for m in &mut lod.models {
+            m.geometries = std::mem::take(&mut m.geometries)
+                .into_iter()
+                .filter_map(|g| filter(g, &hidden))
+                .collect();
+        }
+        removed.extend(hidden);
+    }
+    removed
+        .into_iter()
+        .map(|i| rig.bones[i as usize].name.clone())
+        .collect()
 }
 
 /// Require two actual wheel meshes and an explicitly optional script extra. Mutates `frag` (removes the

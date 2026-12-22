@@ -1,7 +1,7 @@
 {
   "name": "vehicle-workshop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "0BSD",
   "type": "module",
   "scripts": {

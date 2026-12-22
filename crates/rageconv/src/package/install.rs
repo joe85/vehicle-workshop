@@ -189,6 +189,7 @@ fn generate(
             handling::verify_ai(ai.get(16..).ok_or("Missing AI payload")?, n)?;
             private_families.push((n, t));
         }
+        let lamps = lights::from_manifest(&ini)?;
         register(
             &mut d,
             vi,
@@ -197,8 +198,18 @@ fn generate(
             &layouts[t],
             ground.contains_key(n) || flights.contains_key(n),
             private_family,
+            &lamps,
         )?;
         report["records"][n] = json!({"template":t});
+        if layouts[t].group.starts_with("cars_") {
+            if let Some(axles) = wheels::from_manifest(&ini)? {
+                wheels::fit_axles(&mut d, n, axles, None)?;
+                report["records"][n]["wheel_axles"] = json!(axles);
+            }
+        }
+        if !lamps.is_empty() {
+            report["records"][n]["lamp_positions"] = json!(lamps);
+        }
         if layouts[t].group.starts_with("cars_") && option("roof", "fixed") {
             d.set_fixed_roof(n)?;
             report["records"][n]["roof"] = json!("fixed");
@@ -206,7 +217,7 @@ fn generate(
     }
     report["private"] = json!(ground.keys().collect::<Vec<_>>());
     for (n, p) in dirs {
-        if p.join("rvr-wheels.txt").exists() {
+        if wheels::CUSTOM_WHEELS && p.join("rvr-wheels.txt").exists() {
             report["records"][n]["custom_wheels"] = wheels::link(&mut d, vi, p, n)?;
         }
     }
@@ -243,6 +254,34 @@ fn generate(
     fs::write(stage.join(REPORT), serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }
+// Parked imports without local sources can bypass conversion entirely.
+// Move only Workshop's wheel files into the transaction scratch directory.
+// Schedule these before the directory rename so publish can undo both.
+fn stage_donor_wheels(
+    package: &Path,
+    name: &str,
+    stage: &Path,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let mut files = vec![package.join("rvr-wheels.txt")];
+    for kind in ["rim", "tyre"] {
+        for suffix in ["", "_mid", "_hi"] {
+            files.push(package.join("addon").join(format!("{kind}_{name}{suffix}.zdr")));
+        }
+    }
+    for file in files {
+        if file.try_exists()? {
+            plain(&file)?;
+            if !file.is_file() {
+                return Err("Unexpected wheel resource directory".into());
+            }
+            let target = stage.join(file.file_name().unwrap());
+            moves.push((file, target));
+        }
+    }
+    Ok(())
+}
+
 fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (i, (from, to)) in moves.iter().enumerate() {
         let op = || -> Result<()> {
@@ -551,13 +590,16 @@ pub fn change(
                     fs::copy(&path, dst.join(dir).join(file))?;
                 }
             }
-            if replacing {
+            if wheels::CUSTOM_WHEELS && replacing {
                 preserve_wheel_selection(old, &dst)?;
             }
             dst
         };
         models.insert(name.into(), verified(&incoming, name, layouts)?);
         dirs.insert(name.into(), incoming.clone());
+        if !wheels::CUSTOM_WHEELS {
+            stage_donor_wheels(&incoming, name, stage, &mut moves)?;
+        }
         moves.push((incoming, active));
     } else {
         models.remove(name);
@@ -663,6 +705,34 @@ mod tests {
         let rebuilt = read_json(&tmp.path().join(REPORT))?;
         assert_eq!(rebuilt["vtol"]["sha256"], info["vtol"]["sha256"]);
         assert_eq!(rebuilt["sha256"], info["sha256"]);
+        Ok(())
+    }
+    #[test]
+    fn donor_wheels_strip_only_owned_files_and_roll_back() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let parked = tmp.path().join("parked");
+        let active = tmp.path().join("active");
+        let stage = tmp.path().join("stage");
+        fs::create_dir_all(parked.join("addon"))?;
+        fs::create_dir(&stage)?;
+        fs::write(parked.join("rvr-wheels.txt"), b"legacy")?;
+        for file in ["rim_demo.zdr", "tyre_demo_hi.zdr", "rim_other.zdr", "demo.zft"] {
+            fs::write(parked.join("addon").join(file), b"test")?;
+        }
+        let mut moves = Vec::new();
+        stage_donor_wheels(&parked, "demo", &stage, &mut moves)?;
+        assert_eq!(moves.len(), 3);
+        moves.push((parked.clone(), active.clone()));
+        moves.push((tmp.path().join("missing"), tmp.path().join("unused")));
+        assert!(publish(&moves).is_err());
+        assert!(parked.join("rvr-wheels.txt").is_file());
+        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 4);
+        moves.pop();
+        publish(&moves)?;
+        assert!(!active.join("rvr-wheels.txt").exists());
+        assert_eq!(fs::read_dir(active.join("addon"))?.count(), 2);
+        assert!(active.join("addon/rim_other.zdr").is_file());
+        assert!(active.join("addon/demo.zft").is_file());
         Ok(())
     }
     #[test]

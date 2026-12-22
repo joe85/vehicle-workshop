@@ -69,7 +69,9 @@ pub fn decode_rgba(
             return Ok(rgba);
         }
         let dec: Decoder = match dxgi {
-            71 | 72 => texture2ddecoder::decode_bc1,
+            // BC1 selector 3 is transparent in three-colour blocks. Ignoring
+            // it makes cutout decals look opaque during shader selection.
+            71 | 72 => texture2ddecoder::decode_bc1a,
             77 | 78 => texture2ddecoder::decode_bc3,
             80 => texture2ddecoder::decode_bc4,
             83 => texture2ddecoder::decode_bc5,
@@ -136,5 +138,19 @@ pub fn decode_rgba(
             "no analysis decoder for {}",
             f.name
         ))),
+    }
+}
+
+#[test]
+fn bc1_transparency_depends_on_endpoint_order_and_selector() {
+    for fmt in [71, 72] {
+        let mut block = [0, 0, 255, 255, 0b11_10_01_00, 0, 0, 0];
+        let alpha = |bytes: &[u8]| {
+            let img = decode_rgba(bytes, 4, 4, fmt).unwrap();
+            [3, 7, 11, 15].map(|i| img.data[i])
+        };
+        assert_eq!(alpha(&block), [255, 255, 255, 0]);
+        block[..4].reverse();
+        assert_eq!(alpha(&block), [255; 4]);
     }
 }

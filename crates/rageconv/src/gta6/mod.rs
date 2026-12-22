@@ -13,4 +13,5 @@ pub mod schemas;
 pub mod synth;
 pub mod vertex_requirements;
 pub mod window_collision;
+mod wipers;
 pub mod writer;

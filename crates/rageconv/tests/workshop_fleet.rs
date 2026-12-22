@@ -111,7 +111,7 @@ fn rebuild_vehicle_fixtures() {
     let imports = PathBuf::from(env::var_os("WORKSHOP_IMPORTS").unwrap());
     let refs = env::var_os("WORKSHOP_REFERENCE_DIR").unwrap();
     let cases =
-        env::var("WORKSHOP_FIXTURES").unwrap_or_else(|_| "bmfgt3tt ghost24 fmgt romero bell47 falcon".into());
+        env::var("WORKSHOP_FIXTURES").unwrap_or_else(|_| "bmfgt3tt ghost24 a80 fmgt romero bell47 falcon".into());
     assert!(!cases.trim().is_empty());
     for model in cases.split_whitespace() {
         assert!(model.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
@@ -169,7 +169,8 @@ fn rebuild_vehicle_fixtures() {
         }
         for suffix in ["_hi", "_mid", ""] {
             let stem = format!("{name}{suffix}");
-            check_body(&fs::read(pkg.join(format!("addon/{stem}.zft"))).unwrap(), suffix == "_mid", model == "bell47");
+            let body = fs::read(pkg.join(format!("addon/{stem}.zft"))).unwrap();
+            check_body(&body, suffix == "_mid", model == "bell47");
             let rows = audit[&stem]["materials"].as_array().unwrap();
             if let Some(expected) = &defaults {
                 let mut actual: Vec<_> = rows.iter()
@@ -187,6 +188,29 @@ fn rebuild_vehicle_fixtures() {
             assert!(rows
                 .iter()
                 .any(|r| r["draws"].as_array().is_some_and(|d| !d.is_empty())));
+            if matches!(model, "ghost24" | "a80") {
+                // Read the emitted HWGV directory. Each retained damage record
+                // must point at the outer glass, even if an inner draw shares its bone.
+                let cpu = &body[16..];
+                let dword = |at: usize| u32::from_le_bytes(cpu[at..at + 4].try_into().unwrap()) as usize;
+                let word = |at: usize| u16::from_le_bytes(cpu[at..at + 2].try_into().unwrap()) as usize;
+                let glass = dword(0xf0).checked_sub(0x50000000).expect("missing glass");
+                assert_eq!(&cpu[glass..glass + 4], b"HWGV");
+                let count = word(glass + 6);
+                let mut projected = 0;
+                for i in 0..count {
+                    let record = glass + dword(glass + 16 + i * 8);
+                    let geometry = word(record + 70);
+                    if word(record + 76) > 0 {
+                        projected += 1;
+                    }
+                    assert!(rows.iter().any(|r| r["source"] == "vehicle_vehglass"
+                        && r["draws"].as_array().is_some_and(|draws| draws.iter().any(|draw|
+                            draw["lod"] == 0 && draw["model"] == 0 && draw["geometry"] == geometry
+                        ))), "{stem} pane {i} does not target outer glass");
+                }
+                assert_eq!(projected, 6, "{stem} should have six projected shatter maps");
+            }
             if model == "ghost24" {
                 let mut paints: Vec<_> = rows
                     .iter()

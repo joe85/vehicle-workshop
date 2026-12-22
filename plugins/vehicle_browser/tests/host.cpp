@@ -1,0 +1,427 @@
+#include "fixtures.hpp"
+#include "plugin_menu_registry.hpp"
+#include "menu_abi.hpp"
+#include "shortcut.hpp"
+#include <vise_game.hpp>
+#include <bit>
+#include <chrono>
+#include <cmath>
+
+using namespace vise_menu;
+auto& registry = global_plugin_menu_registry();
+constexpr auto id = "vehicle_workshop";
+constexpr auto here = R"({"ok":true,"menu_open":true,"search_active":false,"current_page":"ext_vehicle_workshop","live_hover_previews":false})";
+constexpr auto away = R"({"ok":true,"menu_open":true,"search_active":false,"current_page":"extensions","live_hover_previews":false})";
+
+template<typename Fn>
+Fn symbol(HMODULE dll, const char* name) {
+    auto address = GetProcAddress(dll, name);
+    CHECK(address);
+    return std::bit_cast<Fn>(address);
+}
+
+ExtItemSnapshot row(std::string_view label) {
+    for (auto& item : registry.snapshot_items(id)) if (item.label == label) return item;
+    return {};
+}
+
+void action(const char* label) { CHECK(registry.invoke_action(row(label).handle)); }
+ExtItemSnapshot selector() {
+    const auto rows = registry.snapshot_items(id);
+    if (rows.empty() || rows.front().kind != ExtItemKind::Int) return {};
+    return rows.front();
+}
+void selectVehicle(int index) {
+    auto h = selector().handle;
+    CHECK(registry.set_int(h, index + 1) == VISE_OK);
+    CHECK(registry.notify_int(h, index + 1));
+}
+
+struct Host {
+    vise_tick_fn tick{};
+    vise_hud_fn render{};
+    void* user{};
+    vise_host_api_v1 api{};
+    vise_draw_api_v1 draw{};
+    uint32_t width{}, height{};
+    int created{}, uploaded{}, drawn{}, destroyed{};
+    bool valid = true, unavailable{}, uploadedRed{};
+    std::string selected;
+    int rectangles{}, labels{}, requests{}, creates{}, releases{}, nativeCalls{};
+    int result = 1;
+    bool loaded = true, inTick = false;
+    uint64_t requested{};
+    uint64_t playerGeneration = 7;
+    std::string log;
+
+    vise_status_t invoke(uint64_t native, vise_native_ctx_v1& call) {
+        using namespace vise::natives;
+        ++nativeCalls;
+        valid &= inTick;
+        call.return_count = 1;
+        call.returns[0] = 1;
+        if (native == PLAYER::PLAYER_PED_ID) {
+            call.return_count = 2;
+            call.returns[1] = playerGeneration;
+        } else if (native == STREAMING::IS_MODEL_VALID || native == STREAMING::IS_MODEL_A_VEHICLE) {
+            valid &= call.arg_count == 1;
+        } else if (native == STREAMING::REQUEST_MODEL) {
+            requested = call.args[0];
+            ++requests;
+        } else if (native == STREAMING::HAS_MODEL_LOADED) {
+#ifdef WORKSHOP_RESPAWN_TRACE
+            // One diagnostic probe precedes the request, including on a model switch.
+            if (requests != releases)
+#endif
+            valid &= requested == call.args[0];
+            call.returns[0] = loaded;
+        } else if (native == ENTITY::GET_ENTITY_COORDS) {
+            valid &= call.arg_count == 3 && call.args[0] == 1 && call.args[1] == 7 && call.args[2] == 1;
+            vise::NativeCall pos;
+            pos.push_vec3({10, 20, 30});
+            call.return_count = 2;
+            call.returns[0] = pos.ctx.args[0];
+            call.returns[1] = pos.ctx.args[1];
+        } else if (native == ENTITY::GET_ENTITY_HEADING) {
+            call.returns[0] = 0;
+        } else if (native == 0x5649534543525631ULL) {
+            vise::NativeCall expected;
+            expected.push_vec3({10, 28, 30.5f});
+            valid &= loaded && call.arg_count == 4 && requested == call.args[0]
+                && call.args[1] == expected.ctx.args[0] && call.args[2] == expected.ctx.args[1]
+                && call.args[3] == 0;
+            ++creates;
+            call.returns[0] = uint32_t(result);
+        } else if (native == STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED) {
+            valid &= call.args[0] == requested;
+            ++releases;
+        } else valid = false;
+        return VISE_OK;
+    }
+
+    Host() {
+        api.size = sizeof(api);
+        api.abi_major = VISE_ABI_MAJOR;
+        api.abi_minor = VISE_ABI_MINOR;
+        api.ctx = this;
+        api.log = [](void* ctx, vise_log_level_t, vise_str_view_t msg) {
+            static_cast<Host*>(ctx)->log.append(msg.data, msg.len).push_back('\n');
+        };
+        api.query_capability = [](void*, vise_str_view_t key, int32_t* present) {
+            *present = std::string_view(key.data, key.len) == "natives";
+            return VISE_OK;
+        };
+        api.invoke_native = [](void* ctx, uint64_t native, vise_native_ctx_v1* call) {
+            return static_cast<Host*>(ctx)->invoke(native, *call);
+        };
+        api.register_tick = [](void* ctx, vise_tick_fn f, void* u, vise_handle_t* h) {
+            auto& self = *static_cast<Host*>(ctx);
+            self.tick = f;
+            self.user = u;
+            *h = {1, 1};
+            return VISE_OK;
+        };
+        api.register_hud = [](void* ctx, vise_hud_fn f, void* u, vise_handle_t* h) {
+            auto& self = *static_cast<Host*>(ctx);
+            self.render = f;
+            self.valid &= self.user == u;
+            *h = {2, 1};
+            return VISE_OK;
+        };
+        api.unregister_tick = [](void* ctx, vise_handle_t) {
+            static_cast<Host*>(ctx)->tick = nullptr;
+            return VISE_OK;
+        };
+        api.unregister_hud = [](void* ctx, vise_handle_t) {
+            static_cast<Host*>(ctx)->render = nullptr;
+            return VISE_OK;
+        };
+        draw.size = sizeof(draw);
+        draw.viewport_width = 1920;
+        draw.viewport_height = 1080;
+        draw.ctx = this;
+        draw.create_canvas = [](void* ctx, uint32_t w, uint32_t h) {
+            auto& self = *static_cast<Host*>(ctx);
+            self.width = w;
+            self.height = h;
+            return uint32_t(++self.created);
+        };
+        draw.destroy_canvas = [](void* ctx, uint32_t canvas) {
+            auto& self = *static_cast<Host*>(ctx);
+            self.valid &= uint32_t(self.created) == canvas;
+            ++self.destroyed;
+        };
+        draw.update_canvas = [](void* ctx, uint32_t canvas, const uint8_t* data, size_t bytes, uint32_t stride) {
+            auto& self = *static_cast<Host*>(ctx);
+            self.valid &= canvas == uint32_t(self.created) && stride == self.width * 4
+                && bytes == stride * self.height && data && data[3] == 255;
+            self.uploadedRed = data && data[0] == 255;
+            ++self.uploaded;
+            return 1;
+        };
+        draw.draw_canvas = [](void* ctx, uint32_t canvas, float x, float y, float w, float h,
+                              float, float, float, float) {
+            auto& self = *static_cast<Host*>(ctx);
+            self.valid &= canvas == uint32_t(self.created) && x > 480 && y > 0
+                && x + w <= self.draw.viewport_width && y + h <= self.draw.viewport_height
+                && std::abs(w / h - float(self.width) / self.height) < .001f;
+            ++self.drawn;
+            return 1;
+        };
+        draw.draw_rect = [](void* ctx, float, float, float, float, float, float, float, float, float) {
+            ++static_cast<Host*>(ctx)->rectangles;
+        };
+        draw.draw_text_px = [](void* ctx, float, float, vise_str_view_t text, float, int32_t,
+                               float, float, float, float, int32_t align) {
+            auto& self = *static_cast<Host*>(ctx);
+            std::string_view s(text.data, text.len);
+            if (s == "Preview unavailable") self.unavailable = true;
+            if (align == VISE_TEXT_ALIGN_LEFT) self.selected = s;
+            ++self.labels;
+        };
+        draw.measure_text_px = [](void*, vise_str_view_t, float, int32_t, float*, float*) {};
+    }
+    void frame(double dt = .016) {
+        selected.clear();
+        labels = rectangles = 0;
+        unavailable = false;
+        inTick = true;
+        tick(user, dt);
+        inTick = false;
+        if (render) render(user, &draw);
+        CHECK(valid);
+    }
+    void until(auto predicate) {
+        for (int n = 0; n < 2000; ++n) {
+            frame();
+            if (predicate()) return;
+            Sleep(2);
+        }
+        throw std::runtime_error("timed out waiting for the menu or preview");
+    }
+};
+
+int wmain(int argc, wchar_t** argv) try {
+    CHECK(argc == 3);
+    static_assert(vise::game::model_hash64("focusrs_gta5") == 0x0b14a13458ee9bf5ULL);
+    workshop::SpawnShortcut button;
+    CHECK(!button.sample(false, true));
+    CHECK(!button.sample(true, true)); // carried into page
+    CHECK(!button.sample(true, false));
+    CHECK(button.sample(true, true));
+    CHECK(!button.sample(true, true)); // held
+    CHECK(!button.sample(true, false));
+    CHECK(!button.sample(false, true)); // left the gallery
+    CHECK(!button.sample(true, true));
+    Fixture f;
+    auto path = f.root / "plugins/workshop-browser.asi";
+    fs::create_directories(path.parent_path());
+    fs::copy_file(argv[2], path);
+    const auto images = f.root / "previews";
+    CHECK(SetEnvironmentVariableW(L"WORKSHOP_BROWSER_PREVIEWS", images.c_str()));
+    auto plugin = LoadLibraryW(path.c_str());
+    CHECK(plugin);
+    auto init = symbol<vise_plugin_entry_fn>(plugin, "vise_plugin_init");
+    auto shutdown = symbol<vise_plugin_shutdown_fn>(plugin, "vise_plugin_shutdown");
+    Host host;
+    vise_plugin_info_v1 info{};
+    host.api.size = 8;
+    CHECK(init(&host.api, &info) == VISE_ERR_ABI_MISMATCH);
+    host.api.size = sizeof(host.api);
+    CHECK(init(&host.api, &info) == VISE_OK);
+    CHECK(init(&host.api, &info) == VISE_ERR_ALREADY_REGISTERED);
+    CHECK(host.tick && host.render);
+    host.frame();
+
+    auto fixture = LoadLibraryW(argv[1]);
+    CHECK(fixture);
+    auto configure = symbol<void (*)(const void*, const char*)>(fixture, "configure");
+    static_assert(sizeof(vise_menu_ext_v1) == sizeof(workshop::Menu));
+    auto menu = *global_plugin_menu_ext_v1();
+    menu.size = offsetof(vise_menu_ext_v1, register_info);
+    configure(&menu, here);
+    host.frame();
+    CHECK(!registry.find_submenu(id));
+    menu.size = sizeof(menu);
+    auto oldSet = menu.set_int;
+    menu.set_int = nullptr;
+    host.frame();
+    CHECK(!registry.find_submenu(id));
+    menu.set_int = oldSet;
+    registry.set_menu_open(true);
+    host.until([]{ return row("No vehicles installed").handle; });
+    CHECK(registry.find_submenu(id)->title == "Vehicle Workshop");
+    CHECK(!host.drawn);
+
+    for (int i = 100; i < 166; ++i) f.package("fixture_" + std::to_string(i));
+    png(images / "fixture_100.png", red);
+    png(images / "fixture_101.png", red);
+    png(images / "fixture_164.png", green);
+    std::ofstream(images / "fixture_103.png") << "bad";
+    action("Refresh vehicles");
+    host.until([]{ return selector().handle; });
+    CHECK(selector().int_max == 65 && row("Position").info_text == "1 / 66");
+    host.until([&]{ return host.drawn > 0; });
+    CHECK(host.uploadedRed && host.selected == "fixture_100");
+    CHECK(host.labels == 2 && host.rectangles == 2 && row("Close gallery").handle);
+    for (int i = 0; i < 20; ++i) host.frame();
+    CHECK(host.uploaded == 1 && host.created == 1);
+    selectVehicle(1);
+    host.until([&]{ return host.uploaded == 2; });
+    CHECK(host.created == 1 && host.selected == "fixture_101");
+
+    int before = host.drawn;
+    for (int i : {2, 3}) {
+        selectVehicle(i);
+        host.until([&]{ return host.unavailable; });
+        CHECK(host.drawn == before);
+    }
+    for (int i = 0; i < 300; ++i) selectVehicle(i % 3);
+    auto page = row("Page").handle;
+    CHECK(registry.set_int(page, 2) == VISE_OK);
+    CHECK(registry.notify_int(page, 2));
+    CHECK(selector().int_max == 3 && row("Position").info_text == "65 / 66");
+    host.until([&]{ return host.drawn > before; });
+    CHECK(!host.uploadedRed && host.selected == "fixture_164" && host.created == 2 && host.destroyed == 1);
+    selectVehicle(-1);
+    CHECK(selector().label == "fixture_165" && selector().int_value == 2);
+    selectVehicle(2);
+    CHECK(selector().label == "fixture_164" && selector().int_value == 1);
+    host.frame();
+    CHECK(!host.nativeCalls);
+
+    before = host.drawn;
+    action("Close gallery");
+    host.frame();
+    CHECK(host.selected.empty() && host.drawn == before && host.destroyed == host.created);
+    action("Open gallery");
+    configure(&menu, away);
+    host.frame();
+    CHECK(host.drawn == before && host.selected.empty());
+    configure(&menu, here);
+    host.until([&]{ return host.drawn > before; });
+    before = host.drawn;
+    configure(&menu, away);
+    host.frame();
+    CHECK(host.drawn == before && host.selected.empty() && host.created == host.destroyed);
+    configure(&menu, nullptr);
+    host.frame();
+    CHECK(host.drawn == before && row("Preview unavailable").handle);
+    configure(&menu, here);
+    host.until([&]{ return host.drawn > before; });
+    registry.set_menu_open(false);
+    host.frame();
+    CHECK(host.selected.empty() && host.destroyed == host.created);
+    registry.set_menu_open(true);
+    host.draw.size = offsetof(vise_draw_api_v1, create_canvas);
+    host.frame();
+    CHECK(row("Preview unavailable").handle && selector().handle);
+    host.draw.size = sizeof(host.draw);
+    host.draw.update_canvas = nullptr;
+    selectVehicle(1);
+    host.frame();
+    CHECK(host.selected.empty() && selector().handle);
+    action("Refresh vehicles");
+    host.until([]{ return selector().handle; });
+    CHECK(row("Position").info_text == "66 / 66");
+    configure(&menu, away);
+    selectVehicle(1);
+    host.frame();
+    CHECK(!host.nativeCalls);
+    configure(&menu, here);
+    selectVehicle(1); // VISE Select on the active integer row
+    CHECK(!host.nativeCalls);
+    host.loaded = false;
+    host.frame();
+    CHECK(host.requests == 1 && host.requested == vise::game::model_hash64("fixture_165"));
+    selectVehicle(0); // queued spawn retains the ID selected at activation
+    host.frame();
+    CHECK(!host.creates);
+    host.loaded = true;
+    host.result = 0;
+    host.frame();
+    CHECK(host.creates == 1 && !host.releases);
+    host.result = 1;
+    host.frame();
+    CHECK(host.creates == 2 && row("Spawn").info_text == "Spawning fixture_165");
+    selectVehicle(0);
+    host.frame(3.1);
+    CHECK(host.releases == 1 && host.requests == 1);
+    selectVehicle(0);
+    host.frame();
+    host.loaded = false;
+    host.frame(10.1);
+    CHECK(host.releases == 2 && host.creates == 2 && row("Spawn").info_text.starts_with("Timed out"));
+    host.loaded = true;
+    host.result = -1;
+    selectVehicle(0);
+    host.frame();
+    host.frame();
+    CHECK(host.releases == 3 && host.creates == 3 && row("Spawn").info_text.starts_with("Refused"));
+#ifdef WORKSHOP_RESPAWN_TRACE
+    CHECK(host.log.find("stage=before_request loaded=false repeat=false") != std::string::npos);
+    // Back to the first accepted model after another model timed out and was refused.
+    selectVehicle(1);
+    selectVehicle(1);
+    host.log.clear();
+    host.loaded = false;
+    host.frame();
+    host.frame(7);
+    CHECK(host.requests == 4 && host.creates == 3 && host.releases == 3);
+    CHECK(host.log.find("stage=before_request loaded=false repeat=true") != std::string::npos);
+    host.loaded = true;
+    host.result = 0;
+    const auto start = std::chrono::steady_clock::now();
+    host.frame();
+    CHECK(row("Spawn").info_text == "Model loaded. Spawning in 10s");
+    selectVehicle(1); // Repeated input must not bypass or restart the countdown.
+    host.frame(10.1); // A large tick delta cannot expire the hold or the loading timeout.
+    CHECK(host.requests == 4 && host.creates == 3 && host.releases == 3);
+    CHECK(host.log.find("stage=create_call") == std::string::npos);
+    for (int i = 0; i < 600 && host.creates == 3; ++i) {
+        Sleep(20);
+        host.frame(.02);
+    }
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::seconds(10));
+    CHECK(host.creates == 4 && host.releases == 3);
+    CHECK(host.log.find("stage=ready") < host.log.find("stage=hold loaded=true"));
+    CHECK(host.log.find("stage=hold loaded=true") < host.log.find("stage=hold_complete"));
+    CHECK(host.log.find("stage=hold_complete") < host.log.find("stage=create_call"));
+    CHECK(host.log.find("stage=create_return result=0") != std::string::npos);
+    host.result = 1;
+    host.frame();
+    CHECK(host.creates == 5 && host.requests == 4);
+    host.frame(3.1);
+    CHECK(host.releases == 4 && host.log.find("stage=release") != std::string::npos);
+    selectVehicle(1);
+    host.frame();
+    host.frame();
+    host.loaded = false;
+    host.frame();
+    CHECK(row("Spawn").info_text.starts_with("Model unloaded") && host.releases == 5 && host.creates == 5);
+    host.loaded = true;
+    selectVehicle(1);
+    host.frame();
+    host.frame();
+    ++host.playerGeneration;
+    host.frame();
+    CHECK(row("Spawn").info_text.starts_with("Player changed") && host.releases == 6 && host.creates == 5);
+#endif
+    shutdown(&host.api);
+    CHECK(!host.tick && !host.render && !registry.find_submenu(id));
+
+    host.api.register_hud = nullptr;
+    CHECK(init(&host.api, &info) == VISE_OK);
+    host.until([]{ return selector().handle; });
+    selectVehicle(5);
+    CHECK(row("Position").info_text == "6 / 66" && row("Preview unavailable").handle);
+    shutdown(&host.api);
+    CHECK(!registry.find_submenu(id));
+    FreeLibrary(plugin);
+    FreeLibrary(fixture);
+    std::cout << "ASI lifecycle, registry, navigation and HUD checks passed\n";
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+}
