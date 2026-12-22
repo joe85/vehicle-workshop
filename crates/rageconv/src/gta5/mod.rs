@@ -15,6 +15,41 @@ use crate::value::{Dict, Obj, Value};
 use reader::{RResult, Res};
 use std::path::Path;
 
+/// Mod authors sometimes use runs of dashes as section dividers in XML
+/// comments. Blank the dashes in invalid comment bodies only, retaining
+/// element values, line numbers and the original file.
+pub fn meta_xml(xml: &str) -> std::borrow::Cow<'_, str> {
+    use std::{borrow::Cow, sync::LazyLock};
+    static BLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?s)<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<!--(.*?)-->").unwrap()
+    });
+    let mut output = Cow::Borrowed(xml);
+    if xml.contains("<!--") {
+        for body in BLOCK.captures_iter(xml).filter_map(|c| c.get(1)) {
+            let text = body.as_str();
+            if text.contains("--") || text.ends_with('-') {
+                output.to_mut().replace_range(body.range(), &text.replace('-', " "));
+            }
+        }
+    }
+    output
+}
+
+#[test]
+fn meta_dividers_keep_fields_and_do_not_reveal_commented_out_items() {
+    let xml = "<root>\r\n  <!----------->\r\n<modelName>a--b</modelName>\
+               <!-- -- <Item/> -- -->\n<value><![CDATA[<!----------->]]></value></root>";
+    let clean = meta_xml(xml);
+    assert_eq!(clean.lines().count(), xml.lines().count());
+    let doc = roxmltree::Document::parse(&clean).unwrap();
+    let field = |key: &str| doc.descendants().find(|n| n.has_tag_name(key));
+    assert_eq!(field("modelName").unwrap().text(), Some("a--b"));
+    assert_eq!(field("value").unwrap().text(), Some("<!----------->"));
+    assert!(field("Item").is_none());
+    assert!(roxmltree::Document::parse(&meta_xml("<root><!--broken</root>")).is_err());
+    assert!(roxmltree::Document::parse(&meta_xml("<root><item></root>")).is_err());
+}
+
 pub const YFT_GEN9: u32 = 171;
 pub const YFT_LEGACY: u32 = 162;
 pub const YTD_GEN9: u32 = 5;

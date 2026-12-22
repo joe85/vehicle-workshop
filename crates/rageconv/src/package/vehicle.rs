@@ -142,6 +142,7 @@ pub(super) fn select(
     let xml = fs::read_to_string(source.join("vehicles.meta")).unwrap_or_else(|_| "<root/>".into());
     // Some archives leave an empty, nameless placeholder where an optional tag was removed.
     let xml = xml.replace("< />", "");
+    let xml = rageconv::gta5::meta_xml(&xml);
     let doc = roxmltree::Document::parse(&xml)?;
     let row = doc
         .descendants()

@@ -81,6 +81,7 @@ fn flight(source: &Path, folder: &Path, id: &str) -> Result<()> {
         return Ok(());
     }
     let xml = fs::read_to_string(source.join("handling.meta"))?;
+    let xml = rageconv::gta5::meta_xml(&xml);
     let doc = roxmltree::Document::parse(&xml)?;
     let mut items = doc
         .descendants()

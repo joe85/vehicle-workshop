@@ -188,6 +188,7 @@ pub(super) fn profile(source: &Path, base: &str, id: &str, car: bool) -> Result<
         return Ok(profile);
     }
     let xml = fs::read_to_string(path)?;
+    let xml = rageconv::gta5::meta_xml(&xml);
     let doc = roxmltree::Document::parse(&xml)?;
     let rows: Vec<_> = doc
         .descendants()

@@ -144,11 +144,12 @@ fn parse_xml(data: &[u8]) -> Option<Element> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     // expat decodes the declared encoding; only UTF-8 (and its ASCII subset) is supported here.
     let text = std::str::from_utf8(data).ok()?;
+    let text = crate::gta5::meta_xml(text);
     let opts = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()
     };
-    let doc = roxmltree::Document::parse_with_options(text, opts).ok()?;
+    let doc = roxmltree::Document::parse_with_options(&text, opts).ok()?;
     Some(Element::from_node(doc.root_element()))
 }
 
