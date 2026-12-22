@@ -349,21 +349,40 @@ pub(super) fn glass_records(raw: &[u8], child_count: usize) -> Option<Vec<(usize
     (pos == raw.len()).then_some(records)
 }
 
+// Empty 1x1 exporter placeholders have neither a projection nor a shatter map.
+pub(super) fn empty_glass_record(record: &[u8]) -> bool {
+    record[72..78] == [1, 0, 1, 0, 0, 0] && record[..48].iter().all(|&v| v == 0)
+}
+
 pub(super) fn remap_glass(
     raw: &[u8],
     children: &[usize],
     geometry: impl Fn(usize, u16) -> Option<u16>,
 ) -> Option<Vec<u8>> {
     let source = glass_records(raw, children.len())?;
-    let mut out = raw[..16 + 8 * source.len().next_multiple_of(2)].to_vec();
+    let original_count = source.len();
     let mut records = Vec::with_capacity(source.len());
     for (old, draw, bytes) in source {
         let child = children[old];
-        records.push((u16::try_from(child).ok()?, geometry(child, draw)?, bytes));
+        let Some(target) = geometry(child, draw) else {
+            // Some exporters point dummy entries at body paint. Keep the valid
+            // panes, but never silently drop a real damage map.
+            if empty_glass_record(bytes) {
+                continue;
+            }
+            return None;
+        };
+        records.push((u16::try_from(child).ok()?, target, bytes));
     }
     records.sort_by_key(|r| r.0);
-    if records.windows(2).any(|w| w[0].0 == w[1].0) {
+    if records.is_empty() || records.windows(2).any(|w| w[0].0 == w[1].0) {
         return None;
+    }
+    let header_len = 16 + 8 * records.len().next_multiple_of(2);
+    let mut out = raw[..header_len].to_vec();
+    if records.len() != original_count {
+        out[6..8].copy_from_slice(&(records.len() as u16).to_le_bytes());
+        out[12..].fill(0);
     }
     for (i, (child, geom, bytes)) in records.into_iter().enumerate() {
         let entry = 12 + 8 * i;
@@ -374,6 +393,8 @@ pub(super) fn remap_glass(
         out[start + 68..start + 70].copy_from_slice(&child.to_le_bytes());
         out[start + 70..start + 72].copy_from_slice(&geom.to_le_bytes());
     }
+    let size = u32::try_from(out.len()).ok()?;
+    out[8..12].copy_from_slice(&size.to_le_bytes());
     Some(out)
 }
 
@@ -400,6 +421,14 @@ mod glass_tests {
         assert_eq!(&out[212..216], &[14, 0, 128, 0]);
         assert_eq!(&out[256..260], b"data");
         assert!(remap_glass(&b, &[14, 4], |_, _| None).is_none());
+        // An unresolvable empty entry must not erase its neighbour's map.
+        b[160 + 72..160 + 78].copy_from_slice(&[1, 0, 1, 0, 0, 0]);
+        let partial = remap_glass(&b, &[1, 0], |child, _| (child == 1).then_some(9)).unwrap();
+        let rows = super::glass_records(&partial, 2).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].0, rows[0].1), (1, 9));
+        assert_eq!(&rows[0].2[112..116], b"data");
+        assert!(remap_glass(&b, &[1, 0], |child, _| (child == 0).then_some(9)).is_none());
         b[32 + 68] = 1;
         assert!(remap_glass(&b, &[14, 4], |_, g| Some(g)).is_none());
     }
@@ -526,7 +555,7 @@ pub(super) fn quarter_windows(src: &Fragment) -> Option<Fragment> {
             .find(|w| w.get("item_id").and_then(Value::as_int) == Some(ci as i128))?;
         let start = usize::try_from(w.get("offset_in_block")?.as_int()?).ok()?;
         let rec = raw.get(start..start + 112)?;
-        if rec[72..78] != [1, 0, 1, 0, 0, 0] || rec[..48].iter().any(|&v| v != 0) {
+        if !empty_glass_record(rec) {
             return None;
         }
         let gi = u16::from_le_bytes([rec[70], rec[71]]) as usize;

@@ -1012,6 +1012,48 @@ pub fn prepare_from_gta5(
     Ok(frag)
 }
 
+// Recovered panes are fitted to vehicle_vehglass triangles. Inner glass and
+// the outer pane can share both a bone and a VI shader. Use the original
+// material to distinguish them even when another LOD reorders the draws.
+// Authored glass records already identify their own source geometry.
+fn pane_draw(geos: &[Geometry], shaders: &[Shader], bone: i64, authored: Option<u16>) -> Option<u16> {
+    let mut matches = geos.iter().enumerate().filter(|(_, g)| {
+        if !g.bone_palette.as_ref().is_some_and(|p| p.contains(&bone)) {
+            return false;
+        }
+        let shader = &shaders[g.shader_index as usize];
+        shader.name_hash as u32 == 0xfa9cc069 && match authored {
+            Some(source) => g.extras.get("source_geometry").and_then(Value::as_int) == Some(source as i128),
+            None => shader.extras.get("v_shader").and_then(Value::as_str) == Some("vehicle_vehglass"),
+        }
+    });
+    let (index, _) = matches.next()?;
+    if matches.next().is_some() { return None; }
+    u16::try_from(index).ok()
+}
+
+#[test]
+fn recovered_glass_distinguishes_inner_skin_from_breakable_pane() {
+    let shaders = ["vehicle_vehglass_inner", "vehicle_vehglass"].map(|source| {
+        let mut shader = Shader { name_hash: 0xfa9cc069, ..Default::default() };
+        shader.extras.set("v_shader", source);
+        shader
+    });
+    let mut geos = [0, 1].map(|shader_index| {
+        let mut g = Geometry { shader_index, bone_palette: Some(vec![7]), ..Default::default() };
+        g.extras.set("source_geometry", shader_index + 10);
+        g
+    });
+    assert_eq!(pane_draw(&geos, &shaders, 7, None), Some(1));
+    assert_eq!(pane_draw(&geos, &shaders, 7, Some(10)), Some(0));
+    assert_eq!(pane_draw(&geos, &shaders, 8, None), None);
+    assert_eq!(pane_draw(&geos[..1], &shaders, 7, None), None);
+    geos.reverse();
+    assert_eq!(pane_draw(&geos, &shaders, 7, None), Some(0));
+    geos[1].shader_index = 1;
+    assert_eq!(pane_draw(&geos, &shaders, 7, None), None);
+}
+
 fn physics_stage(
     frag: &mut Fragment,
     src: &Fragment,
@@ -1156,18 +1198,8 @@ fn physics_stage(
         let model = frag.drawable.lods.iter().flatten().next().and_then(|l| l.models.first());
         let glass = super::window_collision::remap_glass(raw, &po.child_remap, |child, source| {
             let bone = ph.groups[ph.children.get(child)?.group as usize].bone as i64;
-            let mut matches = model?.geometries.iter().enumerate().filter(|(_, g)| {
-                // Recovered records are fit against the most detailed mesh.
-                // A lower level may reorder draws. Require one glass draw
-                // using the pane bone in the actual exported level.
-                (src.extras.get("recovered_glass_raw").is_some()
-                    || g.extras.get("source_geometry").and_then(Value::as_int) == Some(source as i128))
-                    && g.bone_palette.as_ref().is_some_and(|p| p.contains(&bone))
-                    && frag.drawable.shaders[g.shader_index as usize].name_hash as u32 == 0xfa9cc069
-            });
-            let (index, _) = matches.next()?;
-            if matches.next().is_some() { return None; }
-            u16::try_from(index).ok()
+            let authored = src.extras.get("recovered_glass_raw").is_none().then_some(source);
+            pane_draw(&model?.geometries, &frag.drawable.shaders, bone, authored)
         });
         if let Some(bytes) = glass {
             frag.extras.set("vehicle_glass_raw", Value::Bytes(bytes));

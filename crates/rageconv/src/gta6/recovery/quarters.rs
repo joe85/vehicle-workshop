@@ -66,7 +66,7 @@ pub(super) fn split_shared_pair(src: &Fragment) -> Option<Fragment> {
         if rows.len() != main.len()
             || rows
                 .iter()
-                .any(|(_, _, r)| r[..48].iter().any(|&v| v != 0) || r[72..78] != [1, 0, 1, 0, 0, 0])
+                .any(|(_, _, r)| !super::super::window_collision::empty_glass_record(r))
             || !main.iter().all(|&id| {
                 rows.iter().any(|(i, draw, _)| {
                     src.children[*i].bone_tag == bones[id].tag && parts[id].draws == [*draw]

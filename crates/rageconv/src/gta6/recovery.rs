@@ -452,7 +452,7 @@ fn project_empty_glass(src: &Fragment, parts: &[Surface]) -> Option<Vec<u8>> {
     let mut changed = false;
     for (child, draw, r) in super::window_collision::glass_records(raw, src.children.len())? {
         let project = || {
-            if r[..48].iter().any(|&b| b != 0) || r[72..78] != [1, 0, 1, 0, 0, 0] {
+            if !super::window_collision::empty_glass_record(r) {
                 return None;
             }
             let tag = src.children.get(child)?.bone_tag;
