@@ -15,7 +15,8 @@ import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
-type Dashboard = {vehicle_limit:number; limit_warning:string; browser:boolean; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type PluginState = "missing"|"installed"|"different"
+type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
 type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
@@ -237,16 +238,19 @@ function Workshop(){
     saveWarning.current?.close()
   }
   const [setupError,setSetupError]=useState("")
+  const [pluginWarning,setPluginWarning]=useState("")
   const [success,setSuccess]=useState("")
   useEffect(()=>{
     if(!success)return
     const timer=window.setTimeout(()=>setSuccess(""),7000)
     return ()=>window.clearTimeout(timer)
   },[success])
-  function setupAction(label:string,command?:string){
+  function setupAction(label:string,command?:string,plugin?:"browser"|"vtol"){
     void run(label,async()=>{
-      if(command)await invoke(command,{folder:data?.runner})
-      await refresh()
+      try{
+        if(command)await invoke(command,{folder:data?.runner,plugin,replace:plugin&&data?.[plugin]==="different"})
+        if(plugin==="vtol")setPluginWarning("")
+      }finally{await refresh()}
     },setSetupError)
   }
   function finishWelcome(){
@@ -315,7 +319,8 @@ function Workshop(){
   async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",tune?:Tune){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,message)}
-    await invoke<void>("change_package",{root,name,action,progress,tune})
+    const warning=await invoke<string|null>("change_package",{root,name,action,progress,tune})
+    if(warning)setPluginWarning(warning)
     if(action==="prepare")return
     try{
       if(action==="install"||action==="rebuild")localStorage.setItem(installKey(root,name),String(Date.now()))
@@ -358,6 +363,7 @@ function Workshop(){
     if(view!==readAngle())return refresh()
     state.cars=combineVehicles(state.cars,state.root)
     setNames(Object.fromEntries(state.cars.map(c=>[nameKey(c),localStorage.getItem(nameKey(c))??localStorage.getItem("workshop.name.package."+c.name)??""])))
+    if(state.vtol==="installed")setPluginWarning("")
     setData(state)
     return state
   }
@@ -633,6 +639,7 @@ function Workshop(){
   </aside>
   <main>
     {!selected&&notice(error,()=>setError(""))}
+    {!selected&&notice(pluginWarning,()=>setPluginWarning(""))}
     {!selected&&page==="Import vehicle"&&notice(importError,()=>setImportError(""))}
     {page==="Queue"?<section className="queuePage">
       <h2>Queue</h2>
@@ -680,11 +687,13 @@ function Workshop(){
         <button className="outline" disabled={!!busy} onClick={()=>run("Installing collection...",async()=>{
           setSuccess("")
           setCollection("")
-          const count=await invoke<number|null>("install_collection",{root:data.root})
-          if(count!==null){
+          const result=await invoke<[number,string|null]|null>("install_collection",{root:data.root})
+          if(result!==null){
+            const [count,warning]=result
+            if(warning)setPluginWarning(warning)
             const current=await refresh()
             if(current.root!==data.root||current.cars.filter(c=>c.installed).length<count)throw new Error("Check Installed vehicles to confirm this collection.")
-            setCollection("Installed "+count+" vehicles. Start the game normally.")
+            setCollection("Installed "+count+" vehicles."+(warning?"":" Start the game normally."))
             setSuccess(count+" vehicles installed")
             if(count===current.vehicle_limit)setLimitReason("reached")
           }
@@ -772,6 +781,7 @@ function Workshop(){
         {prepErrors[selected.name]&&<div role="alert">{prepErrors[selected.name]}</div>}
         {selected.image&&selected.source&&previewErrors[selected.source]&&<div role="alert">{previewErrors[selected.source]}</div>}
         {vehicleError?.name===selected.name&&notice(vehicleError.message,()=>setVehicleError(undefined))}
+        {notice(pluginWarning,()=>setPluginWarning(""))}
         {previewSource ? previewErrors[previewSource]
           ? <div role="alert">{previewErrors[previewSource]} Reopen this vehicle to retry.</div>
           : <div className="gallery">
@@ -864,13 +874,21 @@ function Workshop(){
           <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
           <p><strong>Required for vehicle streaming</strong> · Enable <strong>vise-vfs</strong> in VISE and keep it enabled when you play. Without it, GTA VI won't load your installed vehicles.</p>
           {data.launcher?<><p>{data.root===data.launcher?"Workshop found the VISE streaming plugin.":"A custom vehicles folder is active. Review it in Settings."}</p>
-            <div className="setupLine"><strong>Vehicle Workshop menu</strong><span>{data.browser?"Installed":"Optional"}</span></div>
-            {data.browser?<p>In VISE, open Extensions &amp; Custom Menus → Vehicle Workshop to browse and spawn vehicles.</p>:<>
-              <p>Requires VISE 0.9.1 with the VISE menu. Close the game and its launcher before installing.</p>
-              <button className="outline" disabled={!!busy} onClick={()=>setupAction("Installing menu…","install_browser")}>Install Workshop menu</button>
-            </>}
+            <p>Close the game and launcher before installing or updating plugins.</p>
+            {(["browser","vtol"] as const).map(plugin=>{
+              const state=data[plugin]
+              const label=plugin==="browser"?"Workshop menu":"VTOL switch"
+              const action=state==="different"?"Update":"Install"
+              return <div key={plugin}>
+                <div className="setupLine"><strong>{label}</strong><span>{state==="installed"?"Installed":state==="different"?"Different version":"Not installed"}</span></div>
+                <p>{plugin==="browser"?"Browse vehicles and use Spawn inside from the VISE menu.":
+                  "Switch flight modes with E or hold L3 for 0.65 seconds. Workshop installs this plugin automatically with supported aircraft."}</p>
+                {state!=="installed"&&<button className="outline" disabled={!!busy}
+                  onClick={()=>setupAction(action==="Update"?"Updating plugin…":"Installing plugin…","install_plugin",plugin)}>{action} {label}</button>}
+              </div>
+            })}
           </>:<>
-            <p>Close the game and its launcher. Workshop will download VISE 0.9.1 from GitHub, verify it and run its installer with the VISE menu in the folder above.</p>
+            <p>Close the game and its launcher. Workshop will download VISE 0.9.1 from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.</p>
             <button className="setupPrimary" disabled={!!busy} onClick={()=>setupAction("Installing VISE…","install_vise")}>Download &amp; install VISE</button>
           </>}
         </>}

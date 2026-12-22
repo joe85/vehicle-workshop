@@ -114,7 +114,7 @@ You can spawn by name without installing the Workshop extension. Launch the game
 
 **One-time setup** requires VISE 0.9.1 with the VISE menu. If you have an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first.
 
-1. Close the game and launcher. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. Workshop leaves existing plugins in place.
+1. Close the game and launcher. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
 2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
 3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
 
@@ -130,7 +130,9 @@ See the [menu guide](plugins/vehicle_browser/README.md) for manual installation,
 
 Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
 
-With the game and launcher closed, copy `rageconv/workshop-vtol.asi` from the Workshop download to your runner's `plugins` folder to install the [VTOL switch for VISE](plugins/vtol/README.md). In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
+Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. To install it separately or update an existing copy, close the game and launcher, then choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
+
+In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 
 ## Report a problem
 

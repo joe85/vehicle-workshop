@@ -79,7 +79,8 @@ struct Dashboard {
     limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
-    browser: bool,
+    browser: setup::PluginState,
+    vtol: setup::PluginState,
     manual: bool,
     packaging: bool,
     previews: bool,
@@ -270,12 +271,14 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         }
     }
     cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
+    let runner = setup::runner(&dir);
     Ok(Dashboard {
         vehicle_limit: launcher::vehicle_limit::MAX_INSTALLED,
         limit_warning: launcher::vehicle_limit::warning(),
         launcher: setup::target(&dir),
-        browser: setup::runner(&dir).as_deref().is_some_and(setup::browser_installed),
-        runner: setup::runner(&dir),
+        browser: setup::Plugin::Browser.state(runner.as_deref()),
+        vtol: setup::Plugin::Vtol.state(runner.as_deref()),
+        runner,
         manual: dir.join("runner-path.txt").is_file(),
         packaging: converter::binary().is_file() && references::game(&dir).is_some(),
         previews: converter::binary().is_file(),
@@ -314,7 +317,7 @@ async fn change_package(
     tune: Option<std::collections::BTreeMap<String, f64>>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let dir = data(&app)?;
     let valid_import = action == "delete" && name.strip_suffix("_gta5").is_some_and(safe);
     if !(safe(&name) || valid_import)
@@ -379,7 +382,11 @@ async fn change_package(
                 .unwrap_or("Package update failed")
                 .into());
         }
-        Ok(())
+        Ok(if matches!(action.as_str(), "install" | "rebuild") {
+            setup::flight_plugin(&dir, &root, Some(&name))
+        } else {
+            None
+        })
     })
     .await
     .map_err(err)?
@@ -395,7 +402,7 @@ fn use_launcher(app: tauri::AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Option<usize>> {
+async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Option<(usize, Option<String>)>> {
     if vehicles_root(&data(&app)?) != root {
         return Err("Refresh Workshop after changing folders.".into());
     }
@@ -404,7 +411,8 @@ async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Opti
         .pick_folder().await else { return Ok(None) };
     tauri::async_runtime::spawn_blocking(move || {
         if setup::target(&data(&app)?).as_ref() != Some(&root) { return Err("Launcher target changed.".into()); }
-        launcher::install_selected(source.path(), &root).map(Some).map_err(err)
+        let count = launcher::install_selected(source.path(), &root).map_err(err)?;
+        Ok(Some((count, setup::flight_plugin(&data(&app)?, &root, None))))
     }).await.map_err(err)?
 }
 
@@ -558,7 +566,7 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
-            setup::install_browser,
+            setup::install_plugin,
             open_repository,
             updates::check_update,
             updates::install_update,
