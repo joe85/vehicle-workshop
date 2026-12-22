@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client"
 import { Channel, invoke } from "@tauri-apps/api/core"
 import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
-import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, Search, Settings, Trash2, Upload, X } from "lucide-react"
+import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, Search, Settings, Trash2, Upload, Wrench, X } from "lucide-react"
 import { SlidersHorizontal } from "lucide-react"
 import { TuneCar, type Tune } from "./TuneCar"
 import { Stock, stockCategories } from "./Stock"
@@ -710,6 +710,9 @@ function Workshop(){
             disabled={!!busy||pending.current.has(selected.source)} onClick={()=>replaceGallery.current?.showModal()}>
             <RefreshCw size={16} className={pending.current.has(selected.source)?"spin":""}/>
           </button>}
+        {!labOpen&&!confirmRemoval&&selected.installed&&selected.build?.status==="current"&&selected.sourceReady&&data?.online&&data.packaging&&
+          <button className="editName" title="Rebuild and reinstall" aria-label="Rebuild and reinstall"
+            disabled={!!busy} onClick={()=>rebuildDialog.current?.showModal()}><Wrench size={16}/>Rebuild</button>}
         {!confirmRemoval&&<button className="deleteVehicle" title="Delete" disabled={!!busy||(!!selected.package&&(!data?.online||!data?.packaging))}
           onClick={()=>deleteDialog.current?.showModal()}><Trash2 size={16}/>Delete</button>}
         {confirmRemoval&&<button className="cancelRemoval" onClick={()=>setConfirmRemoval(false)}>Cancel</button>}
