@@ -75,6 +75,8 @@ struct Vehicle {
 }
 #[derive(Serialize)]
 struct Dashboard {
+    vehicle_limit: usize,
+    limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
     browser: bool,
@@ -269,6 +271,8 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
     }
     cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
     Ok(Dashboard {
+        vehicle_limit: launcher::vehicle_limit::MAX_INSTALLED,
+        limit_warning: launcher::vehicle_limit::warning(),
         launcher: setup::target(&dir),
         browser: setup::runner(&dir).as_deref().is_some_and(setup::browser_installed),
         runner: setup::runner(&dir),

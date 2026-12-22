@@ -15,7 +15,7 @@ import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
-type Dashboard = {browser:boolean; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Dashboard = {vehicle_limit:number; limit_warning:string; browser:boolean; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
 type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
@@ -193,6 +193,23 @@ function PreviewOptions({sample,angle,onChange}:{sample?:Vehicle;angle:Angle;onC
   </article>
 }
 
+type LimitReason = "reached" | "blocked" | "collection"
+function VehicleLimit({data,reason,dismiss}:{data:Dashboard;reason:LimitReason;dismiss:()=>void}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  useLayoutEffect(()=>{dialog.current?.showModal()},[])
+  return <dialog className="saveWarning" ref={dialog} aria-labelledby="limitTitle" aria-describedby="limitAdvice" onClose={dismiss}>
+    <article>
+      <h2 id="limitTitle">{reason==="collection"?"Collection exceeds the "+data.vehicle_limit+"-vehicle limit":data.vehicle_limit+"-vehicle limit reached"}</h2>
+      <div id="limitAdvice">
+        <p className="saveRisk"><strong>{reason==="reached"?"Installation complete. All slots are in use.":"Nothing was installed."}</strong>{data.limit_warning}</p>
+        <p>{reason==="collection"?"Choose a collection with "+data.vehicle_limit+" vehicles or fewer.":
+          "Uninstall a vehicle before installing another. You can still import, preview and rebuild vehicles."}</p>
+      </div>
+      <form method="dialog" className="choiceActions"><button>Got it</button></form>
+    </article>
+  </dialog>
+}
+
 function Workshop(){
   const [angle,setAngle]=useState<Angle>(readAngle)
   const [motion,setMotion]=useState(()=>localStorage.getItem("workshop.motion")!=="off")
@@ -264,6 +281,7 @@ function Workshop(){
   const lock=useRef(false)
   const cars=data?.cars??[]
   const installed=cars.filter(c=>c.installed)
+  const [limitReason,setLimitReason]=useState<LimitReason>()
   const selected=cars.find(c=>c.name===selection)
   const [tuning,setTuning]=useState<"open"|"hidden"|false>(false)
   const [confirmRemoval,setConfirmRemoval]=useState(false)
@@ -400,6 +418,10 @@ function Workshop(){
     if(!data)return
     if(!rebuild&&car.installed&&!confirmRemoval){setConfirmRemoval(true);return}
     const action=rebuild?"rebuild":car.installed?"uninstall":"install"
+    if(action==="install"&&installed.length>=data.vehicle_limit){
+      setLimitReason("blocked")
+      return
+    }
     void run(rebuild?"Rebuilding…":car.installed?"Uninstalling…":"Installing…",async()=>{
       setConfirmRemoval(false)
       setSuccess("")
@@ -415,9 +437,13 @@ function Workshop(){
           if(current.root!==data.root||!current.cars.some(c=>c.name===car.name&&c.installed&&(!rebuild||c.build?.status==="current")))
             throw new Error("Workshop couldn't confirm the installation. Refresh Installed vehicles.")
           setSuccess(title(car)+(rebuild?" rebuilt and reinstalled":" installed")+" · Spawn as "+car.name)
+          if(action==="install"&&current.cars.filter(c=>c.installed).length===current.vehicle_limit)setLimitReason("reached")
         }
       }finally{setChanging("");stage(car.name,"")}
-    },message=>setVehicleError({name:car.name,message}))
+    },message=>{
+      if(message.includes(data.limit_warning))setLimitReason("blocked")
+      else setVehicleError({name:car.name,message})
+    })
   }
   function deleteVehicle(car:Vehicle){
     if(!data)return
@@ -645,7 +671,7 @@ function Workshop(){
       <article><label className="motionSetting"><input type="checkbox" checked={motion}
         onChange={e=>{setMotion(e.target.checked);localStorage.setItem("workshop.motion",e.target.checked?"on":"off")}}/>
         Animate vehicle previews</label></article>
-      <article><h3>VISE vehicles folder</h3><p>{data?.launcher===data?.root?data?.manual?"Using the selected runner folder.":"Using your launcher settings.":data?.launcher?"Custom folder active. Launcher vehicles folder is "+data.launcher:"Check the runner folder and the VISE streaming plugin."}</p>
+      <article><h3>VISE vehicles folder</h3><p>{data?.launcher===data?.root?data?.manual?"Using the selected runner folder.":"Using your launcher settings.":data?.launcher?"Custom folder active. Launcher vehicles folder is "+data.launcher:"Check the runner folder and make sure vise-vfs is installed and enabled in VISE."}</p>
         <code>{data?.root}</code><button className="outline" onClick={()=>run("Choosing folder",async()=>{await invoke("choose",{folder:true});await refresh()})}><FolderOpen size={18}/>Choose folder</button>
         {data?.launcher && data.root!==data.launcher && <button className="outline" disabled={!!busy} onClick={()=>run("Detecting launcher",async()=>{await invoke("use_launcher");await refresh()})}>Use regular launcher</button>}
       </article>
@@ -660,7 +686,11 @@ function Workshop(){
             if(current.root!==data.root||current.cars.filter(c=>c.installed).length<count)throw new Error("Check Installed vehicles to confirm this collection.")
             setCollection("Installed "+count+" vehicles. Start the game normally.")
             setSuccess(count+" vehicles installed")
+            if(count===current.vehicle_limit)setLimitReason("reached")
           }
+        },message=>{
+          if(message.includes(data.limit_warning))setLimitReason("collection")
+          else setError(message)
         })}>Install collection</button>
         {collection&&<p role="status">{collection}</p>}
       </article>}
@@ -681,7 +711,7 @@ function Workshop(){
     {page==="Import vehicle"&&cars.some(c=>c.source&&!c.installed)&&<>
       <div className="bar"><h2>Imports</h2></div>{cards(cars.filter(c=>c.source&&!c.installed))}
     </>}
-    <div className="bar"><h2>{page==="All Vehicles"?page:"Installed vehicles"}</h2>
+    <div className="bar"><h2>{page==="All Vehicles"?page:"Installed vehicles"}{page==="Installed vehicles"&&data&&<small className="fleetCount">{installed.length} / {data.vehicle_limit}</small>}</h2>
       <label><Search size={18}/><input aria-label={page==="All Vehicles"?"Search all vehicles":"Search installed vehicles"} placeholder="Search vehicles..." value={query} onChange={e=>setQuery(e.target.value)}/></label>
       <button className="refresh" title="Refresh from disk" aria-label="Refresh from disk" onClick={()=>run("Refreshing",async()=>{await refresh()})}><RefreshCw size={17}/></button>
       {page==="Import vehicle"&&<button className="outline" onClick={()=>{setPage("Installed vehicles");document.querySelector("main")?.scrollTo(0,0)}}>View all <ChevronRight size={16}/></button>}
@@ -692,6 +722,7 @@ function Workshop(){
     </>}
   </main>
   {choice&&<ImportChooser {...choice}/>}
+  {data&&limitReason&&<VehicleLimit data={data} reason={limitReason} dismiss={()=>setLimitReason(undefined)}/>}
   <dialog className={"details vehicleDetails"+(canTune?" hasTabs":"")} ref={dialog} aria-label={selected?title(selected):undefined}
     onCancel={e=>{if(deleting||(labOpen&&busy))e.preventDefault();else if(labOpen&&e.target===e.currentTarget){e.preventDefault();setTuning("hidden")}else if(draft!==null && e.target===e.currentTarget){e.preventDefault();setDraft(null)}}}
     onClose={e=>{if(e.target===e.currentTarget)select(undefined)}}>
@@ -831,7 +862,8 @@ function Workshop(){
         {data.manual&&<p>Workshop will use this folder. Select the same runner in your launcher.</p>}
         {data.runner&&<>
           <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
-          {data.launcher?<><p>{data.root===data.launcher?"Vehicle streaming is available.":"A custom vehicles folder is active. Review it in Settings."}</p>
+          <p><strong>Required for vehicle streaming</strong> · Enable <strong>vise-vfs</strong> in VISE and keep it enabled when you play. Without it, GTA VI won't load your installed vehicles.</p>
+          {data.launcher?<><p>{data.root===data.launcher?"Workshop found the VISE streaming plugin.":"A custom vehicles folder is active. Review it in Settings."}</p>
             <div className="setupLine"><strong>Vehicle Workshop menu</strong><span>{data.browser?"Installed":"Optional"}</span></div>
             {data.browser?<p>In VISE, open Extensions &amp; Custom Menus → Vehicle Workshop to browse and spawn vehicles.</p>:<>
               <p>Requires VISE 0.9.1 with the VISE menu. Close the game and its launcher before installing.</p>

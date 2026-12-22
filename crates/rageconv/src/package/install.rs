@@ -4,6 +4,9 @@ use super::*;
 use handling::tuning::{self, Tune};
 use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
+#[path = "../../../../shared/vehicle_limit.rs"]
+mod vehicle_limit;
+
 type Fleet = BTreeMap<String, String>;
 pub(super) fn plain(p: &Path) -> Result<()> {
     let m = fs::symlink_metadata(p)?;
@@ -635,6 +638,9 @@ pub fn change(
     if install == before.0.contains_key(name) {
         return Err("Vehicle state changed. Refresh Workshop.".into());
     }
+    // Recheck under the installation lock before conversion or moving any files.
+    // A rebuild replaces one active package, including on older oversized fleets.
+    vehicle_limit::check_install(before.0.len(), usize::from(install))?;
     let mut models = before.0.clone();
     let mut dirs: BTreeMap<_, _> = models.keys().map(|n| (n.clone(), root.join(n))).collect();
     if install || rebuild {

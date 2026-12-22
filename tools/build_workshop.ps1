@@ -22,7 +22,7 @@ try {
     foreach ($file in 'cycles.exe','color/config.ocio','OpenImageDenoise_device_cpu.dll','NOTICE') {
         if (!(Test-Path -LiteralPath "$CyclesDirectory/$file")) { throw "Missing Cycles file $file" }
     }
-    # Build the menu against the VISE 0.9.1 SDK. Never distribute the test menu.
+    # Build both plugins against the VISE 0.9.1 SDK. Never distribute the test menu.
     $sdk = Join-Path $root 'work/vise-sdk'
     $rev = '9fea479fcf67e9f4b1d04b67640e50acb59873b8'
     if (!(Test-Path "$sdk/.git")) {
@@ -35,6 +35,10 @@ try {
     Invoke-WorkshopBuildStep cmake @('-S','plugins/vehicle_browser','-B',$browser,'-A','x64',"-DVISE_SOURCE=$sdk",'-DBUILD_TESTING=ON','-DWORKSHOP_RESPAWN_TRACE=OFF')
     Invoke-WorkshopBuildStep cmake @('--build',$browser,'--config','Release')
     Invoke-WorkshopBuildStep ctest @('--test-dir',$browser,'-C','Release','--output-on-failure')
+    $vtol = Join-Path $cli 'workshop-vtol'
+    Invoke-WorkshopBuildStep cmake @('-S','plugins/vtol','-B',$vtol,'-A','x64',"-DVISE_SOURCE=$sdk",'-DBUILD_TESTING=ON')
+    Invoke-WorkshopBuildStep cmake @('--build',$vtol,'--config','Release')
+    Invoke-WorkshopBuildStep ctest @('--test-dir',$vtol,'-C','Release','--output-on-failure')
     $app = Join-Path $root 'workshop/src-tauri/target'
     Invoke-WorkshopBuildStep cargo @('build','--release','--locked','--target-dir',$cli)
     Invoke-WorkshopBuildStep cargo @('test','--release','--locked','--workspace','--target-dir',$cli)
@@ -58,7 +62,7 @@ try {
         }
     }
     Copy-Item -LiteralPath 'LICENSE','MESHOPTIMIZER-LICENSE.md','workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md' -Destination $folder
-    Copy-Item -LiteralPath "$browser/Release/workshop-browser.asi" -Destination "$folder/rageconv/"
+    Copy-Item -LiteralPath "$browser/Release/workshop-browser.asi","$vtol/Release/workshop-vtol.asi" -Destination "$folder/rageconv/"
     $zip = "$output/Vehicle-Workshop-windows-x64.zip"
     Compress-Archive -LiteralPath $folder -DestinationPath $zip
     (Get-FileHash -LiteralPath $zip).Hash + '  Vehicle-Workshop-windows-x64.zip' |

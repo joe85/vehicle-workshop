@@ -28,7 +28,7 @@ You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA** or **VIctory Suspe
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
 2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe` or `victory-suspect.exe`. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
-3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. You can return to this screen through **Settings → Open setup**.
+3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
 ## Check for updates
@@ -46,6 +46,8 @@ Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if 
 Workshop checks prepared files when you install a vehicle. If the saved conversion is out of date, Workshop rebuilds it from the original import. Without that import, you can still reinstall the saved package as it is. Import the original archive again to get the latest conversion fixes.
 
 ## Import and install a vehicle
+
+> **Temporary limit of 23 installed vehicles.** A bug causes GTA VI to crash on launch with more than 23 Workshop vehicles. We're working on a fix. Workshop blocks further installs at 23. You can still import, preview and rebuild vehicles. If you already have more than 23 installed, reduce the count to 23 before launching. Only uninstall vehicles you haven't registered in-game.
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
 
@@ -128,7 +130,7 @@ See the [menu guide](plugins/vehicle_browser/README.md) for manual installation,
 
 Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
 
-Install the separate [VTOL switch for VISE](plugins/vtol/README.md) before launching the game. In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
+With the game and launcher closed, copy `rageconv/workshop-vtol.asi` from the Workshop download to your runner's `plugins` folder to install the [VTOL switch for VISE](plugins/vtol/README.md). In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 
 ## Report a problem
 

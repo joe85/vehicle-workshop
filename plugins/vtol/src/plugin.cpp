@@ -246,7 +246,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         if (!game.base) return VISE_ERR_UNAVAILABLE;
         auto session = std::make_unique<Session>(host, vise_handle_t{}, game);
         *info = {sizeof(*info), VISE_ABI_MAJOR, VISE_ABI_MINOR, vise::view("workshop-vtol"),
-                 vise::view("0.1.3"), vise::view("Vehicle Workshop")};
+                 vise::view("0.1.4"), vise::view("Vehicle Workshop")};
         const auto status = host->register_tick(host->ctx, &onTick, session.get(), &session->tick);
         if (status != VISE_OK) return status;
         if (!host->register_hud || !host->unregister_hud ||

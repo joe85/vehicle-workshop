@@ -8,6 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "../../../shared/vehicle_limit.rs"]
+pub mod vehicle_limit;
+
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
 
 fn invalid(msg: &str) -> Error {
@@ -156,10 +159,14 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         plain(&src.join(d))?;
         fs::create_dir(tmp.join(d))?;
     }
-    for f in [REPORT, MASTER] {
-        copy_file(&src.join(f), &tmp.join(f))?;
-    }
+    copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
+    let names = info["addons"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| invalid("Missing vehicle list"))?;
+    vehicle_limit::check_install(0, names.len()).map_err(|msg| invalid(&msg))?;
+    copy_file(&src.join(MASTER), &tmp.join(MASTER))?;
     check(&tmp.join(MASTER), &info["sha256"])?;
     if let Some(sum) = info.get("layout_stream_sha256") {
         copy_file(&src.join(VEHICLE_LAYOUTS), &tmp.join(VEHICLE_LAYOUTS))?;
@@ -178,10 +185,6 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         copy_file(&src.join(HANDLING), &tmp.join(HANDLING))?;
         check(&tmp.join(HANDLING), &info["vtol"]["sha256"])?;
     }
-    let names = info["addons"]
-        .as_array()
-        .filter(|a| !a.is_empty())
-        .ok_or_else(|| invalid("Missing vehicle list"))?;
     for id in names {
         let name = id
             .as_str()
@@ -442,6 +445,21 @@ mod tests {
             .to_string()
             .contains("Existing stream"));
         assert_eq!(fs::read(p.join("keep")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn rejects_oversized_collection_before_copying_resources() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source");
+        let root = temp.path().join("runner/mods/stream/vehicles");
+        fs::create_dir(temp.path().join("runner")).unwrap();
+        fs::create_dir_all(src.join("stream/vehicles")).unwrap();
+        fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
+        let names: Vec<_> = (0..24).map(|i| format!("demo{i}")).collect();
+        fs::write(src.join(REPORT), serde_json::json!({"addons":names}).to_string()).unwrap();
+        assert_eq!(publish(&src, &root).unwrap_err().to_string(), vehicle_limit::warning());
+        assert!(!root.parent().unwrap().join("rvr_generated").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     }
 
     #[test]

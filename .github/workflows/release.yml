@@ -60,7 +60,7 @@ jobs:
           sha256sum --check "$zip.sha256"
           unzip -tq "$zip"
           unzip -Z1 "$zip" | tr '\\' '/' > contents.txt
-          for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
+          for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi rageconv/workshop-vtol.asi cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
             grep -Fx "Vehicle Workshop/$file" contents.txt
           done
           # Workshop displays this section before installing a release. Include
@@ -97,7 +97,7 @@ jobs:
 
           ### Getting started on Windows x64
           1. Download **Vehicle-Workshop-windows-x64.zip** below. Extract the entire folder and run **vehicle-workshop.exe**. Keep both executables and the `cycles` and `rageconv` folders together. This experimental build is unsigned and requires WebView2 and the Microsoft Visual C++ x64 runtime.
-          2. Follow setup to locate VODKA or VIctory Suspect and check VISE. Close the game and launcher before installing VISE. To return later, choose **Settings → Open setup**.
+          2. Follow setup to locate VODKA or VIctory Suspect and check VISE. Close the game and launcher before installing VISE. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. To return later, choose **Settings → Open setup**.
           3. In **Settings → GTA VI game files**, choose your game folder if it was not detected. Confirm that Workshop and your launcher use the same runner.
           4. Drop a trusted ZIP, 7z or RAR onto **Import vehicle**. Include matching files such as `demo.yft` and `demo.ytd`, plus optional `demo_hi.yft` and `demo_mid.yft`. For packs, select the vehicles to import.
           5. With the game closed, open **All Vehicles**, select a model and choose **Install**. Launch the game and use the spawn ID in VISE or browse **Extensions & Custom Menus → Vehicle Workshop** with the optional menu installed.
