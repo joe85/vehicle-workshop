@@ -365,6 +365,23 @@ fn supplied_has(supplied: Option<&HashSet<String>>, name: &str) -> bool {
     supplied.map_or(false, |s| s.contains(name))
 }
 
+// Some V exporters write a literal "None" for an unused sampler. Treat it
+// like a null slot only when the texture inventory rules out a real asset.
+fn placeholder_texture(name: &str, supplied: Option<&HashSet<String>>) -> bool {
+    name.eq_ignore_ascii_case("none") && supplied.is_some_and(|names| !names.contains("none"))
+}
+
+#[test]
+fn none_sampler_requires_a_known_inventory_without_a_matching_texture() {
+    let mut names = HashSet::new();
+    assert!(placeholder_texture("None", Some(&names)));
+    assert!(!placeholder_texture("None", None));
+    assert!(!placeholder_texture("leds", Some(&names)));
+    assert!(!placeholder_texture("none_spec", Some(&names)));
+    names.insert("none".to_string());
+    assert!(!placeholder_texture("None", Some(&names)));
+}
+
 // Shared-name conventions are a fallback for unresolved references only.
 fn use_shared_texture(name: &str, supplied: Option<&HashSet<String>>) -> bool {
     !supplied_has(supplied, name) && generic_v_texture(name)
@@ -659,13 +676,17 @@ fn white_swatch(tex: &ir::Texture) -> bool {
         .is_some_and(|rgba| !rgba.data.is_empty() && rgba.data.iter().all(|&v| v == 255))
 }
 
+fn texture_driven(selector: &[f64]) -> bool {
+    selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.])
+}
+
 // Trim can get its entire colour from a uniform or low-contrast texture.
 // A white modulation map, on the other hand, still needs the paint colour.
 fn complete_base(shader: &str, selector: &[f64], rgba: &[u8]) -> bool {
     if rgba.is_empty() || !all_alpha_opaque(rgba) {
         return false;
     }
-    if selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.]) {
+    if texture_driven(selector) {
         return rgba.chunks_exact(4).any(|p| p[..3].iter().any(|&c| c < 250));
     }
     shader == "vehicle_paint1" && rgb_std_max(rgba) >= 12.0
@@ -692,36 +713,80 @@ pub fn primary_paint_skin(
 ) -> Option<String> {
     let assets = assets.filter(|a| !a.is_empty())?;
     let kind = shader.name.as_deref()?;
-    if !matches!(kind, "vehicle_paint1" | "vehicle_paint2") {
+    if !matches!(kind, "vehicle_paint1" | "vehicle_paint2" | "vehicle_paint3") {
         return None;
     }
-    let name = shader
-        .params
-        .iter()
-        .filter(|p| p.name.as_deref() == Some("DiffuseSampler"))
-        .find_map(|p| {
-            let n = p.value.as_obj()?.fields.get("name")?.as_str()?;
-            if n.is_empty() {
-                None
-            } else {
-                Some(n.to_lowercase())
-            }
-        })
-        .unwrap_or_default();
+    let sampler = |param: &str| {
+        shader.params.iter()
+            .filter(|p| p.name.as_deref() == Some(param))
+            .find_map(|p| p.value.get("name")?.as_str().filter(|s| !s.is_empty()))
+    };
+    let name = sampler("DiffuseSampler")?.to_lowercase();
     let tex = assets.get(&name)?;
-    if tex.mips.is_empty() || tex.width.min(tex.height) < 64 {
+    if tex.width.min(tex.height) < 64 {
         return None;
     }
-    let rgba = decode(&tex.mips[0], tex.width, tex.height, tex.dxgi_format).ok()?;
     let selector = shader.params.iter()
         .find(|p| p.name.as_deref() == Some("matDiffuseColor"))
         .and_then(|p| p.value.as_nd())
         .map(|a| a.as_f64_vec())
         .unwrap_or_default();
-    if complete_base(kind, &selector, &rgba) {
-        return Some(name);
+    // Paint3 usually combines a paintable base and a separate overlay.
+    // A repeated map on a texture-driven surface can supply the whole finish.
+    // Leave distinct overlays, palette paints and their UVs on the layered path.
+    if kind == "vehicle_paint3"
+        && (!texture_driven(&selector)
+            || !sampler("DiffuseSampler2").is_some_and(|n| n.eq_ignore_ascii_case(&name)))
+    {
+        return None;
     }
-    None
+    let rgba = decode(tex.mips.first()?, tex.width, tex.height, tex.dxgi_format).ok()?;
+    complete_base(kind, &selector, &rgba).then_some(name)
+}
+
+#[test]
+fn paint3_repeated_opaque_map_supplies_body_colour_without_a_naming_convention() {
+    use crate::value::NdArray;
+    let sampler = |param: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ir::ShaderParam {
+            name: Some(param.into()),
+            value: Value::Dict(fields),
+            ..Default::default()
+        }
+    };
+    let check = |second: &str, selector: [f32; 3], pixel: [u8; 4]| {
+        let shader = ir::Shader {
+            name: Some("vehicle_paint3".into()),
+            params: vec![
+                sampler("DiffuseSampler", "Body"),
+                sampler("DiffuseSampler2", second),
+                ir::ShaderParam {
+                    name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &selector)),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let texture = ir::Texture {
+            width: 64, height: 64, mips: vec![pixel.repeat(64 * 64)],
+            ..Default::default()
+        };
+        let assets = HashMap::from([("body".into(), texture)]);
+        primary_paint_skin(&shader, Some(&assets), &|data, _, _, _| Ok(data.to_vec()))
+    };
+    let colour = [33, 87, 190, 255];
+    for selector in [[2., 5., 5.], [2., 6., 6.]] {
+        assert_eq!(check("BODY", selector, colour).as_deref(), Some("body"));
+        assert_eq!(check("overlay", selector, colour), None);
+        assert_eq!(check("body", selector, [255; 4]), None);
+        assert_eq!(check("body", selector, [33, 87, 190, 128]), None);
+        assert_eq!(check("body", selector, [33, 87, 190, 0]), None);
+    }
+    assert_eq!(check("body", [2., 1., 1.], colour), None);
+    assert_eq!(check("body", [2., 2., 2.], colour), None);
 }
 
 /// Python `opaque_liveries(records, assets)`: complete secondary skins (alpha overlays still need paint).
@@ -1062,7 +1127,8 @@ pub(crate) fn translate_with_streams(
             (
                 rec.textures[p.index()]
                     .as_ref()
-                    .and_then(|t| t.name.clone()),
+                    .and_then(|t| t.name.clone())
+                    .filter(|name| !placeholder_texture(name, available_textures)),
                 None,
             )
         } else {

@@ -158,6 +158,46 @@ struct Draw {
     mat: usize,
 }
 
+// Some models author both sides of a painted panel in the same material.
+// Cycles can shadow one copy with the other. Match opposite winding across
+// batches only when all three positions and paint UVs coincide exactly.
+fn collapse_paint_backings(body: &mut [Draw], shaders: &[Shader]) {
+    let painted = |d: &Draw| shaders[d.mat].name.as_deref()
+        .is_some_and(|s| s.starts_with("vehicle_paint"));
+    let mut seen = HashMap::new();
+    let mut keep = Vec::new();
+    for d in body.iter().filter(|d| painted(d)) {
+        for &face in &d.faces {
+            let bits = |v: f32| if v == 0. { 0 } else { v.to_bits() };
+            let [a, b, c] = face.map(|i| {
+                let v = &d.verts[i];
+                (v.p.map(bits), v.uv.map(bits))
+            });
+            let key = |a, b, c| (d.mat, [a, b, c].min([b, c, a]).min([c, a, b]));
+            // Some reversed copies still carry the front's vertex normals.
+            // Prefer the winding that agrees with those normals, then the
+            // outward-facing copy when both sides have valid normals.
+            let [p, q, r] = face.map(|i| d.verts[i].p);
+            let [x, y, z] = [0, 1, 2].map(|k| q[k] - p[k]);
+            let [u, v, w] = [0, 1, 2].map(|k| r[k] - p[k]);
+            let normal = [y * w - z * v, z * u - x * w, x * v - y * u];
+            let aligned = face.map(|i| dot(normal, d.verts[i].n)).iter().sum::<f32>() > 0.;
+            let score = (aligned, dot(normal, p));
+            let index = keep.len();
+            keep.push(true);
+            if let Some((other, prev)) = seen.remove(&key(a, c, b)) {
+                keep[if score > prev { other } else { index }] = false;
+            } else {
+                seen.insert(key(a, b, c), (index, score));
+            }
+        }
+    }
+    let mut flags = keep.into_iter();
+    for d in body.iter_mut().filter(|d| painted(d)) {
+        d.faces.retain(|_| flags.next().unwrap());
+    }
+}
+
 // Both preview engines draw both sides. Avoid fighting between an exterior
 // and its coincident, reverse-wound interior lining. The game keeps both.
 fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader]) {
@@ -187,6 +227,7 @@ fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader]) {
         |s| matches!(s, "default" | "vehicle_lightsemissive"),
         |s| matches!(s, "vehicle_interior" | "vehicle_interior2"),
     );
+    collapse_paint_backings(body, shaders);
     body.retain(|d| !d.faces.is_empty());
 }
 
@@ -239,6 +280,37 @@ fn only_reverse_copies_are_removed_from_panel_backings() {
     assert_eq!(body[2].faces, [[0, 2, 1]]);
     assert_eq!(body[4].faces, [[0, 1, 2], [0, 2, 3]]);
 }
+#[test]
+fn paint_backings_require_matching_material_position_and_uv() {
+    let shaders = ["vehicle_paint3", "vehicle_paint3", "vehicle_decal"].map(|name| Shader {
+        name: Some(name.into()), ..Shader::default()
+    });
+    let panel = |mat, reverse, z, u| Draw {
+        mat,
+        verts: [[0., 0., z], [1., 0., z], [0., 1., z]].map(|p| Vertex {
+            p, n: [0., 0., if reverse { -1. } else { 1. }],
+            uv: [u, 0.], dirt_uv: [0.; 2], tangent: [0.; 4], light: [0; 5], visibility: 1.,
+        }).to_vec(),
+        faces: vec![if reverse { [1, 0, 2] } else { [0, 1, 2] }],
+    };
+    let mut body = vec![
+        panel(0, true, 1., 0.), panel(0, false, 1., 0.),
+        panel(0, true, 1., 0.25), panel(0, true, 1.001, 0.),
+        panel(1, true, 1., 0.), panel(2, true, 1., 0.), panel(2, false, 1., 0.),
+    ];
+    preview_panels(&mut body, &shaders);
+    assert_eq!(body.len(), 6);
+    assert_eq!(body[0].verts[0].n[2], 1.);
+
+    // A reverse copy with identical normals must lose even on an inset panel.
+    let mut flipped = panel(0, true, -1., 0.);
+    for v in &mut flipped.verts { v.n = [0., 0., 1.]; }
+    let mut body = vec![flipped, panel(0, false, -1., 0.)];
+    preview_panels(&mut body, &shaders);
+    assert_eq!(body.len(), 1);
+    assert_eq!(body[0].faces, [[0, 1, 2]]);
+}
+
 fn meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
     d.lods
         .iter()

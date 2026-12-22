@@ -170,6 +170,9 @@ fn repair_normals(
         .collect();
     let used: Vec<bool> = length.iter().map(|&l| l > 1e-12f32).collect();
     if !used.iter().any(|&u| u) {
+        if inconsistent_surface {
+            split_conflicting_normals(v, triangles, &tris, &faces, report, where_);
+        }
         return;
     }
     for i in 0..sums.len() {
@@ -239,6 +242,81 @@ fn repair_normals(
         "geometry",
         format!("{where_}: repaired {cnt} source normals from face areas"),
     );
+    if inconsistent_surface {
+        split_conflicting_normals(v, triangles, &tris, &faces, report, where_);
+    }
+}
+
+// A vertex shared by both sides of a sheet cannot have one normal that
+// agrees with both windings. Keep the original triangle order and clone
+// only conflicting corners when area-weighted repair was insufficient.
+fn split_conflicting_normals(
+    v: &mut VertexData,
+    triangles: &mut NdArray,
+    tris: &[[usize; 3]],
+    faces: &[[f32; 3]],
+    report: &mut ConversionReport,
+    label: &str,
+) {
+    let n = rows_f32::<3>(v.normals.as_ref().unwrap());
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // Zero-area triangles were already removed from the output indices.
+    let valid = || tris.iter().zip(faces).filter(|(_, f)| **f != [0.; 3]);
+    let agrees = |t: &[usize; 3], f: [f32; 3]| {
+        let sum = std::array::from_fn(|k| n[t[0]][k] + n[t[1]][k] + n[t[2]][k]);
+        let d = dot(f, sum);
+        d > 0. && d * d > 0.01_f32.powi(2) * dot(f, f) * dot(sum, sum)
+    };
+    let count = triangles.shape[0];
+    if count < 8 || valid().filter(|(t, f)| agrees(t, **f)).count() * 4 >= count * 3 {
+        return;
+    }
+
+    let mut order: Vec<i64> = (0..n.len() as i64).collect();
+    let mut normals = n.clone();
+    let mut flipped = vec![None; n.len()];
+    let mut indices = Vec::with_capacity(count * 3);
+    for (t, &face) in valid() {
+        if agrees(t, face) {
+            indices.extend(t.map(|i| i as u32));
+            continue;
+        }
+        let length = dot(face, face).sqrt();
+        if !length.is_normal() { return; }
+        let unit = face.map(|x| x / length);
+        for &i in t {
+            let cosine = dot(n[i], unit);
+            let index = if cosine > 0.01 {
+                i
+            } else if cosine < -0.01 {
+                // Reuse the opposite smooth normal across adjoining back faces.
+                *flipped[i].get_or_insert_with(|| {
+                    order.push(i as i64);
+                    normals.push(n[i].map(|x| -x));
+                    order.len() - 1
+                })
+            } else {
+                // Missing or grazing normals have no reliable sign.
+                order.push(i as i64);
+                normals.push(unit);
+                order.len() - 1
+            };
+            indices.push(index as u32);
+        }
+    }
+    if order.len() > 65536 || indices.len() != count * 3 {
+        return;
+    }
+    let mut split = crate::geometry::encode::permute_vertexdata(v, &order);
+    let normals = NdArray::from_f32(vec![order.len(), 3], &normals.concat());
+    *triangles = NdArray::from_u32(vec![count, 3], &indices);
+    if let Some(Some(uv)) = split.uvs.first() {
+        split.tangents = Some(derive_tangents(&split.positions, &normals, uv, triangles).0);
+    }
+    split.normals = Some(normals);
+    *v = split;
+    report.add("approximation", "geometry", format!(
+        "{label}: split {} vertices for conflicting face normals", order.len() - n.len()));
 }
 
 #[test]
@@ -254,6 +332,40 @@ fn livery_uv_uses_authored_coordinates_and_ignores_empty_channels() {
     v.uvs[1] = Some(artwork.clone());
     assert!(use_livery_uv(&mut v));
     assert_eq!(v.uvs[0].as_ref().unwrap().data, artwork.data);
+}
+
+#[test]
+fn opposing_faces_keep_both_sides_and_vertex_attributes() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0., 0., 1.].repeat(3)));
+    g.vertices.uvs = vec![Some(NdArray::from_f32(vec![3, 2], &[0., 0., 1., 0., 0., 1.]))];
+    g.vertices.blend_indices = Some(NdArray::from_u8(vec![3, 1], &[4, 5, 6]));
+    g.vertices.colors = vec![Some(NdArray::from_u8(vec![3, 4], &[13; 12]))];
+    let mut faces = [0, 1, 2, 0, 2, 1].repeat(4);
+    faces.extend([1, 1, 2]);
+    g.indices = NdArray::from_u16(vec![9, 3], &faces);
+    let original = g.vertices.clone();
+    repair_surface(&mut g, false, &mut ConversionReport::default(), "panel");
+    let t = tris_of(&g.indices);
+    assert_eq!(t.len(), 8);
+    assert_eq!(g.vertices.count(), 6);
+    let order = [0, 1, 2, 0, 2, 1];
+    let expected = crate::geometry::encode::permute_vertexdata(&original, &order);
+    assert_eq!(g.vertices.positions, expected.positions);
+    assert_eq!(g.vertices.uvs, expected.uvs);
+    assert_eq!(g.vertices.blend_indices, expected.blend_indices);
+    assert_eq!(g.vertices.colors, expected.colors);
+    assert_eq!(g.vertices.tangents.as_ref().unwrap().shape, [6, 4]);
+    let n = rows_f32::<3>(g.vertices.normals.as_ref().unwrap());
+    for pair in t.chunks_exact(2) {
+        assert_eq!(pair, [[0, 1, 2], [3, 4, 5]]);
+        assert!(pair[0].iter().all(|&i| n[i][2] == 1.));
+        assert!(pair[1].iter().all(|&i| n[i][2] == -1.));
+    }
+    let mut report = ConversionReport::default();
+    repair_surface(&mut g, false, &mut report, "panel");
+    assert!(report.items.is_empty());
 }
 
 #[test]
