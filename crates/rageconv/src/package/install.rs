@@ -1,10 +1,11 @@
 //! Publish a complete fleet and its catalog together. Stage each rename on
 //! the destination volume and undo completed moves on any publication error.
 use super::*;
+use handling::tuning::{self, Tune};
 use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
 type Fleet = BTreeMap<String, String>;
-fn plain(p: &Path) -> Result<()> {
+pub(super) fn plain(p: &Path) -> Result<()> {
     let m = fs::symlink_metadata(p)?;
     #[cfg(windows)]
     {
@@ -354,6 +355,10 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
+    stamp_with(src, &tuning::load(src)?)
+}
+
+fn stamp_with(src: &Path, tune: &Tune) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
@@ -373,8 +378,28 @@ fn stamp(src: &Path) -> Result<String> {
         hash.update(p.file_name().unwrap().as_encoded_bytes());
         hash.update(Sha256::digest(fs::read(p)?))
     }
+    if !tune.is_empty() {
+        hash.update(tuning::FILE.as_bytes());
+        hash.update(serde_json::to_vec(tune)?);
+    }
     Ok(digest(&hash.finalize()))
 }
+// Publish settings on the import volume with the same rollback as the package.
+// A failed conversion can leave a prepared cache, but its stamp won't match.
+fn stage_tune(src: &Path, temp: &Path, tune: &Tune, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(tuning::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(),temp.join("prior-tune")));
+    }
+    if !tune.is_empty() {
+        let staged=temp.join("new-tune");
+        fs::write(&staged,serde_json::to_vec_pretty(tune)?)?;
+        moves.push((staged,file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -382,9 +407,12 @@ fn prepare(
     cache: &Path,
     layouts: &BTreeMap<String, Layout>,
     force: bool,
+    edits: Option<&Tune>,
 ) -> Result<PathBuf> {
     plain(src)?;
-    let key = stamp(src)?;
+    let saved = tuning::load(src)?;
+    let tune = edits.unwrap_or(&saved);
+    let key = stamp_with(src, tune)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -394,8 +422,8 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts)?;
-    if stamp(src)? != key {
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune)?;
+    if stamp_with(src, tune)? != key || tuning::load(src)? != saved {
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
@@ -435,6 +463,7 @@ pub fn change(
     action: &str,
     vi: &Path,
     layouts: &BTreeMap<String, Layout>,
+    edits: Option<&Tune>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -449,6 +478,12 @@ pub fn change(
     }
     let src = library.join(base);
     let app = library.parent().ok_or("Invalid library")?;
+    if action == "tuning" {
+        plain(library)?;
+        plain(&src)?;
+        println!("{}", tuning::describe(vi, &src, base, layouts)?);
+        return Ok(());
+    }
     let prepared = app.join("prepared");
     dir(&prepared)?;
     let cache = prepared.join(name);
@@ -462,7 +497,13 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        prepare(vi, &src, name, &cache, layouts, false)?;
+        prepare(vi, &src, name, &cache, layouts, edits.is_some(), edits)?;
+        if let Some(tune) = edits {
+            let temp = tempfile::tempdir_in(app)?;
+            let mut moves = vec![];
+            stage_tune(&src, temp.path(), tune, &mut moves)?;
+            publish(&moves)?;
+        }
         println!("workshop:Ready to install");
         return Ok(());
     }
@@ -573,7 +614,10 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits)?;
+            if let Some(tune) = edits {
+                stage_tune(&src, trash.path(), tune, &mut moves)?;
+            }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
             for dir in ["", "addon"] {
@@ -661,6 +705,27 @@ mod tests {
         fs::write(&next, "{}")?;
         preserve_wheel_selection(old.path(), staged.path())?;
         assert_eq!(read_json(&next)?, json!({}));
+        Ok(())
+    }
+    #[test]
+    fn tuning_invalidates_cache_and_rolls_back_with_failed_publish() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let original = stamp(&src)?;
+        let first = Tune::from([("fDriveBiasFront".into(), 0.7)]);
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &first, &mut moves)?;
+        publish(&moves)?;
+        assert_ne!(stamp(&src)?, original);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first)?);
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &Tune::new(), &mut moves)?;
+        moves.push((src.join("missing"), src.join("target")));
+        assert!(publish(&moves).is_err());
+        assert_eq!(tuning::load(&src)?, first);
+        publish(&moves[..1])?;
+        assert_eq!(stamp(&src)?, original);
         Ok(())
     }
     #[test]

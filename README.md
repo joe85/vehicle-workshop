@@ -56,6 +56,20 @@ Open **All Vehicles** and select a vehicle to see its gallery. With the game clo
 
 **Uninstall** keeps the converted package for later. **Delete** permanently removes the imported copy, previews, package and saved name. Your original archive stays intact. If you registered the vehicle in-game, **cancel either action**.
 
+## Tune a car
+
+Open an imported car in **All Vehicles** and select **Tune car**. Workshop reads the matching entry in `handling.meta` and uses the selected GTA VI donor for missing values. If the car has no handling file, you can start with the donor alone.
+
+Switch between **Overview** and **Tune car** without losing your draft. Use **Replay** to watch a simulated 1 km run, or choose an opponent and select **Race** to compare quarter-mile times. Each comparison uses the car's own gearing. The lap estimate uses a 2 km test circuit. In-game results can differ. Select **How it works** to see the assumptions.
+
+In **Transmission**, choose 1–10 forward gears, set their ratios in descending order, and enter a negative ratio for reverse. **Reset to donor** restores just the gearbox. Added gears start with suggested ratios. The simulator estimates shift speeds from the donor's original top gear and maximum gearbox speed, assuming a fixed final drive. Workshop leaves the game's final drive setting unchanged.
+
+Adjust the sliders or enter exact values, then choose **Review changes**. **Apply and rebuild** prepares an uninstalled car for its next install. **Apply and reinstall** replaces an installed car. Close the game and launcher first. Cancel if the car is registered in-game or you’re unsure.
+
+Workshop saves your overrides with the import and keeps the original XML intact. **Reset all** restores the imported and donor values after you review and apply. Deleting the import also deletes its tune.
+
+The editor lists skipped fields. GTA V gear counts, clutch settings, drive force and top speed do not transfer directly. The torque and engine inertia controls adjust the GTA VI donor engine. Suspension changes apply to both axles.
+
 ## Spawn a vehicle in VISE
 
 ### Spawn by name

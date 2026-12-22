@@ -283,10 +283,31 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
 }
 
 #[tauri::command]
+async fn car_tuning(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        converter::source(&dir.join("imports"), base)?;
+        let mut cmd = converter::package(&vehicles_root(&dir), &dir, &name, "tuning")?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let output = cmd.output().map_err(err)?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(err)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn change_package(
     app: tauri::AppHandle,
     name: String,
     action: String,
+    tune: Option<std::collections::BTreeMap<String, f64>>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
 ) -> Result<()> {
@@ -315,6 +336,12 @@ async fn change_package(
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        if let Some(tune) = tune {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected tune for this operation".into());
+            }
+            cmd.arg("--tune").arg(serde_json::to_string(&tune).map_err(err)?);
+        }
         cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
         #[cfg(windows)]
         {
@@ -538,6 +565,7 @@ fn main() {
             choose,
             inspect_archive,
             import_selected,
+            car_tuning,
             change_package,
             jobs::cancel_vehicle_jobs,
             gallery_image

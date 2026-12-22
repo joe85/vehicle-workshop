@@ -5,17 +5,8 @@ pub const GROUND: &str = "rvr-ground.txt";
 pub const FLIGHT: &str = "rvr-vtol.txt";
 const NORMAL: &str = "HANDLING_TYPE_FLYING";
 const VERTICAL: &str = "HANDLING_TYPE_VERTICAL_FLYING";
-const FIELDS: [(&str, usize, usize, usize, f64, f64); 7] = [
-    ("fMass", 65, 208, 8, 1., 200000.),
-    // VI stores the front fraction in fDriveBias (0xBD115D49). Stock
-    // fDriveBiasFront and fDriveBiasRear at offsets 100/104 are both zero.
-    ("fDriveBiasFront", 86, 528, 96, 0., 1.),
-    ("fBrakeForce", 86, 528, 180, 0., 10.),
-    ("fHandBrakeForce", 86, 528, 204, 0., 10.),
-    ("fSteeringLock", 86, 528, 8, 0., 90.),
-    ("fLowSpeedTractionLossMult", 86, 528, 264, 0., 10.),
-    ("fOilVolume", 93, 352, 72, 0., 1000.),
-];
+pub mod tuning;
+use tuning::Tune;
 const AIR: [(&str, usize); 20] = [
     ("fThrust", 0),
     ("fThrustFallOff", 4),
@@ -44,6 +35,13 @@ fn number(node: roxmltree::Node, key: &str) -> Option<f64> {
         .ok()
         .filter(|x| x.is_finite())
 }
+fn ai_path(vi: &Path, t: &str) -> PathBuf {
+    vi.join(format!(
+        "native/metadata/hash_{:016x}.zmt",
+        h(&format!("{t}/handlinginfo"))
+    ))
+}
+
 pub fn create(
     vi: &Path,
     source: &Path,
@@ -51,9 +49,36 @@ pub fn create(
     t: &str,
     name: &str,
     id: &str,
+    car: bool,
+    tune: &Tune,
 ) -> Result<Option<Vec<u8>>> {
-    if id.is_empty() || !source.join("handling.meta").is_file() {
+    if t == "216cstreamer" {
+        flight(source, folder, id)?;
         return Ok(None);
+    }
+    let ai = ai_path(vi, t);
+    if !ai.is_file() {
+        if !tune.is_empty() {
+            return Err("Missing native handling information".into());
+        }
+        return Ok(None);
+    }
+    let base = name.strip_suffix("_gta5").unwrap_or(name);
+    let mut ground = tuning::profile(source, base, id, car)?.values;
+    tuning::validate(tune)?;
+    ground.extend(tune.clone());
+    if ground.is_empty() {
+        return Ok(None);
+    }
+    let mut raw = fs::read(ai)?;
+    rekey_ai(&mut raw, t, name)?;
+    fs::write(folder.join(GROUND), serde_json::to_vec(&ground)?)?;
+    Ok(Some(loose(3, raw, &[])))
+}
+
+fn flight(source: &Path, folder: &Path, id: &str) -> Result<()> {
+    if id.is_empty() || !source.join("handling.meta").is_file() {
+        return Ok(());
     }
     let xml = fs::read_to_string(source.join("handling.meta"))?;
     let doc = roxmltree::Document::parse(&xml)?;
@@ -61,71 +86,45 @@ pub fn create(
         .descendants()
         .filter(|n| n.has_tag_name("Item") && text(*n, "handlingName").eq_ignore_ascii_case(id));
     let Some(row) = items.next() else {
-        return Ok(None);
+        return Ok(());
     };
     if items.next().is_some() {
         return Err("Ambiguous handling ID".into());
     }
-    if t == "216cstreamer" {
-        let mut modes = json!({});
-        for mode in row
-            .descendants()
-            .filter(|n| n.attribute("type") == Some("CFlyingHandlingData"))
-        {
-            let key = text(mode, "handlingType");
-            if !matches!(key, NORMAL | VERTICAL) {
-                continue;
-            }
-            if modes.get(key).is_some() {
-                return Err("Duplicate flight mode".into());
-            }
-            for (field, _) in AIR {
-                if let Some(ch) = mode.children().find(|n| n.has_tag_name(field)) {
-                    let keys: &[&str] = if field.starts_with("vec") {
-                        &["x", "y", "z"]
-                    } else {
-                        &["value"]
-                    };
-                    let values: Vec<_> = keys.iter().filter_map(|k| number(ch, k)).collect();
-                    if values.len() == keys.len() {
-                        modes[key][field] = json!(values)
-                    }
+
+    let mut modes = json!({});
+    for mode in row
+        .descendants()
+        .filter(|n| n.attribute("type") == Some("CFlyingHandlingData"))
+    {
+        let key = text(mode, "handlingType");
+        if !matches!(key, NORMAL | VERTICAL) {
+            continue;
+        }
+        if modes.get(key).is_some() {
+            return Err("Duplicate flight mode".into());
+        }
+        for (field, _) in AIR {
+            if let Some(ch) = mode.children().find(|n| n.has_tag_name(field)) {
+                let keys: &[&str] = if field.starts_with("vec") {
+                    &["x", "y", "z"]
+                } else {
+                    &["value"]
+                };
+                let values: Vec<_> = keys.iter().filter_map(|k| number(ch, k)).collect();
+                if values.len() == keys.len() {
+                    modes[key][field] = json!(values)
                 }
             }
         }
-        if [NORMAL, VERTICAL]
-            .iter()
-            .all(|k| modes[k]["fThrust"].is_array())
-        {
-            fs::write(folder.join(FLIGHT), serde_json::to_vec(&modes)?)?
-        }
-        return Ok(None);
     }
-    let ai = vi.join(format!(
-        "native/metadata/hash_{:016x}.zmt",
-        h(&format!("{t}/handlinginfo"))
-    ));
-    if !ai.is_file() {
-        return Ok(None);
+    if [NORMAL, VERTICAL]
+        .iter()
+        .all(|k| modes[k]["fThrust"].is_array())
+    {
+        fs::write(folder.join(FLIGHT), serde_json::to_vec(&modes)?)?
     }
-    let mut ground = json!({});
-    for (key, _, _, _, min, max) in FIELDS {
-        if let Some(v) = row
-            .children()
-            .find(|n| n.has_tag_name(key))
-            .and_then(|n| number(n, "value"))
-            .filter(|v| (min..=max).contains(v))
-        {
-            ground[key] = json!(v)
-        }
-    }
-    if ground == json!({}) {
-        return Ok(None);
-    }
-    let mut raw = fs::read(ai)?;
-    rekey_ai(&mut raw, t, name)?;
-    fs::write(folder.join(GROUND), serde_json::to_vec(&ground)?)?;
-    Ok(Some(loose(3, raw, &[])))
+    Ok(())
 }
 
 // CAIHandlingInfo.Name is a model hash. The map inside that record is
@@ -230,24 +229,29 @@ fn vector(p: &mut Pools, refs: &[u64]) -> u64 {
 fn components(p: &Pools, head: &[u8]) -> Vec<u64> {
     refs(p, q(head, 24), u(head, 16) as usize)
 }
-pub fn extend(
-    vi: &Path,
-    models: &BTreeMap<String, String>,
-    ground: &BTreeMap<String, Value>,
-    flights: &BTreeMap<String, Value>,
-) -> Result<Vec<u8>> {
+fn catalog(vi: &Path) -> Result<(Vec<u8>, Pools, usize)> {
+    const START: usize = 16 * 121;
     let raw = fs::read(vi.join(CATALOG))?;
     if digest(&raw) != "4d7adac9aba0ed0e68e7f182caefe062a41176b8456ab84312cb376aaef8becd" {
         return Err("Handling catalog version mismatch".into());
     }
-    let start = 16 * 121;
-    let mut pos = start;
+    let mut pos = START;
     let mut p = vec![vec![]];
     for i in 0..120 {
         let n = u(&raw, 12 + 16 * i) as usize;
         p.push(raw[pos..pos + n].to_vec());
         pos = (pos + n).next_multiple_of(16)
     }
+    Ok((raw, p, pos))
+}
+pub fn extend(
+    vi: &Path,
+    models: &BTreeMap<String, String>,
+    ground: &BTreeMap<String, Value>,
+    flights: &BTreeMap<String, Value>,
+) -> Result<Vec<u8>> {
+    let start = 16 * 121;
+    let (raw, mut p, pos) = catalog(vi)?;
     let mut heads = refs(&p, q(&p[62], 0), u16at(&p[62], 8));
     let mut ids: HashMap<u32, u64> = heads.iter().map(|&r| (u(&read(&p, r, 72), 8), r)).collect();
     for (air, values) in [(true, flights), (false, ground)] {
@@ -298,26 +302,7 @@ pub fn extend(
                     }
                 }
             } else {
-                for (field, pool, size, off, min, max) in FIELDS {
-                    if let Some(mut v) = params[field].as_f64() {
-                        if !(min..=max).contains(&v) {
-                            return Err("Out of range handling setting".into());
-                        }
-                        if field == "fSteeringLock" {
-                            v = v.to_radians()
-                        }
-                        let idx = links
-                            .iter()
-                            .position(|&x| loc(x).0 == pool)
-                            .ok_or("Missing vehicle handling component")?;
-                        let original_length = u(&raw, 12 + 16 * (pool - 1)) as usize;
-                        if loc(links[idx]).1 < original_length {
-                            let data = read(&p, links[idx], size);
-                            links[idx] = push(&mut p, pool, &data, 16)
-                        }
-                        put(&mut p[pool], loc(links[idx]).1 + off, (v as f32).to_bits())
-                    }
-                }
+                tuning::apply(&mut p, &mut links, params)?;
             }
             put(&mut head, 8, key);
             put(&mut head, 16, links.len() as u32);
@@ -404,7 +389,7 @@ mod tests {
                     r#"<Item><handlingName>TEST</handlingName><fDriveBiasFront value="{bias}"/></Item>"#
                 ),
             )?;
-            let created = create(&vi, dir, dir, donor, name, "test")?;
+            let created = create(&vi, dir, dir, donor, name, "test", true, &Tune::new())?;
             if !(0.0..=1.0).contains(&bias) {
                 assert!(created.is_none());
                 continue;

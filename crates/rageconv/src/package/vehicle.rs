@@ -112,7 +112,7 @@ fn unarmed_planes_keep_the_declared_cockpit_over_a_closer_wheel_match() {
     assert_eq!(plane_fit(airliner, j(cockpit), true, true), Some(false));
 }
 
-fn select(
+pub(super) fn select(
     vi: &Path,
     source: &Path,
     base: &str,
@@ -140,6 +140,8 @@ fn select(
     let has = |k: &str| names.contains(k);
     let all = |keys: &[&str]| keys.iter().all(|k| has(k));
     let xml = fs::read_to_string(source.join("vehicles.meta")).unwrap_or_else(|_| "<root/>".into());
+    // Some archives leave an empty, nameless placeholder where an optional tag was removed.
+    let xml = xml.replace("< />", "");
     let doc = roxmltree::Document::parse(&xml)?;
     let row = doc
         .descendants()
@@ -174,7 +176,7 @@ fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), String::new(), false, None, front()?));
+            return Ok(("banshee".into(), get("handlingId").into(), false, None, front()?));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -362,6 +364,7 @@ pub fn build(
     name: &str,
     tmp: &Path,
     layouts: &BTreeMap<String, Layout>,
+    tune: &handling::tuning::Tune,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -386,6 +389,9 @@ pub fn build(
     args.push(tmp.display().to_string());
     let (t, id, enclosed, cabin, front) = select(vi, source, base, layouts)?;
     let d = &layouts[&t];
+    if !tune.is_empty() && !d.group.starts_with("cars_") {
+        return Err("Only imported cars can be tuned".into());
+    }
     let dir = vi.join("native").join(&d.group);
     let (rig, movers) = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
         .into_iter().find(|path| path.is_file())
@@ -491,7 +497,7 @@ pub fn build(
     let mut handling = "none";
     let marine = d.group.starts_with("boats_");
     if t == "216cstreamer" || (!marine && d.group != "flyers" && t != "lazer") {
-        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id)? {
+        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, d.group.starts_with("cars_"), tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
         }

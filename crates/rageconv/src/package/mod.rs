@@ -82,12 +82,21 @@ pub fn run(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|s| s == "isolate-identity") {
         return identity::run(&args[1..]);
     }
-    let [root, lib, name, action, vi] = args else {
+    let [root, lib, name, action, vi, extra @ ..] = args else {
         return Err("Expected root, library, name, action and reference folder".into());
     };
     let vi = Path::new(vi);
     let layouts = layouts();
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts)
+    let tune = match extra {
+        [] => None,
+        [flag, values] if flag == "--tune" && matches!(action.as_str(), "prepare" | "rebuild") => {
+            let tune = serde_json::from_str(values)?;
+            handling::tuning::validate(&tune)?;
+            Some(tune)
+        }
+        _ => return Err("Invalid tuning arguments".into()),
+    };
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref())
 }
 #[cfg(test)]
 mod tests {

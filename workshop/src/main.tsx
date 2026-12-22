@@ -4,6 +4,8 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, Search, Settings, Trash2, Upload, X } from "lucide-react"
+import { SlidersHorizontal } from "lucide-react"
+import { TuneCar, type Tune } from "./TuneCar"
 import { Stock, stockCategories } from "./Stock"
 import { Updates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
@@ -263,6 +265,7 @@ function Workshop(){
   const cars=data?.cars??[]
   const installed=cars.filter(c=>c.installed)
   const selected=cars.find(c=>c.name===selection)
+  const [tuning,setTuning]=useState<"open"|"hidden"|false>(false)
   const [confirmRemoval,setConfirmRemoval]=useState(false)
   const deleteDialog=useRef<HTMLDialogElement>(null)
   const rebuildDialog=useRef<HTMLDialogElement>(null)
@@ -291,10 +294,10 @@ function Workshop(){
   function stage(name:string,text:string){
     setStages(prev=>({...prev,[name]:text}))
   }
-  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete"){
+  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",tune?:Tune){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,message)}
-    await invoke<void>("change_package",{root,name,action,progress})
+    await invoke<void>("change_package",{root,name,action,progress,tune})
     if(action==="prepare")return
     try{
       if(action==="install"||action==="rebuild")localStorage.setItem(installKey(root,name),String(Date.now()))
@@ -375,6 +378,24 @@ function Workshop(){
     try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
   }
   function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
+  function applyTune(car:Vehicle,tune:Tune,report:(message:string)=>void){
+    if(!data)return
+    void run("Rebuilding…",async()=>{
+      setSuccess("")
+      setVehicleError(undefined)
+      setChanging(car.name)
+      try{
+        await preparations.current.get(car.name)
+        await packageJob(data.root,car.name,car.installed?"rebuild":"prepare",tune)
+        setPrepErrors(prev=>({...prev,[car.name]:""}))
+        setTuning(false)
+        const current=await refresh()
+        if(car.installed&&!current.cars.some(c=>c.name===car.name&&c.installed&&c.build?.status==="current"))
+          throw new Error("Workshop couldn't confirm the installation. Refresh Installed vehicles.")
+        setSuccess(title(car)+(car.installed?" tuned and reinstalled":" tuned and ready to install"))
+      }finally{setChanging("");stage(car.name,"")}
+    },message=>{report(message);setVehicleError({name:car.name,message})})
+  }
   function changePackage(car:Vehicle,rebuild=false){
     if(!data)return
     if(!rebuild&&car.installed&&!confirmRemoval){setConfirmRemoval(true);return}
@@ -488,6 +509,7 @@ function Workshop(){
     setConfirmRemoval(false)
     const source=origin.current
     origin.current=null
+    setTuning(false)
     if(selection && dialog.current) {
       dialog.current.showModal()
       dialog.current.scrollTo(0,0)
@@ -541,6 +563,13 @@ function Workshop(){
     </button>)}</div>
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label="Dismiss"><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
+  const labOpen=tuning==="open"
+  const canTune=selected?.sourceReady&&!selected.dimensions&&data?.packaging
+  const tabs=canTune&&<div className="vehicleTabs" role="group" aria-label="Vehicle view">
+    <button aria-pressed={!labOpen} disabled={!!busy} onClick={()=>{if(labOpen)setTuning("hidden")}}><CarFront size={17}/>Overview</button>
+    <button aria-pressed={labOpen} disabled={!!busy||selected.build?.status==="newer"||(selected.installed&&!data.online)}
+      onClick={()=>setTuning("open")}><SlidersHorizontal size={16}/>Tune car</button>
+  </div>
   const toast=success&&<div className="installedToast" role="status"><CheckCheck size={22}/><strong>{success}</strong>
     <button onClick={()=>setSuccess("")} aria-label="Dismiss installation notice"><X size={17}/></button></div>
   return <><aside>
@@ -663,37 +692,42 @@ function Workshop(){
     </>}
   </main>
   {choice&&<ImportChooser {...choice}/>}
-  <dialog className="details" ref={dialog} aria-label={selected?title(selected):undefined}
-    onCancel={e=>{if(deleting)e.preventDefault();else if(draft!==null && e.target===e.currentTarget){e.preventDefault();setDraft(null)}}}
+  <dialog className={"details vehicleDetails"+(canTune?" hasTabs":"")} ref={dialog} aria-label={selected?title(selected):undefined}
+    onCancel={e=>{if(deleting||(labOpen&&busy))e.preventDefault();else if(labOpen&&e.target===e.currentTarget){e.preventDefault();setTuning("hidden")}else if(draft!==null && e.target===e.currentTarget){e.preventDefault();setDraft(null)}}}
     onClose={e=>{if(e.target===e.currentTarget)select(undefined)}}>
     {selected&&<>
       {toast}
-      <button className="close" aria-label="Close" onClick={()=>select(undefined)}><X/></button>
-      <article>
-        {draft===null?<div className="vehicleTitle">
+      <button className="close" aria-label="Close" disabled={labOpen&&!!busy} onClick={()=>select(undefined)}><X/></button>
+      {draft===null?<div className="vehicleTitle">
+        {canTune&&<div className="labPhoto">{selected.image?<img src={selected.image} alt=""/>:<CarFront size={32}/>}</div>}
+        <div className="vehicleIdentity">
           <h2 title={title(selected)}>{title(selected)}</h2>
-          <button className="editName" onClick={()=>setDraft(title(selected))}><Pencil size={16}/>Edit name</button>
-          {data?.previews&&selected.source&&selected.image&&!selected.missing.length&&!confirmRemoval&&
-            <button className="editName" title="Regenerate previews" aria-label="Regenerate previews"
-              disabled={!!busy||pending.current.has(selected.source)} onClick={()=>replaceGallery.current?.showModal()}>
-              <RefreshCw size={16} className={pending.current.has(selected.source)?"spin":""}/>
-            </button>}
-          {!confirmRemoval&&<button className="deleteVehicle" disabled={!!busy||(!!selected.package&&(!data?.online||!data?.packaging))}
-            onClick={()=>deleteDialog.current?.showModal()}><Trash2 size={16}/>Delete</button>}
-          {confirmRemoval&&<button className="cancelRemoval" onClick={()=>setConfirmRemoval(false)}>Cancel</button>}
-          {data?.packaging&&<button className={selected.installed?"outline action remove":"action install"}
-            disabled={!!busy||!data?.online||(!selected.installed&&!!selected.missing.length)}
-            onClick={()=>changePackage(selected)}>
-            {changing===selected.name?<><LoaderCircle className="spin" size={17}/>{busy}</>:selected.installed?confirmRemoval?"Confirm uninstall":"Uninstall":"Install"}
+          <span>{!data?.packaging?selected.name:!data.online?"Select a VISE vehicles folder in Settings.":(selected.installed?"Installed":"Not installed")+" · "+selected.name}</span>
+        </div>
+        <button className="editName" title="Edit name" disabled={!!busy} onClick={()=>setDraft(title(selected))}><Pencil size={16}/>Edit name</button>
+        {data?.previews&&selected.source&&selected.image&&!selected.missing.length&&!confirmRemoval&&
+          <button className="editName" title="Regenerate previews" aria-label="Regenerate previews"
+            disabled={!!busy||pending.current.has(selected.source)} onClick={()=>replaceGallery.current?.showModal()}>
+            <RefreshCw size={16} className={pending.current.has(selected.source)?"spin":""}/>
           </button>}
-        </div>:<form className="vehicleTitle" onSubmit={e=>{e.preventDefault();rename(selected,draft)}}>
-          <input aria-label="Display name" autoFocus onFocus={e=>e.target.select()} maxLength={80}
-            value={draft} onChange={e=>setDraft(e.target.value)}/>
-          <button className="outline" disabled={!draft.trim()}>Save</button>
-          <button type="button" onClick={()=>setDraft(null)}>Cancel</button>
-          {names[nameKey(selected)]&&<button type="button" onClick={()=>rename(selected,"")}>Reset name</button>}
-        </form>}
-        <p>{confirmRemoval?"Remove from VISE? The package will be saved for reinstall.":!data?.packaging?selected.name:!data.online?"Select a VISE vehicles folder in Settings.":(selected.installed?"Installed":"Not installed")+" · "+selected.name}</p>
+        {!confirmRemoval&&<button className="deleteVehicle" title="Delete" disabled={!!busy||(!!selected.package&&(!data?.online||!data?.packaging))}
+          onClick={()=>deleteDialog.current?.showModal()}><Trash2 size={16}/>Delete</button>}
+        {confirmRemoval&&<button className="cancelRemoval" onClick={()=>setConfirmRemoval(false)}>Cancel</button>}
+        {data?.packaging&&<button className={selected.installed?"outline action remove":"action install"}
+          disabled={!!busy||!data?.online||(!selected.installed&&!!selected.missing.length)}
+          onClick={()=>{if(labOpen)setTuning("hidden");changePackage(selected)}}>
+          {changing===selected.name?<><LoaderCircle className="spin" size={17}/>{busy}</>:selected.installed?confirmRemoval?"Confirm uninstall":"Uninstall":"Install"}
+        </button>}
+        {!confirmRemoval&&tabs}
+      </div>:<form className="vehicleTitle" onSubmit={e=>{e.preventDefault();rename(selected,draft)}}>
+        <input aria-label="Display name" autoFocus onFocus={e=>e.target.select()} maxLength={80}
+          value={draft} onChange={e=>setDraft(e.target.value)}/>
+        <button className="outline" disabled={!draft.trim()}>Save</button>
+        <button type="button" onClick={()=>setDraft(null)}>Cancel</button>
+        {names[nameKey(selected)]&&<button type="button" onClick={()=>rename(selected,"")}>Reset name</button>}
+      </form>}
+      {!labOpen&&<article>
+        {confirmRemoval&&<p>Remove from VISE? The package will be saved for reinstall.</p>}
         {confirmRemoval&&<p className="saveRisk" role="alert">If you registered this vehicle in-game, uninstalling it can corrupt your save and prevent it from loading. Cancel if it’s registered.</p>}
         {!confirmRemoval&&changing!==selected.name&&<PackageNotice car={selected}
           ready={!!data?.online&&data.packaging} busy={!!busy} review={()=>rebuildDialog.current?.showModal()}/>}
@@ -721,7 +755,13 @@ function Workshop(){
         {selected.missing.length>0&&<p className="missing">Missing {selected.missing.join(", ")}</p>}
         <code>{selected.folder}</code>
         <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
-      </article>
+      </article>}
+      {tuning&&<div hidden={!labOpen} className="labView">
+        <TuneCar key={selected.name} name={selected.name} visible={labOpen} installed={selected.installed}
+          opponents={cars.filter(c=>c.sourceReady&&!c.dimensions&&c.name!==selected.name).map(c=>({name:c.name,title:title(c)}))}
+          busy={!!busy} stage={stages[selected.name]}
+          apply={(tune,report)=>applyTune(selected,tune,report)}/>
+      </div>}
       <dialog className="rebuildDialog" ref={rebuildDialog} aria-labelledby="rebuildTitle" aria-describedby="rebuildRisk">
         <article>
           <h2 id="rebuildTitle">Rebuild {title(selected)}?</h2>
