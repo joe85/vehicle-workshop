@@ -116,11 +116,19 @@ You can spawn by name without installing the Workshop extension. Launch the game
 2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
 3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
 
+Turn on **Spawn inside** before spawning to start in the driver's or pilot's seat. It defaults to off each session. Leave plenty of space for large aircraft. If Workshop can't confirm entry, check the **Spawn** line before trying again.
+
 Choose **Refresh vehicles** to rescan the list.
 
 ![VISE Vehicle Workshop menu with gc_01integ_gta5 selected and a preview of the white Integra Type R](docs/screenshots/vise-vehicle-workshop.png)
 
 See the [menu guide](plugins/vehicle_browser/README.md) for manual installation, controls and build instructions.
+
+### Fly a VTOL aircraft
+
+Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
+
+Install the separate [VTOL switch for VISE](plugins/vtol/README.md) before launching the game. In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 
 ## Report a problem
 

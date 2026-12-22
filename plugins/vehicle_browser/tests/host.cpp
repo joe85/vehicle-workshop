@@ -53,6 +53,8 @@ struct Host {
     uint64_t requested{};
     uint64_t playerGeneration = 7;
     std::string log;
+    int sets{}, destroyedSets{}, warps{}, vehicles = 1;
+    bool occupied{}, seated{}, lookupFailed{};
 
     vise_status_t invoke(uint64_t native, vise_native_ctx_v1& call) {
         using namespace vise::natives;
@@ -76,9 +78,15 @@ struct Host {
             valid &= requested == call.args[0];
             call.returns[0] = loaded;
         } else if (native == ENTITY::GET_ENTITY_COORDS) {
-            valid &= call.arg_count == 3 && call.args[0] == 1 && call.args[1] == 7 && call.args[2] == 1;
+            valid &= call.arg_count == 3 && call.args[2] == 1;
             vise::NativeCall pos;
-            pos.push_vec3({10, 20, 30});
+            if (call.args[0] == 1) {
+                valid &= call.args[1] == playerGeneration;
+                pos.push_vec3({10, 20, 30});
+            } else {
+                valid &= call.args[0] == 42;
+                pos.push_vec3({10, 28, 52}); // large aircraft above spawn point
+            }
             call.return_count = 2;
             call.returns[0] = pos.ctx.args[0];
             call.returns[1] = pos.ctx.args[1];
@@ -92,6 +100,38 @@ struct Host {
                 && call.args[3] == 0;
             ++creates;
             call.returns[0] = uint32_t(result);
+        } else if (native == ITEMSETS::CREATE_ITEMSET) {
+            valid &= sets == destroyedSets;
+            ++sets;
+            call.returns[0] = 91;
+        } else if (native == ITEMSETS::IS_ITEMSET_VALID || native == ITEMSETS::DESTROY_ITEMSET) {
+            valid &= call.args[0] == 91;
+            if (native == ITEMSETS::DESTROY_ITEMSET) ++destroyedSets;
+        } else if (native == ENTITY::_GET_ENTITIES_NEAR_POINT) {
+            valid &= call.arg_count == 5 && call.args[3] == 91 && call.args[4] == 2;
+            if (lookupFailed) return VISE_ERR_UNAVAILABLE;
+            call.returns[0] = vehicles;
+        } else if (native == ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET) {
+            valid &= call.args[1] == 91 && call.args[0] < uint64_t(vehicles);
+            call.returns[0] = call.args[0] + 100;
+        } else if (native == MISC::_GET_VEHICLE_FROM_INDEXED_ITEM) {
+            call.return_count = 2;
+            call.returns[0] = 42;
+            call.returns[1] = call.args[0]; // same low lane, different generations
+        } else if (native == ENTITY::DOES_ENTITY_EXIST || native == ENTITY::GET_ENTITY_MODEL) {
+            valid &= call.args[0] == 42 && call.args[1] != 100;
+            if (native == ENTITY::GET_ENTITY_MODEL)
+                call.returns[0] = call.args[1] == 101 ? requested + 1 : requested;
+        } else if (native == VEHICLE::GET_PED_IN_VEHICLE_SEAT) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102
+                && int32_t(call.args[2]) == -1;
+            call.return_count = 2;
+            call.returns[0] = seated ? 1 : occupied ? 9 : 0;
+            call.returns[1] = seated ? playerGeneration : 0;
+        } else if (native == TASK::TASK_WARP_PED_INTO_VEHICLE) {
+            valid &= call.arg_count == 5 && call.args[0] == 1 && call.args[1] == playerGeneration
+                && call.args[2] == 42 && call.args[3] == 102 && int32_t(call.args[4]) == -1;
+            ++warps;
         } else if (native == STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED) {
             valid &= call.args[0] == requested;
             ++releases;
@@ -415,6 +455,63 @@ int wmain(int argc, wchar_t** argv) try {
     host.until([]{ return selector().handle; });
     selectVehicle(5);
     CHECK(row("Position").info_text == "6 / 66" && row("Preview unavailable").handle);
+    CHECK(!host.sets && !host.warps && !row("Spawn inside").toggle_state);
+    CHECK(registry.invoke_toggle(row("Spawn inside").handle, true));
+    action("Refresh vehicles");
+    host.until([]{ return selector().handle; });
+    CHECK(row("Spawn inside").toggle_state && !host.sets);
+    const auto released = host.releases;
+    host.result = 1;
+    selectVehicle(5);
+    CHECK(registry.invoke_toggle(row("Spawn inside").handle, false));
+    host.frame();
+    host.frame();
+    CHECK(host.sets == 1 && !host.warps);
+    host.vehicles = 2; // existing vehicle plus unrelated new vehicle
+    host.frame(.2);
+    CHECK(!host.warps);
+    host.vehicles = 3;
+    host.frame(.2);
+    host.frame(.2);
+    CHECK(host.warps == 1 && row("Spawn").info_text.starts_with("Entering "));
+    host.seated = true;
+    host.frame(.2);
+    CHECK(row("Spawn").info_text == "Entered fixture_105");
+    host.frame(3.1);
+    CHECK(host.sets == host.destroyedSets && host.releases == released + 1);
+    host.seated = false;
+    CHECK(registry.invoke_toggle(row("Spawn inside").handle, true));
+    auto beginSpawn = [&](int index) {
+        host.vehicles = 1;
+        selectVehicle(index);
+        selectVehicle(index);
+        host.frame();
+        host.frame();
+        host.vehicles = 3;
+    };
+    host.occupied = true;
+    beginSpawn(6);
+    host.frame(.2);
+    CHECK(row("Spawn").info_text.starts_with("Seat occupied"));
+    host.frame(3.1);
+    host.occupied = false;
+    beginSpawn(7);
+    ++host.playerGeneration;
+    host.frame(.2);
+    CHECK(row("Spawn").info_text.starts_with("Player changed"));
+    host.frame(3.1);
+    beginSpawn(8);
+    host.vehicles = 4;
+    host.frame(.2);
+    CHECK(row("Spawn").info_text.starts_with("Multiple matches"));
+    host.frame(3.1);
+    beginSpawn(9);
+    host.frame(3.1);
+    CHECK(row("Spawn").info_text.starts_with("Entry timed out"));
+    host.lookupFailed = true;
+    beginSpawn(10);
+    CHECK(row("Spawn").info_text.starts_with("Vehicle lookup unavailable"));
+    CHECK(host.warps == 1 && host.sets == host.destroyedSets && host.releases == released + 6);
     shutdown(&host.api);
     CHECK(!registry.find_submenu(id));
     FreeLibrary(plugin);

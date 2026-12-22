@@ -2,6 +2,7 @@
 #include <vise.hpp>
 #include <chrono>
 #include <string>
+#include <vector>
 #include <unordered_set>
 
 namespace workshop {
@@ -12,6 +13,12 @@ class Spawn {
     double elapsed_{};
     uint64_t model_{};
     vise::NativeHandle player_{};
+    bool inside_{};
+    vise::Vec3 spawnPoint_{};
+    std::vector<vise::NativeHandle> existing_;
+    vise::NativeHandle boarding_{};
+    double nextScan_{};
+    void board(const vise_host_api_v1* host);
     std::string id_, status_;
 #ifdef WORKSHOP_RESPAWN_TRACE
     // VISE returns queue acceptance, not the new vehicle handle.
@@ -23,7 +30,7 @@ class Spawn {
 
     void finish(const vise_host_api_v1* host, const char* message);
 public:
-    void request(const std::string& id);
+    void request(const std::string& id, bool inside);
     void tick(const vise_host_api_v1* host, double seconds);
     const std::string& status() const { return status_; }
 };

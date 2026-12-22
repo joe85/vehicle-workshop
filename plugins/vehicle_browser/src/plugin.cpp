@@ -52,11 +52,11 @@ struct Browser {
     Models models;
     size_t index{};
     std::string position;
-    bool scanning = true, open = false, hidden = false;
+    bool scanning = true, open = false, hidden = false, spawnInside = false;
     HMODULE module{};
     const Menu* menu{};
     GetState state{};
-    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{};
+    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{};
     std::string lastStatus;
     std::array<char, 32768> snapshot{};
 
@@ -93,7 +93,7 @@ struct Browser {
         menu = nullptr;
         state = nullptr;
         submenu = list = page = counter = gallery = refresh = 0;
-        feedback = 0;
+        feedback = inside = 0;
         open = hidden = false;
         if (!scanning) worker.cancel();
         panel.invalidate();
@@ -103,7 +103,8 @@ struct Browser {
         position = std::to_string(index + 1) + " / " + std::to_string(models.size());
         menu->set_info_text(counter, position.c_str());
         menu->set_label(list, models[index].c_str());
-        const auto description = models[index] + "   |   Left / Right to browse. X or Select to spawn ahead.";
+        const auto description = models[index] + "   |   Left / Right to browse. X or Select to "
+            + (spawnInside ? "spawn inside." : "spawn ahead.");
         menu->set_description(list, description.c_str());
     }
 
@@ -123,7 +124,7 @@ struct Browser {
         // VISE Select re-emits the current integer. A choice row would advance
         // instead. Extra stops on both ends distinguish wrapping from Select.
         if (value == int(index - first) + 1) {
-            if (currentPage() == Page::Workshop) spawn.request(models[index]);
+            if (currentPage() == Page::Workshop) spawn.request(models[index], spawnInside);
             return;
         }
         if (value == 0 || value == count + 1) {
@@ -146,6 +147,12 @@ struct Browser {
         else if (open) show(true);
     }
 
+    void setSpawnInside(int32_t value) {
+        if (!resident() || scanning || models.empty()) return;
+        spawnInside = value != 0;
+        updateSelection();
+    }
+
     void toggle() {
         if (!resident() || scanning) return;
         hidden = !hidden;
@@ -161,7 +168,7 @@ struct Browser {
     }
 
     bool rows() {
-        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback}) {
+        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside}) {
             if (*row) menu->unregister_item(*row);
             *row = 0;
         }
@@ -183,6 +190,9 @@ struct Browser {
             lastStatus = spawn.status();
             if (menu->register_info(pageId, "Spawn", lastStatus.empty() ? "X / Select" : lastStatus.c_str(),
                                     &feedback) != VISE_OK) return false;
+            if (menu->register_toggle && menu->register_toggle(pageId, "Spawn inside",
+                    "Enter the driver or pilot seat of the vehicle you spawn.", spawnInside,
+                    &dispatch<&Browser::setSpawnInside, int32_t>, this, &inside) != VISE_OK) return false;
             if (canPreview()) {
                 if (menu->register_action(pageId, hidden ? "Open gallery" : "Close gallery",
                         "Show or hide the preview until you leave Vehicle Workshop.",
@@ -201,6 +211,7 @@ struct Browser {
         if (!supported(api)) return;
         module = mod;
         menu = api;
+        if (!menu->register_toggle) spawnInside = false;
         state = std::bit_cast<GetState>(GetProcAddress(mod, "vise_menu_dev_state"));
         if (menu->register_submenu(pageId, "Vehicle Workshop", "Browse installed vehicles and their previews.",
                                     &submenu) != VISE_OK || !rows()) detach();
@@ -230,7 +241,7 @@ struct Browser {
         if (!d) return;
         if (submenu && !resident()) detach();
         const auto current = submenu && !scanning && !models.empty() ? currentPage() : Page::Other;
-        if (shortcut.poll(current == Page::Workshop)) spawn.request(models[index]);
+        if (shortcut.poll(current == Page::Workshop)) spawn.request(models[index], spawnInside);
         if (current == Page::Other) hidden = false;
         if (current != Page::Workshop || !Panel::supported(*d)) {
             panel.release(*d);
