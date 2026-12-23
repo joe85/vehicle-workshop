@@ -11,7 +11,9 @@ const SHA256: &str = "22237d6acde43eb4e04fc2fcad8d23ce2191569620d764fead37f52ffe
 
 fn valid(folder: &Path) -> bool {
     folder.is_absolute()
-        && (folder.join("vodka.exe").is_file() || folder.join(launcher::SUSPECT_EXE).is_file())
+        && ["vodka.exe", launcher::SUSPECT_EXE, launcher::DARNER_EXE]
+            .iter()
+            .any(|exe| folder.join(exe).is_file())
 }
 pub fn runner(dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(dir.join("runner-path.txt")) {
@@ -32,12 +34,12 @@ pub fn clear_manual(dir: &Path) -> Result<()> {
 #[tauri::command]
 pub(super) async fn choose_runner(app: tauri::AppHandle) -> Result<()> {
     if let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("Choose the folder containing vodka.exe or victory-suspect.exe")
+        .set_title("Choose the folder containing vodka.exe, victory-suspect.exe or darner.exe")
         .pick_folder()
         .await
     {
         if !valid(folder.path()) {
-            return Err("Choose the folder containing vodka.exe or victory-suspect.exe.".into());
+            return Err("Choose the folder containing vodka.exe, victory-suspect.exe or darner.exe.".into());
         }
         let dir = data(&app)?;
         fs::write(
