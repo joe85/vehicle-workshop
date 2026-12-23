@@ -671,7 +671,10 @@ fn fill_near_slot(
     let mut extra = vec![];
     for t in high_textures {
         if let Some(other) = textures.iter().find(|x| x.key64 == t.key64) {
-            if other.name != t.name || other.dxgi_format != t.dxgi_format
+            // Colour-slot sRGB relabelling only changes the DXGI number; the payload matches.
+            let twin = crate::textures::formats::srgb_twin(other.dxgi_format) == Some(t.dxgi_format)
+                || crate::textures::formats::srgb_twin(t.dxgi_format) == Some(other.dxgi_format);
+            if other.name != t.name || (other.dxgi_format != t.dxgi_format && !twin)
                 || other.width != t.width || other.height != t.height || other.mips != t.mips {
                 return false;
             }
@@ -752,6 +755,20 @@ mod near_slot_tests {
         assert_eq!(mid.drawable.lods.iter().flatten().count(), 2);
         assert_eq!(mid.drawable.shaders.len(), 1);
         assert!(textures[0].mips.is_empty());
+    }
+
+    #[test]
+    fn srgb_twin_format_difference_does_not_block_the_near_slot() {
+        // The _hi textures are relabelled to sRGB before levels.high is captured, so the
+        // same YTD texture reaches the guard as 87 on _mid and 91 on _hi. Payload is identical.
+        let mut mid = body(3, &[30., 9998.]);
+        let high = body(6, &[15.]);
+        let tex = |dxgi: i64| Texture {
+            key64: Some(1), name: Some("lamp".into()), width: 4, height: 4,
+            mips: vec![vec![7; 16]], dxgi_format: dxgi, ..Default::default()
+        };
+        let mut textures = vec![tex(87)];
+        assert!(fill_near_slot(&mut mid, &mut textures, high, vec![tex(91)]));
     }
 }
 

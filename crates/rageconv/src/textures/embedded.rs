@@ -144,7 +144,12 @@ pub(crate) fn resolve_material_colours(
         if !colours.contains(&key) {
             continue;
         }
-        let Ok(plan) = translate::plan(t, Some("color"), Some(true)) else { continue };
+        let Ok(plan) = translate::plan(t, Some("color"), Some(true)) else {
+            report.add("unsupported", "textures", format!(
+                "{name}: colour slot texture could not be relabelled to sRGB"
+            ));
+            continue;
+        };
         if plan.action == "relabel_srgb" {
             report.add("approximation", "textures", format!(
                 "{name}: colour slot texture relabelled to sRGB (DXGI {} -> {})",
@@ -174,21 +179,29 @@ fn colour_slots_relabel_only_the_bound_texture() {
     let shader = Shader {
         material: Some(Box::new(MaterialInstance {
             schema: Arc::new(ShaderSchema {
-                params: vec![param("DiffuseTex", 0), param("SpecularTex", 1)],
+                params: vec![
+                    param("DiffuseTex", 0), param("SpecularTex", 1),
+                    param("EmissiveTex", 2), param("DiffuseTex", 3),
+                ],
                 ..Default::default()
             }),
-            textures: vec![binding("base"), binding("packed")],
+            textures: vec![binding("base"), binding("packed"), binding("srgb"), binding("odd")],
             ..Default::default()
         })),
         ..Default::default()
     };
-    let tex = |name: &str| Texture {
-        name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+    let tex = |name: &str, dxgi: i64| Texture {
+        name: Some(name.into()), dxgi_format: dxgi, mips: vec![vec![22; 4]], ..Default::default()
     };
-    let mut maps = [tex("base"), tex("packed")];
-    let relabelled = resolve_material_colours(&[shader], &mut maps, &mut ConversionReport::default());
-    assert_eq!(maps.map(|t| t.dxgi_format), [91, 87]);
+    let mut maps = [tex("base", 87), tex("packed", 87), tex("srgb", 72), tex("odd", 65)];
+    let mut report = ConversionReport::default();
+    let relabelled = resolve_material_colours(&[shader], &mut maps, &mut report);
+    // Already-sRGB and no-twin textures keep their format; only the linear twin is relabelled.
+    assert_eq!(maps.map(|t| t.dxgi_format), [91, 87, 72, 65]);
     assert_eq!(relabelled, ["base"]);
+    assert_eq!(report.items.len(), 2);
+    assert!(report.items.iter().any(|i| i.severity == "approximation" && i.message.contains("base")));
+    assert!(report.items.iter().any(|i| i.severity == "unsupported" && i.message.contains("odd")));
 }
 
 /// GTA V .ytd -> translated textures ready for embedding (same plan as the external pack path: colour usages
