@@ -824,6 +824,8 @@ mod tests {
             gloss: 0.,
             tex: None,
             color: [0.; 3],
+            uses_livery_uv: false,
+            body_atlas: false,
             lit: false,
         }];
         ground(&mut draws, &mats, "bike");
@@ -843,6 +845,8 @@ mod tests {
             gloss: 0.,
             tex: None,
             color: [0.; 3],
+            uses_livery_uv: false,
+            body_atlas: false,
             lit: false,
         }];
         let floor = Floor::new(&[d], &mats);

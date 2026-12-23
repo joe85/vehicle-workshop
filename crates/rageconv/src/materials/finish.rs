@@ -8,6 +8,8 @@ use crate::{
 };
 use std::collections::HashMap;
 
+mod atlas;
+
 const SPEC: u32 = 0xc6f46e79;
 // Both layers of the native panel template use the same linear BC1 fallback
 // as SpecularTex. These bindings are inferred, including on the LOD variant.
@@ -121,7 +123,18 @@ pub(crate) fn apply(
         .to_ascii_lowercase();
     let supplied = assets.contains_key(&source);
     let mut handled = vec!["SpecularTex"];
-    let name = if supplied {
+    let body = if supplied && extras.get("body_atlas").is_some() {
+        atlas::bind(mat, namespace, assets, generated, &source)?
+    } else {
+        None
+    };
+    let name = if let Some(binding) = body {
+        details.set("method", "estimated cool metallic body finish");
+        plan.approximations.push(
+            "Dark metallic body atlas mapped to sRGB colour with cool sheen and linear R/G finish".into(),
+        );
+        binding
+    } else if supplied {
         details.set("method", "source map");
         source
     } else if slots == PANEL && plan.native_paint_base() {

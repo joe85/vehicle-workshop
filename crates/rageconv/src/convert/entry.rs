@@ -254,13 +254,14 @@ pub(crate) fn bind_aircraft_entries(
     Ok(())
 }
 
-fn role_pairs(rig: &TranslatedSkeleton) -> Option<Vec<(usize, usize)>> {
+fn role_pairs(rig: &TranslatedSkeleton, driver_right: bool) -> Option<Vec<(usize, usize)>> {
     let bones = &rig.skeleton.bones;
     let id = |name: &str| bones.iter().position(|b| b.name.eq_ignore_ascii_case(name));
     let worlds = bind_worlds(bones).ok()?;
     let x = |i: usize| worlds[i][0][3];
-    let (left, right) = (id("door_dside_f")?, id("door_pside_f")?);
-    let (lh, rh) = (id("handle_dside_f")?, id("handle_pside_f")?);
+    let sides = |d, p| if driver_right { (p, d) } else { (d, p) };
+    let (left, right) = sides(id("door_dside_f")?, id("door_pside_f")?);
+    let (lh, rh) = sides(id("handle_dside_f")?, id("handle_pside_f")?);
     // Do not double-swap already adapted doors or partially alter a rig.
     if !(x(left) < 0.
         && x(right) > 0.
@@ -275,7 +276,8 @@ fn role_pairs(rig: &TranslatedSkeleton) -> Option<Vec<(usize, usize)>> {
         return None;
     }
     let mut pairs = vec![(left, right), (lh, rh)];
-    match (id("door_droop_dside_f"), id("door_droop_pside_f")) {
+    let droops = (id("door_droop_dside_f"), id("door_droop_pside_f"));
+    match if driver_right { (droops.1, droops.0) } else { droops } {
         (Some(l), Some(r)) if bones[left].parent == l as i64 && bones[right].parent == r as i64 => {
             pairs.push((l, r))
         }
@@ -285,8 +287,12 @@ fn role_pairs(rig: &TranslatedSkeleton) -> Option<Vec<(usize, usize)>> {
     Some(pairs)
 }
 
+pub(crate) fn driver_on_right(rig: &TranslatedSkeleton) -> bool {
+    role_pairs(rig, true).is_some()
+}
+
 pub(crate) fn bind_front_entries(rig: &mut TranslatedSkeleton) -> Result<bool, String> {
-    let Some(pairs) = role_pairs(rig) else {
+    let Some(pairs) = role_pairs(rig, false) else {
         return Ok(false);
     };
     // The driver role is about to switch sides. Missing limits would leave
@@ -506,7 +512,9 @@ mod tests {
             assert_eq!(limit.max, [0., 0., sweep.max(0.)]);
         }
         let poses = bind_worlds(&rig.skeleton.bones).unwrap();
+        assert!(!driver_on_right(&rig));
         assert!(bind_front_entries(&mut rig).unwrap());
+        assert!(driver_on_right(&rig));
         let b = &rig.skeleton.bones;
         assert_eq!(poses, bind_worlds(b).unwrap());
         assert_eq!(b[7].name, "door_dside_f");

@@ -1,4 +1,4 @@
-//! Extend the stock vehicle layout PSIN for two-seat aircraft. VISE matches
+//! Extend the stock vehicle layout PSIN for mirrored entries. VISE matches
 //! streamed type 11 files by stem. The native key contains a slash, so use
 //! a flat filename with the same JOAAT model-data identifier (0xe8d7ee77).
 use super::*;
@@ -22,6 +22,33 @@ const PAIRS: [(&str, u32, &str); 2] = [
     ("mammatus", 0x5c11f430, "layout_workshop_plane_tandem_rl"),
 ];
 
+// The compact coupe layout has a normal door pair and two alternative
+// front pairs. Leave the seven intervening points in their original slots.
+const CAR_LAYOUT: u32 = 0x93bf491d;
+const RHD: &str = "layout_workshop_coupe_rhd";
+type EntryPair = (usize, [u32; 2], [&'static str; 2]);
+const CANOPY: [EntryPair; 1] = [(0, STOCK_ENTRIES, ENTRY_NAMES)];
+const FRONT: [EntryPair; 3] = [
+    (
+        0,
+        [0x0f179e39, 0xacd9425f],
+        [
+            "workshop_coupe_driver_right",
+            "workshop_coupe_passenger_left",
+        ],
+    ),
+    (
+        2,
+        [0x7b7e2fdd, 0x6de9c14f],
+        ["workshop_coupe_handle_right", "workshop_coupe_handle_left"],
+    ),
+    (
+        11,
+        [0x8920826b, 0x620b1da0],
+        ["workshop_coupe_open_right", "workshop_coupe_open_left"],
+    ),
+];
+
 pub fn supported(t: &str) -> bool {
     PAIRS.iter().any(|p| p.0 == t)
 }
@@ -31,15 +58,47 @@ pub fn register_layout(d: &mut Doc, n: &str, t: &str) -> Result<u32> {
         .iter()
         .find(|p| p.0 == t)
         .ok_or("Unsupported aircraft layout")?;
-    let (i, row) = d.model(n).ok_or("Aircraft registration missing")?;
+    assign_layout(d, n, *stock, key)
+}
+
+// The skeleton donor pool is much smaller than the native layout catalog.
+// Only bind names used by a stock model of the same vehicle type.
+pub fn register_source(
+    d: &mut Doc,
+    n: &str,
+    native: &HashSet<(u32, u32)>,
+    layout: &str,
+) -> Result<Option<u32>> {
+    let (_, row) = d.model(n).ok_or("Vehicle registration missing")?;
+    let key = j(layout);
+    if layout.is_empty() || !native.contains(&(u(row, 560), key)) {
+        return Ok(None);
+    }
+    let stock = u(row, 256);
+    if stock != key {
+        assign_layout(d, n, stock, layout)?;
+    }
+    Ok(Some(key))
+}
+
+pub fn register_rhd(d: &mut Doc, n: &str) -> Result<Option<u32>> {
+    let (_, row) = d.model(n).ok_or("Car registration missing")?;
+    if u(row, 256) != CAR_LAYOUT {
+        return Ok(None);
+    }
+    assign_layout(d, n, CAR_LAYOUT, RHD).map(Some)
+}
+
+fn assign_layout(d: &mut Doc, n: &str, stock: u32, key: &str) -> Result<u32> {
+    let (i, row) = d.model(n).ok_or("Vehicle registration missing")?;
     let id = q(row, 8);
     let row = d.blocks[i]
         .1
         .chunks_exact_mut(1152)
         .find(|r| q(r, 8) == id)
-        .ok_or("Aircraft model missing")?;
-    if u(row, 256) != *stock {
-        return Err("Unexpected aircraft donor layout".into());
+        .ok_or("Vehicle model missing")?;
+    if u(row, 256) != stock {
+        return Err("Unexpected vehicle donor layout".into());
     }
     put(row, 256, j(key));
     Ok(j(key))
@@ -72,65 +131,70 @@ fn extend(
     Ok(out)
 }
 
-fn add_layouts(b: &mut [Vec<u8>]) -> Result<()> {
-    for (_, donor, name) in PAIRS {
-        let mut row = b[2]
-            .chunks_exact(160)
-            .find(|r| u(r, 8) == donor)
-            .ok_or("Missing native aircraft layout")?
-            .to_vec();
-        if b[2].chunks_exact(160).any(|r| u(r, 8) == j(name)) {
-            return Err("Duplicate aircraft layout".into());
-        }
-        let (block, base) = loc(q(&row, 32));
-        let points = b[block][base..base + 48].to_vec();
-        if block != 1
-            || u(&points, 0) != STOCK_ENTRIES[0]
-            || u(&points, 24) != STOCK_ENTRIES[1]
-            || u16at(&points, 16) != 1
-            || u16at(&points, 40) != 1
-        {
-            return Err("Incompatible aircraft entry points".into());
-        }
-        // Tandem canopies are independent. Clone the two seat rows before
-        // clearing their shuffle arrays so the donor keeps its own links.
-        let (seat_block, seats_at) = loc(q(&row, 16));
-        if seat_block != 7 || u16at(&row, 24) < 2 {
-            return Err("Incompatible aircraft seats".into());
-        }
-        let mut seats = b[7][seats_at..seats_at + 64].to_vec();
-        for seat in seats.chunks_exact_mut(32) {
-            seat[8..24].fill(0);
-        }
-        set(&mut row, 16, ((b[7].len() as u64) << 20) | 7);
-        b[7].extend_from_slice(&seats);
-
-        put(&mut row, 8, j(name));
-        put(&mut row, 24, 0x20002);
-        put(&mut row, 40, 0x20002);
-        set(&mut row, 32, ((b[1].len() as u64) << 20) | 1);
-        // The entry animation and the access archetype both follow the
-        // physical side. Only the destination seat and canopy change roles.
-        for (side, point) in points.chunks_exact(24).enumerate() {
+fn add_layout(
+    b: &mut [Vec<u8>],
+    donor: u32,
+    name: &str,
+    pairs: &[EntryPair],
+    seat_count: usize,
+    point_count: usize,
+) -> Result<()> {
+    let mut row = b[2]
+        .chunks_exact(160)
+        .find(|r| u(r, 8) == donor)
+        .ok_or("Missing native vehicle layout")?
+        .to_vec();
+    if b[2].chunks_exact(160).any(|r| u(r, 8) == j(name)) {
+        return Err("Duplicate vehicle layout".into());
+    }
+    let (block, base) = loc(q(&row, 32));
+    let (seat_block, seats_at) = loc(q(&row, 16));
+    if block != 1
+        || seat_block != 7
+        || u16at(&row, 24) < seat_count
+        || u16at(&row, 40) < point_count
+    {
+        return Err("Incompatible vehicle layout".into());
+    }
+    let mut points = b[1][base..base + 24 * point_count].to_vec();
+    let mut seats = b[7][seats_at..seats_at + 32 * seat_count].to_vec();
+    // Only the two reassigned seats lose shuffle links. Aircraft also
+    // truncate their donor's extra rows to match the tandem cabin.
+    for seat in seats.chunks_exact_mut(32).take(2) {
+        seat[8..24].fill(0);
+    }
+    for &(first, stock, names) in pairs {
+        for side in 0..2 {
             let seat = 1 - side;
+            let start = (first + side) * 24;
+            let point = &mut points[start..start + 24];
             let (access_block, at) = loc(q(point, 8));
-            if access_block != 3 || u(&b[3], at + 4) != u(&seats, side * 32) {
-                return Err("Unexpected aircraft seat access".into());
+            if u(point, 0) != stock[side]
+                || u16at(point, 16) != 1
+                || access_block != 3
+                || u(&b[3], at + 4) != u(&seats, side * 32)
+            {
+                return Err("Unexpected front seat access".into());
             }
+            // Animation and access archetype follow the physical side.
+            // The seat, door and handle follow the occupant's role.
             let archetype = u(&b[3], at);
-            let access = ((b[3].len() as u64) << 20) | 3;
+            set(point, 8, ((b[3].len() as u64) << 20) | 3);
+            put(point, 0, j(names[seat]));
             b[3].extend_from_slice(&archetype.to_le_bytes());
             b[3].extend_from_slice(&seats[seat * 32..seat * 32 + 4]);
-
-            let mut entry = point.to_vec();
-            put(&mut entry, 0, j(ENTRY_NAMES[seat]));
-            set(&mut entry, 8, access);
-            b[1].extend_from_slice(&entry);
         }
-        let ptr = ((b[2].len() as u64) << 20) | 2;
-        b[8].extend_from_slice(&ptr.to_le_bytes());
-        b[2].extend_from_slice(&row);
     }
+    put(&mut row, 8, j(name));
+    set(&mut row, 16, ((b[7].len() as u64) << 20) | 7);
+    put(&mut row, 24, seat_count as u32 * 0x10001);
+    set(&mut row, 32, ((b[1].len() as u64) << 20) | 1);
+    put(&mut row, 40, point_count as u32 * 0x10001);
+    b[7].extend(seats);
+    b[1].extend(points);
+    let ptr = ((b[2].len() as u64) << 20) | 2;
+    b[8].extend_from_slice(&ptr.to_le_bytes());
+    b[2].extend_from_slice(&row);
     let count = (b[8].len() / 8) as u32;
     put(&mut b[9], 40, count);
     put(&mut b[9], 44, count);
@@ -140,21 +204,21 @@ fn add_layouts(b: &mut [Vec<u8>]) -> Result<()> {
 // SeatInfo names the door independently of EntryPointInfo. Preserve each
 // seat's door, window and handle. Take only the approach side and extra
 // points from the opposite entry, just as in the source tandem layout.
-fn add_entries(b: &mut [Vec<u8>]) -> Result<()> {
-    let stock: Vec<_> = STOCK_ENTRIES
+fn add_entries(b: &mut [Vec<u8>], (_, ids, names): EntryPair) -> Result<()> {
+    let stock: Vec<_> = ids
         .iter()
         .map(|id| {
             b[1].chunks_exact(88)
                 .find(|p| u(p, 8) == *id)
                 .map(|p| p.to_vec())
-                .ok_or("Missing native aircraft entry")
+                .ok_or("Missing native vehicle entry")
         })
         .collect::<std::result::Result<_, _>>()?;
     for seat in 0..2 {
-        let key = j(ENTRY_NAMES[seat]);
+        let key = j(names[seat]);
         let mut row = stock[seat].clone();
         if u(&row, 36) != 1 + seat as u32 || b[1].chunks_exact(88).any(|e| u(e, 8) == key) {
-            return Err("Unexpected aircraft entry point".into());
+            return Err("Unexpected vehicle entry point".into());
         }
         put(&mut row, 8, key);
         for field in [36, 44] {
@@ -212,17 +276,67 @@ fn stock_entries(archive: &[u8]) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-pub fn overlays(vi: &Path) -> Result<[Vec<u8>; 2]> {
+pub fn overlays(vi: &Path, aircraft: bool, rhd: bool) -> Result<[Vec<u8>; 2]> {
     let archive = stock(vi)?;
     Ok([
-        extend(&stock_layouts(&archive)?, 9, add_layouts)?,
-        extend(&stock_entries(&archive)?, 4, add_entries)?,
+        extend(&stock_layouts(&archive)?, 9, |b| {
+            if aircraft {
+                for (_, donor, name) in PAIRS {
+                    add_layout(b, donor, name, &CANOPY, 2, 2)?;
+                }
+            }
+            if rhd {
+                add_layout(b, CAR_LAYOUT, RHD, &FRONT, 7, 13)?;
+            }
+            Ok(())
+        })?,
+        extend(&stock_entries(&archive)?, 4, |b| {
+            if aircraft {
+                add_entries(b, CANOPY[0])?;
+            }
+            if rhd {
+                for pair in FRONT {
+                    add_entries(b, pair)?;
+                }
+            }
+            Ok(())
+        })?,
     ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn source_layout_uses_same_type_stock_poses_and_keeps_the_donor() -> Result<()> {
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        let native = doc.model_layouts();
+        for (donor, layout, reference) in [
+            ("double", "LAYOUT_BIKE_SCOOTER", "ragno"),
+            ("carbonrs", "layout_bike_dirt", "sanchez"),
+            ("double", "LAYOUT_BIKE_SPORT", "double"),
+            ("maverick", "LAYOUT_HELI_SWIFT", "swift"),
+        ] {
+            let key = u(doc.model(reference).unwrap().1, 256);
+            assert_eq!(key, j(layout));
+            let original = doc.model(donor).unwrap().1.to_vec();
+            let name = format!("import_{layout}");
+            doc.insert(donor, &name, false)?;
+            let mut expected = doc.model(&name).unwrap().1.to_vec();
+            for invalid in ["", "LAYOUT_NOT_IN_VI", "LAYOUT_PLANE_JUMBO"] {
+                assert_eq!(register_source(&mut doc, &name, &native, invalid)?, None);
+                assert_eq!(doc.model(&name).unwrap().1, expected);
+            }
+            put(&mut expected, 256, key);
+            assert_eq!(register_source(&mut doc, &name, &native, layout)?, Some(key));
+            assert_eq!(doc.model(&name).unwrap().1, expected);
+            assert_eq!(doc.model(donor).unwrap().1, original);
+        }
+        Ok(())
+    }
+
     #[test]
     fn loose_name_selects_native_layout_stream() {
         assert_eq!(
@@ -243,7 +357,7 @@ mod tests {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
         let archive = stock(&vi)?;
         let old = stock_layouts(&archive)?;
-        let [new, entries] = overlays(&vi)?;
+        let [new, entries] = overlays(&vi, true, true)?;
         let stock = stock_entries(&archive)?;
         assert_eq!(
             &entries[80..80 + u(&stock, 12) as usize],
@@ -325,6 +439,32 @@ mod tests {
             }
             assert_eq!(seats(&new, j(name)), expected);
         }
+        let before = points(&old, CAR_LAYOUT);
+        assert_eq!(before, points(&new, CAR_LAYOUT));
+        let after = points(&new, j(RHD));
+        assert_eq!(after.len(), 13);
+        assert_eq!(&after[4..11], &before[4..11]);
+        for (first, ids, names) in FRONT {
+            for side in 0..2 {
+                let role = 1 - side;
+                let (link, access) = &after[first + side];
+                let (original, old_access) = &before[first + side];
+                assert_eq!(*link as u32, j(names[role]));
+                assert_eq!(link >> 32, original >> 32);
+                assert_eq!(u(access, 0), u(old_access, 0));
+                assert_eq!(u(access, 4), u(&before[first + role].1, 4));
+                let e = entry(*link as u32);
+                assert_eq!(&e[16..36], &entry(ids[role])[16..36]);
+                assert_eq!(u(e, 36), 1 + side as u32);
+                assert_eq!(u(e, 44), u(entry(ids[side]), 44));
+            }
+        }
+        let mut expected = seats(&old, CAR_LAYOUT);
+        assert_eq!(expected, seats(&new, CAR_LAYOUT));
+        for seat in expected.chunks_exact_mut(32).take(2) {
+            seat[8..24].fill(0);
+        }
+        assert_eq!(seats(&new, j(RHD)), expected);
         Ok(())
     }
 }

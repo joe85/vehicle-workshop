@@ -683,7 +683,7 @@ function Workshop(){
         {data?.launcher && data.root!==data.launcher && <button className="outline" disabled={!!busy} onClick={()=>run("Detecting launcher",async()=>{await invoke("use_launcher");await refresh()})}>Use regular launcher</button>}
       </article>
       {data?.launcher && data.launcher===data.root && <article><h3>Install a prepared collection</h3>
-        <p>Close the game and launcher. Choose a trusted Workshop mods folder with vehicles and registration. Requires an empty VISE stream folder.</p>
+        <p>Close the game. Choose a trusted Workshop mods folder with vehicles and registration. Requires an empty VISE stream folder.</p>
         <button className="outline" disabled={!!busy} onClick={()=>run("Installing collection...",async()=>{
           setSuccess("")
           setCollection("")
@@ -809,7 +809,7 @@ function Workshop(){
       <dialog className="rebuildDialog" ref={rebuildDialog} aria-labelledby="rebuildTitle" aria-describedby="rebuildRisk">
         <article>
           <h2 id="rebuildTitle">Rebuild {title(selected)}?</h2>
-          <p>Close the game and launcher first. Workshop will convert the original import again and replace the installed package. Your spawn ID and gallery will stay the same.</p>
+          <p>Close the game first. Workshop will convert the original import again and replace the installed package. Your spawn ID and gallery will stay the same.</p>
           <p className="saveRisk" id="rebuildRisk">Back up your saves. Replacing a registered vehicle can prevent a save from loading. Cancel if you registered it or you’re unsure.</p>
           <div className="choiceActions">
             <button onClick={()=>rebuildDialog.current?.close()}>Cancel</button>
@@ -874,7 +874,7 @@ function Workshop(){
           <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
           <p><strong>Required for vehicle streaming</strong> · Enable <strong>vise-vfs</strong> in VISE and keep it enabled when you play. Without it, GTA VI won't load your installed vehicles.</p>
           {data.launcher?<><p>{data.root===data.launcher?"Workshop found the VISE streaming plugin.":"A custom vehicles folder is active. Review it in Settings."}</p>
-            <p>Close the game and launcher before installing or updating plugins.</p>
+            <p>Close the game before installing or updating plugins.</p>
             {(["browser","vtol"] as const).map(plugin=>{
               const state=data[plugin]
               const label=plugin==="browser"?"Workshop menu":"VTOL switch"
@@ -888,7 +888,7 @@ function Workshop(){
               </div>
             })}
           </>:<>
-            <p>Close the game and its launcher. Workshop will download VISE 0.9.1 from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.</p>
+            <p>Close the game. Workshop will download VISE 0.9.1 from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.</p>
             <button className="setupPrimary" disabled={!!busy} onClick={()=>setupAction("Installing VISE…","install_vise")}>Download &amp; install VISE</button>
           </>}
         </>}

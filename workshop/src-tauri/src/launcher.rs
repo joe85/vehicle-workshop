@@ -311,13 +311,10 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
 }
 #[cfg(any(windows, test))]
 fn runner_process(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "vodka.exe" | "vodka-launcher.exe" | SUSPECT_EXE | "victory-suspect-launcher.exe"
-    )
+    name.eq_ignore_ascii_case("vodka.exe") || name.eq_ignore_ascii_case(SUSPECT_EXE)
 }
 
-pub fn closed() -> io::Result<()> {
+pub fn ensure_game_closed() -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -335,13 +332,13 @@ pub fn closed() -> io::Result<()> {
                 .lines()
                 .any(|l| runner_process(l.split('"').nth(1).unwrap_or("")))
         {
-            return Err(invalid("Close the game and launcher before installing."));
+            return Err(invalid("Close the game before continuing."));
         }
     }
     Ok(())
 }
 pub fn install_selected(src: &Path, root: &Path) -> io::Result<usize> {
-    closed()?;
+    ensure_game_closed()?;
     publish(src, root)
 }
 fn publish(src: &Path, root: &Path) -> io::Result<usize> {
@@ -422,16 +419,17 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_both_runners_and_launchers() {
-        for name in [
-            "vodka.exe",
-            "vodka-launcher.exe",
-            "VIctory-Suspect.exe",
-            "VIctory-Suspect-Launcher.exe",
-        ] {
-            assert!(runner_process(name));
+    fn only_game_runners_block_installation() {
+        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe"] {
+            assert!(runner_process(name), "{name}");
         }
-        assert!(!runner_process("victory-suspect-helper.exe"));
+        for name in [
+            "vodka-launcher.exe",
+            "VIctory-Suspect-Launcher.exe",
+            "victory-suspect-helper.exe",
+        ] {
+            assert!(!runner_process(name), "{name}");
+        }
     }
 
     #[test]

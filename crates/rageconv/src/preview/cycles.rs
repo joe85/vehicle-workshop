@@ -87,8 +87,11 @@ fn surface(
     let detail = m.tex.is_some() && matches!(name, "vehicle_mesh" | "vehicle_tire");
     let bump = detail && packed("BumpSampler", "bump")?;
     let spec = detail && packed("SpecSampler", "spec")?;
+    let metallic = m.body_atlas && packed("SpecSampler", "metal")?;
     let (metal, rough, coat) = if m.glass {
         (0.3, 0.075, 0.45)
+    } else if m.body_atlas {
+        (0.35, 0.22, 0.55)
     } else if m.paint && air {
         (0.14, 0.52, 0.08)
     } else if m.paint {
@@ -122,9 +125,15 @@ fn surface(
     } else {
         0.
     };
+    // Approximate cool sky reflections on glossy bodywork in the indoor studio.
+    let reflection = if m.body_atlas {
+        r#"specular_tint="0.24 0.48 1" sheen_weight="0.12" sheen_tint="0.06 0.22 0.65""#
+    } else {
+        ""
+    };
     writeln!(
         w,
-        r#"<shader name="m{i}"><principled_bsdf name="p" base_color="{color}" metallic="{metal}" roughness="{rough}" coat_weight="{coat}" alpha="{alpha}" emission_strength="{glow}"/>"#
+        r#"<shader name="m{i}"><principled_bsdf name="p" base_color="{color}" metallic="{metal}" roughness="{rough}" coat_weight="{coat}" alpha="{alpha}" emission_strength="{glow}" {reflection}/>"#
     )?;
     if let Some((width, height, data)) = &m.tex {
         let file = format!("t{i}.png");
@@ -165,7 +174,7 @@ fn surface(
                 || name.contains("decal")
                 || name.contains("badge")
                 || name == "vehicle_emissive_alpha"
-                || (name == "vehicle_lightsemissive" && s.draw_bucket == 1)
+                || (name == "vehicle_lightsemissive" && !m.body_atlas && s.draw_bucket == 1)
             {
                 connect(w, "tex alpha", "p alpha")?;
             }
@@ -173,6 +182,15 @@ fn surface(
                 connect(w, "tex color", "p emission_color")?;
             }
         }
+    }
+    if metallic {
+        writeln!(
+            w,
+            r#"<image_texture name="metal" filename="metal{i}.png" colorspace="Non-Color"/>
+            <math name="metal_amount" math_type="multiply" value2="0.55"/>
+            <connect from="metal color" to="metal_amount value1"/>
+            <connect from="metal_amount value" to="p metallic"/>"#
+        )?;
     }
     if bump {
         writeln!(
@@ -927,6 +945,8 @@ mod tests {
             paint,
             gloss: 0.,
             tire: false,
+            uses_livery_uv: false,
+            body_atlas: false,
             lit: false,
         };
         let mut xml = Vec::new();

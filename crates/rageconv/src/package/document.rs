@@ -120,6 +120,11 @@ impl Doc {
             put(&mut self.blocks[self.root_idx].1, o, n + refs.len() as u32)
         }
     }
+    pub fn model_layouts(&self) -> HashSet<(u32, u32)> {
+        self.rows(MODEL, 1152)
+            .map(|(_, row)| (u(row, 560), u(row, 256)))
+            .collect()
+    }
     pub fn model(&self, name: &str) -> Option<(usize, &[u8])> {
         self.rows(MODEL, 1152).find(|(_, r)| {
             let (i, a) = loc(q(r, 8));

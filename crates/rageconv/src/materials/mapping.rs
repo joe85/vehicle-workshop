@@ -625,6 +625,99 @@ pub fn lantern_glass(diffuse: &str, supplied: Option<&HashSet<String>>) -> bool 
         && tables().lantern.is_match(diffuse)
 }
 
+/// Some exports put the entire body on a lamp shader. Require matching
+/// PBR textures, untagged vertex alpha and a majority of the main mesh.
+pub fn emissive_body_atlas(
+    d: &ir::Drawable,
+    index: usize,
+    assets: &HashMap<String, ir::Texture>,
+) -> bool {
+    let Some(s) = d.shaders.get(index) else { return false };
+    if s.name.as_deref() != Some("vehicle_lightsemissive") || s.draw_bucket != 1 {
+        return false;
+    }
+    let texture = |param: &str| {
+        s.params.iter().find(|p| p.name.as_deref() == Some(param))
+            .and_then(|p| p.value.get("name")?.as_str())
+            .map(str::to_ascii_lowercase)
+    };
+    let Some(diffuse) = texture("DiffuseSampler") else { return false };
+    let Some(prefix) = diffuse.strip_suffix("_basecolor") else { return false };
+    let metal = format!("{prefix}_metallic");
+    if texture("SpecSampler").as_ref() != Some(&metal)
+        || !assets.contains_key(&diffuse) || !assets.contains_key(&metal)
+    {
+        return false;
+    }
+    let Some(lod) = d.lods.iter().flatten().find(|l| !l.models.is_empty()) else {
+        return false;
+    };
+    let mut body = 0;
+    let mut total = 0;
+    for g in lod.models.iter().flat_map(|m| &m.geometries) {
+        total += g.indices.size();
+        if g.shader_index == index as i64 {
+            let Some(Some(c)) = g.vertices.colors.first() else { return false };
+            if c.shape != [g.vertices.count(), 4] || c.data.chunks_exact(4).any(|p| p[3] != 255) {
+                return false;
+            }
+            body += g.indices.size();
+        }
+    }
+    body > total / 2
+}
+
+#[test]
+fn body_atlas_requires_paired_maps_untagged_alpha_and_mesh_majority() {
+    use crate::value::NdArray;
+    let sampler = |param: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ir::ShaderParam {
+            name: Some(param.into()), value: Value::Dict(fields), ..Default::default()
+        }
+    };
+    let shader = ir::Shader {
+        name: Some("vehicle_lightsemissive".into()),
+        draw_bucket: 1,
+        params: vec![
+            sampler("DiffuseSampler", "Body_BaseColor"),
+            sampler("SpecSampler", "Body_Metallic"),
+        ],
+        ..Default::default()
+    };
+    let mut assets = HashMap::from([("body_basecolor".into(), ir::Texture::default())]);
+    let check = |assets: &HashMap<String, ir::Texture>, alpha: u8, other: usize| {
+        let mesh = ir::Geometry {
+            vertices: ir::VertexData {
+                positions: NdArray::from_f32(vec![3, 3], &[0.; 9]),
+                colors: vec![Some(NdArray::from_u8(vec![3, 4], &[255, 255, 255, alpha].repeat(3)))],
+                ..Default::default()
+            },
+            indices: NdArray::from_i64(vec![2, 3], &[0, 1, 2, 0, 2, 1]),
+            shader_index: 0,
+            ..Default::default()
+        };
+        let other = ir::Geometry {
+            shader_index: 1,
+            indices: NdArray::from_i64(vec![other, 3], &[0, 1, 2].repeat(other)),
+            ..Default::default()
+        };
+        let model = ir::Model { geometries: vec![mesh, other], ..Default::default() };
+        let d = ir::Drawable {
+            shaders: vec![shader.clone()],
+            lods: vec![Some(ir::Lod { models: vec![model], ..Default::default() })],
+            ..Default::default()
+        };
+        emissive_body_atlas(&d, 0, assets)
+    };
+    assert!(!check(&assets, 255, 1));
+    assets.insert("body_metallic".into(), ir::Texture::default());
+    assert!(check(&assets, 255, 1));
+    assert!(!check(&assets, 255, 2));
+    assert!(!check(&assets, 5, 1));
+}
+
 fn _rotor_layer(shader: Option<&str>, diffuse: &str) -> bool {
     if matches!(
         shader,
@@ -855,7 +948,7 @@ pub fn translate(
     alpha_badges: bool,
 ) -> Result<MaterialPlan, String> {
     translate_with_streams(rec, names, registry, lowest_detail, available_textures,
-        skins, tank, alpha_badges, u32::MAX, None, false)
+        skins, tank, alpha_badges, u32::MAX, None, false, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -871,6 +964,7 @@ pub(crate) fn translate_with_streams(
     streams: u32,
     assets: Option<&HashMap<String, ir::Texture>>,
     primary_skin: bool,
+    body_atlas: bool,
 ) -> Result<MaterialPlan, String> {
     let rhash = rec.name_hash as u32;
     let vname: Option<String> = names
@@ -996,6 +1090,13 @@ pub(crate) fn translate_with_streams(
             "native single-layer diffuse, specular and bump slots for trim"
         };
         rule = ShaderRule::simple("", target.as_deref(), Some(3), "HY", evidence);
+    }
+    if body_atlas && registry.contains("standard_vehicle") {
+        target = Some("standard_vehicle".into());
+        rule = ShaderRule::simple(
+            "", target.as_deref(), Some(3), "HY",
+            "dominant untagged lamp shader with paired base colour and metallic maps treated as opaque bodywork",
+        );
     }
     let mut inferred = false;
     if let Some(choice) = matcher::select(rec, names, registry, available_textures,

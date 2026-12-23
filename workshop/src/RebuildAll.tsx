@@ -67,7 +67,7 @@ export function RebuildAll({data,busy,queued,run,refresh,rebuild,stages}:Props) 
           <progress value={index} max={total} aria-label="Vehicles processed"/>
           <p>{stages[active]||"Checking vehicle files…"}</p>
         </div>:total>0&&<>
-          <p>Close the game and launcher first. Workshop will replace these installations one at a time. Donor selection runs again. Spawn IDs and galleries stay the same.</p>
+          <p>Close the game first. Workshop will replace these installations one at a time. Donor selection runs again. Spawn IDs and galleries stay the same.</p>
           <details><summary>Vehicles to rebuild ({total})</summary><ul>{plan?.names.map(name=><li key={name}>{name}</li>)}</ul></details>
           <p className="saveRisk">Back up your saves. Replacing a registered vehicle can prevent a save from loading. Cancel if you registered any of these vehicles or you’re unsure.</p>
         </>}

@@ -1243,6 +1243,57 @@ fn physics_stage(
     Ok(())
 }
 
+// A handful of half-weight seams can switch the whole draw to weighted
+// skinning. Only collapse exact two-way ties rounded toward rigid bodywork.
+fn rigid_body_seams(g: &mut Geometry, bones: &[crate::ir::Bone]) -> usize {
+    let (Some(palette), Some(ids), Some(weights)) = (
+        &g.bone_palette, &g.vertices.blend_indices, &mut g.vertices.blend_weights,
+    ) else { return 0 };
+    if weights.dtype != DType::U8 || weights.shape != ids.shape || weights.shape.len() != 2
+        || weights.shape[1] != 4
+    {
+        return 0;
+    }
+    let mut count = 0;
+    for (i, row) in weights.data.chunks_exact_mut(4).enumerate() {
+        let Some(slot) = row.iter().position(|&w| w == 128) else { continue };
+        if !row.contains(&127) || row.iter().filter(|&&w| w != 0).count() != 2 {
+            continue;
+        }
+        let bone = palette.get(ids.get_int(i * 4 + slot) as usize)
+            .and_then(|&b| bones.get(b as usize));
+        if bone.is_some_and(|b| matches!(b.name.as_str(), "bodyshell" | "chassis")) {
+            row.fill(0);
+            row[slot] = 255;
+            count += 1;
+        }
+    }
+    count
+}
+
+#[test]
+fn body_atlas_seams_keep_moving_parts_and_true_blends() {
+    let bones = ["bodyshell", "headlight_l", "handlebars"].map(|name| crate::ir::Bone {
+        name: name.into(), ..Default::default()
+    });
+    let mut g = Geometry {
+        bone_palette: Some(vec![2, 1, 0]),
+        vertices: VertexData {
+            blend_indices: Some(NdArray::from_u8(vec![4, 4], &[
+                0,1,2,0, 0,1,0,0, 0,1,2,0, 0,0,0,0,
+            ])),
+            blend_weights: Some(NdArray::from_u8(vec![4, 4], &[
+                0,127,128,0, 0,127,128,0, 0,100,155,0, 0,0,255,0,
+            ])),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(rigid_body_seams(&mut g, &bones), 1);
+    assert_eq!(g.vertices.blend_weights.unwrap().data,
+        [0,0,255,0, 0,127,128,0, 0,100,155,0, 0,0,255,0]);
+}
+
 /// Materials and geometry of `prepare_from_gta5` (between the skeleton and physics stages).
 pub fn materials_and_geometry(
     g5: &crate::gta5::Gta5Fragment,
@@ -1279,6 +1330,7 @@ pub fn materials_and_geometry(
             mapping::masked_overlay(shader, assets, &decode_rgba_bytes)
                 || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
         });
+        let body_atlas = assets.is_some_and(|a| mapping::emissive_body_atlas(d5, index, a));
         let mut plan = mapping::translate_with_streams(
             rec,
             &names,
@@ -1292,6 +1344,7 @@ pub fn materials_and_geometry(
             assets,
             d5.shaders.get(index).is_some_and(|s|
                 mapping::primary_paint_skin(s, assets, &decode_rgba_bytes).is_some()),
+            body_atlas,
         )?;
         let here = shaders.len() as i64;
         if chrome_candidate(&plan, assets)? {
@@ -1427,6 +1480,9 @@ pub fn materials_and_geometry(
         ))?;
         // Resolve the finish on the final shader, including fixed paint replacements.
         let mut extras = Dict::new();
+        if body_atlas && plan.target.as_deref() == Some("standard_vehicle") {
+            extras.set("body_atlas", true);
+        }
         if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
             crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
         }
@@ -1651,9 +1707,18 @@ pub fn materials_and_geometry(
             panels.extend(dash_backs(&m.geometries, d5, report)?);
             let lenses = SplitLenses::new(&panels, v5_bones, &shaders)?;
             let mut gi = 0usize;
-            for (source_geometry, g0) in panels.into_iter().enumerate() {
+            for (source_geometry, mut g0) in panels.into_iter().enumerate() {
+                let body_atlas = shaders[g0.shader_index as usize].extras.get("body_atlas").is_some();
+                if body_atlas {
+                    let count = rigid_body_seams(&mut g0, v5_bones);
+                    if count > 0 {
+                        report.add("approximation", SUB, format!(
+                            "Bound {count} half-weight body seams to their dominant body joint"
+                        ));
+                    }
+                }
                 // Only move the emitter draw. An extra can also own trim or a lens.
-                let remap = if d5.shaders.get(g0.shader_index as usize)
+                let remap = if !body_atlas && d5.shaders.get(g0.shader_index as usize)
                     .and_then(|s| s.name.as_deref()) == Some("vehicle_lightsemissive") {
                     &emitter_remap
                 } else { remap };

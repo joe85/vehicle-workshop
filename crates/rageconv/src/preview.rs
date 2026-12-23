@@ -16,10 +16,34 @@ struct Material {
     glass: bool,
     inner: bool,
     paint: bool,
+    uses_livery_uv: bool,
+    body_atlas: bool,
     gloss: f32,
     tire: bool,
     lit: bool,
 }
+fn is_colour_atlas(pixels: &[u8]) -> bool {
+    let Some(first) = pixels.first_chunk::<4>() else {
+        return false;
+    };
+    // Ignore small channel differences from block compression in grey masks.
+    let mut varied = 0;
+    let mut coloured = 0;
+    for p in pixels.chunks_exact(4) {
+        if p[3] != 255 {
+            return false;
+        }
+        if (0..3).any(|i| p[i].abs_diff(first[i]) >= 16) {
+            varied += 1;
+        }
+        if p[0].abs_diff(p[1]).max(p[1].abs_diff(p[2])) >= 16 {
+            coloured += 1;
+        }
+    }
+    let one_percent = pixels.len() / 4 / 100;
+    varied > one_percent && coloured > one_percent
+}
+
 fn material(
     s: &Shader,
     assets: &HashMap<String, Texture>,
@@ -80,9 +104,46 @@ fn material(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
         );
+    let decode = |name: &str| {
+        let t = assets.get(name)?;
+        let (w, h) = (t.width as usize, t.height as usize);
+        if w == 0 || h == 0 || w.max(h) > 8192 {
+            return None;
+        }
+        let i = if w.max(h) > 2048 && t.mips.len() > 1 {
+            1
+        } else {
+            0
+        };
+        let (w, h) = ((w >> i).max(1), (h >> i).max(1));
+        Some((
+            w,
+            h,
+            decode_rgba(t.mips.get(i)?, w, h, t.dxgi_format).ok()?.data,
+        ))
+    };
+    // Some paint3 models put the full colour atlas in the second slot
+    // without a _sign_ name. Keep supplied bases, masks and swatches intact.
+    let overlay = if paint {
+        let second = sampler("DiffuseSampler2");
+        if second.contains("_sign_") {
+            decode(&second)
+        } else if key == "vehicle_paint3"
+            && sampler("DiffuseSampler") == "vehicle_generic_smallspecmap"
+            && !assets.contains_key("vehicle_generic_smallspecmap")
+        {
+            decode(&second).filter(|(w, h, pixels)| {
+                *w >= 64 && *h >= 64 && is_colour_atlas(pixels)
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
     let color = if paint {
-        name = sampler("DiffuseSampler2");
-        if !name.contains("_sign_") || !assets.contains_key(&name) {
+        if overlay.is_none() {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -101,32 +162,19 @@ fn material(
     } else {
         [53., 55., 58.]
     };
-    let tex = assets
-        .get(&name)
-        .filter(|_| !glass && !chrome)
-        .and_then(|t| {
-            let (w, h) = (t.width as usize, t.height as usize);
-            if w == 0 || h == 0 || w.max(h) > 8192 {
-                return None;
-            }
-            let i = if w.max(h) > 2048 && t.mips.len() > 1 {
-                1
-            } else {
-                0
-            };
-            let (w, h) = ((w >> i).max(1), (h >> i).max(1));
-            Some((
-                w,
-                h,
-                decode_rgba(t.mips.get(i)?, w, h, t.dxgi_format).ok()?.data,
-            ))
-        });
+    let tex = if glass || chrome {
+        None
+    } else {
+        overlay.or_else(|| decode(&name))
+    };
     Material {
         color,
         tex,
         glass,
         inner: glass && key.contains("inner"),
         paint,
+        uses_livery_uv,
+        body_atlas: false,
         gloss: if glass || chrome {
             1.
         } else if paint && aircraft {
@@ -142,6 +190,50 @@ fn material(
         lit: key.contains("emissive") || key.contains("lightsemissive"),
     }
 }
+#[test]
+fn paint3_uses_secondary_uvs_only_when_the_overlay_is_selected() {
+    use rageconv::value::{Dict, Value};
+    let sampler = |param: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ShaderParam {
+            name: Some(param.into()),
+            value: Value::Dict(fields),
+            ..Default::default()
+        }
+    };
+    let base = "vehicle_generic_smallspecmap";
+    let check = |second: &str, pixels: [u8; 8], supplied_base: bool| {
+        let shader = Shader {
+            name: Some("vehicle_paint3".into()),
+            params: vec![sampler("DiffuseSampler", base), sampler("DiffuseSampler2", second)],
+            ..Default::default()
+        };
+        let tex = Texture {
+            width: 64,
+            height: 64,
+            dxgi_format: 28,
+            mips: vec![pixels.repeat(64 * 64 / 2)],
+            ..Default::default()
+        };
+        let mut assets = HashMap::from([(second.to_lowercase(), tex)]);
+        if supplied_base {
+            assets.insert(base.into(), Texture::default());
+        }
+        let m = material(&shader, &assets, &("b6111b".into(), "000000".into()), false);
+        assert_eq!(m.uses_livery_uv, m.tex.is_some());
+        m.uses_livery_uv
+    };
+    let atlas = [255, 160, 180, 255, 255, 255, 255, 255];
+    let decal = [255, 160, 180, 255, 255, 255, 255, 0];
+    assert!(check("Body", atlas, false));
+    assert!(!check("Body", atlas, true));
+    assert!(!check("Body", decal, false));
+    assert!(check("Body_sign_1", decal, false));
+    assert!(!check("Body", [0, 0, 0, 255, 255, 255, 255, 255], false));
+    assert!(!check("Body", [222, 80, 80, 255, 222, 80, 80, 255], false));
+}
+
 #[derive(Clone, Copy)]
 struct Vertex {
     dirt_uv: [f32; 2],
@@ -581,25 +673,27 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     let paints = style::paints(folder, model, None, &names);
-    for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
-        .flat_map(|m| &mut m.geometries)
-    {
-        let Some(s) = d.shaders.get(g.shader_index as usize) else { continue };
-        if s.name.as_deref().is_some_and(|n| n.starts_with("vehicle_paint"))
-            && s.params.iter().any(|p| p.name.as_deref() == Some("DiffuseSampler2")
-                && p.value.get("name").and_then(|v| v.as_str()).is_some_and(|name| {
-                    let key = name.to_lowercase();
-                    key.contains("_sign_") && assets.contains_key(&key)
-                }))
-        {
-            rageconv::convert::geometry::use_livery_uv(&mut g.vertices);
-        }
-    }
     let mats: Vec<_> = d
         .shaders
         .iter()
-        .map(|s| material(s, &assets, &paints, kind == "aircraft"))
+        .enumerate()
+        .map(|(i, s)| {
+            let mut m = material(s, &assets, &paints, kind == "aircraft");
+            if rageconv::materials::mapping::emissive_body_atlas(d, i, &assets) {
+                m.body_atlas = true;
+                m.lit = false;
+                m.gloss = 0.82;
+            }
+            m
+        })
         .collect();
+    for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
+        .flat_map(|m| &mut m.geometries)
+    {
+        if mats.get(g.shader_index as usize).is_some_and(|m| m.uses_livery_uv) {
+            rageconv::convert::geometry::use_livery_uv(&mut g.vertices);
+        }
+    }
     let mut draws: Vec<_> = meshes(d)
         .filter(|g| {
             d.shaders

@@ -385,7 +385,9 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
     assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
 }
 
-/// Use the first valid combination so repeat renders have the same finish.
+/// Use a repeatable source pair for the gallery. A near-black first swatch
+/// hides panel details in the studio, so look for a clearer factory option
+/// on cars only. Fixed paint and conversion use their own selection above.
 pub fn paints(
     folder: &Path,
     model: &str,
@@ -404,22 +406,32 @@ pub fn paints(
         );
     }
     if let Some(row) = paint_variation(folder, model) {
-        for item in row.findall("colors/Item/indices") {
-            let txt = item.text.clone().unwrap_or_default().replace(',', " ");
-            let parts: Vec<&str> = txt.split_whitespace().take(2).collect();
-            let ids: Option<Vec<i64>> = parts.iter().map(|p| p.parse::<i64>().ok()).collect();
-            let Some(ids) = ids else { continue };
-            if !ids.is_empty() && 0 <= ids[0] && (ids[0] as usize) < COLORS.len() {
-                let second = if ids.len() > 1 && 0 <= ids[1] && (ids[1] as usize) < COLORS.len() {
-                    ids[1]
-                } else {
-                    ids[0]
-                };
-                return (
-                    COLORS[ids[0] as usize].into(),
-                    COLORS[second as usize].into(),
-                );
-            }
+        let items = row.findall("colors/Item/indices");
+        let mut pairs = items.iter().filter_map(|item| {
+            let text = item.text.as_deref()?.replace(',', " ");
+            let mut parts = text.split_whitespace();
+            let primary = *COLORS.get(parts.next()?.parse::<usize>().ok()?)?;
+            let secondary = match parts.next() {
+                Some(id) => COLORS.get(id.parse::<i64>().ok()? as usize).copied().unwrap_or(primary),
+                None => primary,
+            };
+            Some((primary, secondary))
+        });
+        if let Some(first) = pairs.next() {
+            let peak = |hex: &str| {
+                let (r, g, b) = hex_rgb(hex);
+                r.max(g).max(b)
+            };
+            let (primary, secondary) = if peak(first.0) <= 40
+                && !aircraft(folder, model, bones)
+                && !motorcycle(folder, model, bones)
+                && !watercraft(folder, model, bones)
+            {
+                pairs.find(|pair| peak(pair.0) >= 96).unwrap_or(first)
+            } else {
+                first
+            };
+            return (primary.into(), secondary.into());
         }
     }
     if aircraft(folder, model, bones) {
@@ -427,4 +439,39 @@ pub fn paints(
     } else {
         ("A31B21".into(), "A31B21".into())
     }
+}
+
+#[test]
+fn gallery_uses_a_visible_factory_pair_without_changing_fixed_paint() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path();
+    let write = |file: &str, data: &str| {
+        std::fs::write(folder.join(file),
+            format!("<root><Item><modelName>test</modelName>{data}</Item></root>")).unwrap();
+    };
+    let colors = |ids: &[&str]| {
+        let rows: String = ids.iter().map(|id| format!("<Item><indices>{id}</indices></Item>")).collect();
+        write("carvariations.meta", &format!("<colors>{rows}</colors>"));
+    };
+    let check = |a: usize, b: usize| {
+        assert_eq!(paints(folder, "test", None, &[]), (COLORS[a].into(), COLORS[b].into()));
+    };
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
+    colors(&["0 0", "2 2", "29 5", "112 0"]);
+    check(29, 5);
+    assert_eq!(fixed_car_paints(folder, "test"), [None; 2]);
+    colors(&["147 27", "5 0"]);
+    check(5, 0);
+    colors(&["0 0", "1 1"]);
+    check(0, 0);
+    colors(&["0 27"]);
+    check(0, 27);
+    colors(&["29 5", "112 0"]);
+    check(29, 5);
+    colors(&["0 0", "29 5"]);
+    write("vehicles.meta", "<type>VEHICLE_TYPE_HELI</type>");
+    check(0, 0);
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
+    write("workshop-paint.meta", "<colors><Item><indices>0 27</indices></Item></colors>");
+    check(0, 27);
 }

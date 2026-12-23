@@ -42,7 +42,7 @@ export async function rebuildAll(plan:ReturnType<typeof rebuildPlan>, scan:()=>P
         await rebuild(plan.root,name)
       }catch(e){
         const message=String(e)
-        if(message==="Close the game and launcher before installing."||message==="Another Workshop installation is running"){
+        if(message==="Close the game before continuing."||message==="Another Workshop installation is running"){
           reason=message
           break
         }

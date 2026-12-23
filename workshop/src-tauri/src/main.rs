@@ -329,17 +329,20 @@ async fn change_package(
     {
         return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
     }
-    if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
-        launcher::initialize(&root).map_err(err)?;
-    }
     let job = if action == "prepare" {
         Some(jobs::Job::new(&name, "prepare")?)
     } else {
         None
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if action == "rebuild" {
-            launcher::closed().map_err(err)?;
+        // Preparing or deleting an uninstalled import leaves the live game files alone.
+        if matches!(action.as_str(), "install" | "rebuild" | "uninstall")
+            || (action == "delete" && root.join(&name).try_exists().map_err(err)?)
+        {
+            launcher::ensure_game_closed().map_err(err)?;
+        }
+        if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
+            launcher::initialize(&root).map_err(err)?;
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action)?;

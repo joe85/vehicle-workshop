@@ -4,9 +4,9 @@ A Windows x64 vehicle browser and spawner for VISE 0.9.1. Browsing reads only in
 
 ## Install and browse
 
-Close the game and launcher, then choose **Settings → Open setup** in Workshop. Select **Install Workshop menu** or **Update Workshop menu** and continue with step 2.
+Close the game, then choose **Settings → Open setup** in Workshop. Select **Install Workshop menu** or **Update Workshop menu** and continue with step 2.
 
-1. With the game and runner closed, copy **only** `rageconv\workshop-browser.asi` from the Workshop ZIP to `<runner>\plugins\` alongside `vise-menu.asi`. Leave all existing files in place. The build tree contains a test double named `vise-menu.asi` that must stay in the test directory.
+1. With the game closed, copy **only** `rageconv\workshop-browser.asi` from the Workshop ZIP to `<runner>\plugins\` alongside `vise-menu.asi`. Leave all existing files in place. The build tree contains a test double named `vise-menu.asi` that must stay in the test directory.
 2. Open VISE with your usual shortcut. Select **Extensions & Custom Menus → Vehicle Workshop**.
 3. The preview opens automatically. Press Left/Right on the first row to browse using the keyboard or D-pad. The header shows the selected model ID and position. Up/Down moves between VISE controls. For collections over 64, use Left/Right on **Page**.
 4. With the first row highlighted, press **PlayStation ×**, **Xbox A** or **Enter** (VISE Select) to spawn the current vehicle. **Xbox X** and keyboard **X** also work anywhere on this page when the game has focus and HUD callbacks are running. VISE does not expose row focus for these shortcuts.

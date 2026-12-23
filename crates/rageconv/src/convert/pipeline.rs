@@ -990,6 +990,9 @@ fn convert_level(
             .map(|rig| crate::skeleton::derive::lamp_positions(&g5.fragment.drawable, rig))
             .transpose()?.unwrap_or_default();
         stats.set("lamp_positions", lamps);
+        if popts.reversed_front_entries && levels.rig.as_ref().is_some_and(crate::convert::entry::driver_on_right) {
+            stats.set("right_hand_drive", Value::Bool(true));
+        }
     }
     stats.set("collision_audit", frag.extras.get("collision_audit").cloned().unwrap_or(Value::None));
     if let Some(assets) = &popts.texture_assets {
@@ -1239,6 +1242,7 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
     d.set("texture_binding", st.get("texture_binding").cloned().unwrap_or("reference".into()));
     d.set("derived_bones", g("derived_bones"));
     d.set("pilot_sockets", g("pilot_sockets"));
+    d.set("right_hand_drive", g("right_hand_drive"));
     d.set("lamp_positions", g("lamp_positions"));
     if let Some(Value::Dict(w)) = st.get("wheels") {
         for (k, v) in w.iter() {

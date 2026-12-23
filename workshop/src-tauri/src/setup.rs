@@ -129,7 +129,7 @@ fn install(dir: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<(
     if runner(dir).as_deref() != Some(folder) || !valid(folder) {
         return Err("Runner folder changed. Check setup again.".into());
     }
-    launcher::closed().map_err(err)?;
+    launcher::ensure_game_closed().map_err(err)?;
     copy_plugin(&plugin.source()?, folder, plugin, replace)
 }
 
@@ -241,7 +241,7 @@ fn check_target(dir: &Path, folder: &Path) -> Result<()> {
     {
         return Err("An incomplete or disabled VISE installation was found. Repair it with the official installer, then check again.".into());
     }
-    launcher::closed().map_err(err)
+    launcher::ensure_game_closed().map_err(err)
 }
 #[tauri::command]
 pub(super) async fn install_vise(app: tauri::AppHandle, folder: PathBuf) -> Result<()> {
@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires WORKSHOP_VTOL_ASI and a closed launcher"]
+    #[ignore = "requires WORKSHOP_VTOL_ASI with the game closed"]
     fn portable_vtol_install() {
         // Run the test binary in an extracted layout to exercise real bundle discovery.
         const TEST: &str = "setup::tests::portable_vtol_install";
