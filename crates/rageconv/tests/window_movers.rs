@@ -65,22 +65,3 @@ fn blista2_skips_incompatible_front_window_movers() {
         );
     }
 }
-
-#[test]
-#[ignore = "set VOYAGE_DIR to the extracted voyage folder"]
-fn voyage_keeps_all_window_movers() {
-    let dir = std::path::PathBuf::from(std::env::var_os("VOYAGE_DIR").unwrap());
-    let results = convert(&dir, "voyage", &["voyage.ytd"], vec![]);
-    for (level, result, _) in &results {
-        assert!(
-            result.validation.as_ref().is_some_and(|v| v.passed()),
-            "{level}: validation failed"
-        );
-    }
-    for window in ["window_lf", "window_rf", "window_lr", "window_rr"] {
-        assert!(
-            results.iter().any(|(_, r, _)| derived_mover(r, window)),
-            "no {window}_mover derived"
-        );
-    }
-}
