@@ -366,9 +366,35 @@ impl Res {
             Some(e) => off + e,
             None => return Err(format!("unterminated string at 0x{ptr:X}")),
         };
-        let s = String::from_utf8_lossy(&buf[off..end]).into_owned();
+        let s = decode_name(&buf[off..end]);
         self.claim(ptr, (end - off + 1) as i128, label)?;
         Ok(Some(s))
+    }
+}
+
+/// Windows-1252 for 0x80..=0x9F; unmapped bytes are `None`.
+const CP1252_HIGH: [Option<char>; 32] = [
+    Some('\u{20AC}'), None, Some('\u{201A}'), Some('\u{0192}'),
+    Some('\u{201E}'), Some('\u{2026}'), Some('\u{2020}'), Some('\u{2021}'),
+    Some('\u{02C6}'), Some('\u{2030}'), Some('\u{0160}'), Some('\u{2039}'),
+    Some('\u{0152}'), None, Some('\u{017D}'), None,
+    None, Some('\u{2018}'), Some('\u{2019}'), Some('\u{201C}'),
+    Some('\u{201D}'), Some('\u{2022}'), Some('\u{2013}'), Some('\u{2014}'),
+    Some('\u{02DC}'), Some('\u{2122}'), Some('\u{0161}'), Some('\u{203A}'),
+    Some('\u{0153}'), None, Some('\u{017E}'), Some('\u{0178}'),
+];
+
+/// Resource names are normally UTF-8; older assets store Windows-1252 bytes.
+fn decode_name(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => bytes
+            .iter()
+            .map(|&b| match b {
+                0x80..=0x9F => CP1252_HIGH[b as usize - 0x80].unwrap_or('?'),
+                _ => b as char,
+            })
+            .collect(),
     }
 }
 
@@ -549,4 +575,15 @@ pub fn m4(vals: &[f32]) -> NdArray {
         }
     }
     NdArray::from_f32(vec![4, 4], &out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_name;
+
+    #[test]
+    fn decode_name_falls_back_to_cp1252() {
+        assert_eq!(decode_name(b"Preto Thiago\xb3D"), "Preto Thiago\u{b3}D");
+        assert_eq!(decode_name("Cr\u{e9}ditos".as_bytes()), "Cr\u{e9}ditos");
+    }
 }
