@@ -1,6 +1,6 @@
 [package]
 name = "rageconv"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 license = "0BSD"
 description = "Convert GTA V vehicle resources into GTA VI add-ons for Vehicle Workshop"
