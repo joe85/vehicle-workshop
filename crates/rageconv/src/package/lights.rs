@@ -360,7 +360,7 @@ mod tests {
             .map(|(n, p)| (n, p.map(|x| x as f32)))
             .collect();
         let pair = high_beams(&points, |n| donor.contains_key(n)).unwrap();
-        let (out, _) = derive_with_lights(rig, "native", Some(d), None, None, Some(pair))?;
+        let (out, _) = derive_with_lights(rig, "native", Some(d), None, None, Some(pair), &[])?;
         let translated = rageconv::skeleton::translate::translate_skeleton(&out, None, None)?;
         let bones = &translated.skeleton.bones;
         let worlds = worlds_any(bones)?;

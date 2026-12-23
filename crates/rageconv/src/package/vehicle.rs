@@ -53,6 +53,98 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
         })
         .collect(), movers))
 }
+// Donor movers are authored at the donor pane's lateral origin. A source pane
+// far enough away would slide sideways at runtime instead of along the donor
+// axis, so leave it bound directly to its door.
+// shortcut: fixed 0.08 m lateral gate; measured Gol front 0.139 m (skip) and
+// Voyage front/rear <=0.033 m (keep). Revisit when donors are matched on their
+// window rig instead of body class.
+fn skip_window_movers(windows: &[(String, f32, bool)], movers: &[WindowMover]) -> Vec<String> {
+    windows
+        .iter()
+        .filter_map(|(window, x, direct_door)| {
+            // A positioning joint between door and pane stores ~0 locally;
+            // its lateral distance is not comparable with the mover's.
+            if !direct_door {
+                return None;
+            }
+            let mover = movers
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(&format!("{window}_mover")))?;
+            ((mover.translation[0] - x).abs() > 0.08).then(|| window.clone())
+        })
+        .collect()
+}
+
+fn source_windows(source: &Path, base: &str) -> Vec<(String, f32, bool)> {
+    let hi = source.join(format!("{base}_hi.yft"));
+    let path = if hi.is_file() { hi } else { source.join(format!("{base}.yft")) };
+    let Ok(g5) = rageconv::gta5::read_yft(path) else { return vec![] };
+    g5.fragment
+        .drawable
+        .skeleton
+        .map(|sk| {
+            sk.bones
+                .iter()
+                .filter_map(|b| {
+                    let name = b.name.to_ascii_lowercase();
+                    (name.starts_with("window_") && !name.ends_with("_mover")).then(|| {
+                        let direct_door = b.parent >= 0
+                            && sk.bones.get(b.parent as usize).is_some_and(|p| {
+                                p.name.to_ascii_lowercase().starts_with("door_")
+                            });
+                        (name, b.translation.get_f64(0) as f32, direct_door)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn window_movers_skip_only_lateral_mismatches() {
+    let mover = |name: &str, x: f32| WindowMover {
+        name: name.into(),
+        translation: [x, 0., 0.],
+        rotation: [0., 0., 0., 1.],
+    };
+    let movers = [
+        mover("window_lf_mover", 0.),
+        mover("window_rf_mover", 0.),
+        mover("window_lr_mover", 0.),
+        mover("window_rr_mover", 0.),
+        mover("window_locator_mover", 0.1138),
+    ];
+    let windows = [
+        ("window_lf".to_string(), 0.139, true),
+        ("window_rf".to_string(), 0.024, true),
+        ("window_lr".to_string(), 0.033, true),
+        ("window_rr".to_string(), 0.08, true),
+        // A positioning joint between door and pane stores ~0 locally but the
+        // pane is already correct; keeping its mover is the prior behavior.
+        ("window_locator".to_string(), 0.0, false),
+    ];
+    assert_eq!(
+        skip_window_movers(&windows, &movers),
+        vec!["window_lf".to_string()]
+    );
+    assert!(skip_window_movers(&windows, &[]).is_empty());
+}
+
+#[test]
+#[ignore = "set BLISTA2_DIR, VOYAGE_DIR and WORKSHOP_REFERENCE_DIR"]
+fn real_imports_skip_only_the_gol_front_movers() {
+    let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let (_, movers) = native_rig(&fs::read(vi.join("native/cars_sport/banshee.zft")).unwrap()).unwrap();
+    let check = |env: &str, base: &str| {
+        let dir = PathBuf::from(std::env::var_os(env).unwrap());
+        let mut skip = skip_window_movers(&source_windows(&dir, base), &movers);
+        skip.sort();
+        skip
+    };
+    assert_eq!(check("BLISTA2_DIR", "blista2"), vec!["window_lf".to_string(), "window_rf".to_string()]);
+    assert!(check("VOYAGE_DIR", "voyage").is_empty());
+}
 // Only override a donor's removable top when the source describes an
 // enclosed car. Missing metadata and movable roofs keep donor behavior.
 fn fixed_roof(row: roxmltree::Node<'_, '_>, bones: &HashSet<String>) -> bool {
@@ -420,6 +512,10 @@ pub fn build(
         .into_iter().find(|path| path.is_file())
         .map(|path| -> Result<_> { native_rig(&fs::read(path)?) })
         .transpose()?.unwrap_or_default();
+    let skip = skip_window_movers(&source_windows(source, base), &movers);
+    if !skip.is_empty() {
+        println!("workshop:Skipping laterally incompatible window movers: {}", skip.join(", "));
+    }
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     // The repair pass checks the source rig and preserves authored shapes.
@@ -433,7 +529,7 @@ pub fn build(
     if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
         options.cabin_light = cabin;
     }
-    let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
+    let status = rageconv::convert::pipeline::convert_with_movers(&options, movers, skip)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
     if status != 0 {
         for suffix in ["_hi", "_mid", ""] {

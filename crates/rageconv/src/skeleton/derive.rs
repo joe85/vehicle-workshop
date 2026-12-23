@@ -1019,11 +1019,12 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
 
 fn plan_with_cabin(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                    cabin: Option<[f32; 3]>) -> Result<DerivationPlan, String> {
-    plan_with_lights(src, mode, drawable, cabin, None)
+    plan_with_lights(src, mode, drawable, cabin, None, &[])
 }
 
 fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
-                    cabin: Option<[f32; 3]>, beams: Option<HighBeams>) -> Result<DerivationPlan, String> {
+                    cabin: Option<[f32; 3]>, beams: Option<HighBeams>,
+                    skip_window_movers: &[String]) -> Result<DerivationPlan, String> {
     if !MODES.contains(&mode) {
         return Err(format!(
             "derived bone mode must be one of ('native', 'keep-hierarchy', 'off'), not '{mode}'"));
@@ -1218,6 +1219,11 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                        vec![door.clone()], "VN front door hierarchy", vec![]) {
                     plan.reparented.push((door.clone(), bones[bones[di].parent as usize].name.clone(), droop));
                 }
+            }
+            // The donor registration's mover sits too far sideways for this
+            // pane; keep the source window bound directly to its door.
+            if skip_window_movers.iter().any(|n| n.eq_ignore_ascii_case(&window)) {
+                continue;
             }
             if add(&mut plan, &mover, &door, worlds[wi], "window_mover", "closed window bind frame",
                    vec![window.clone(), door.clone()], "VN hierarchy and flags, HY runtime travel", vec![]) {
@@ -1568,18 +1574,19 @@ pub fn derive_skeleton(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
 pub(crate) fn derive_with_cabin(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                        report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>)
                        -> Result<(Skeleton, DerivationPlan), String> {
-    derive_with_lights(src, mode, drawable, report, cabin, None)
+    derive_with_lights(src, mode, drawable, report, cabin, None, &[])
 }
 
 pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
-                       mut report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>, beams: Option<HighBeams>)
+                       mut report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>, beams: Option<HighBeams>,
+                       skip_window_movers: &[String])
                        -> Result<(Skeleton, DerivationPlan), String> {
     let mut src = src.clone();
     if mode == "native" {
         src = repair_hubs(&src, &mut report)?;
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
-    let plan = plan_with_lights(&src, mode, drawable, cabin, beams)?;
+    let plan = plan_with_lights(&src, mode, drawable, cabin, beams, skip_window_movers)?;
     let out = apply_plan(&src, &plan)?;
     if report.is_some() {
         if mode == "off" {
@@ -1626,7 +1633,7 @@ mod cabin_tests {
             bone("headlight_l", 1, -0.5, 0.), bone("headlight_r", 1, 0.5, 0.)], ..Default::default() };
         let beams = Some(HighBeams { points: [[-0.5, 2., 0.],[0.5, 2., 0.]], glass: [true; 2],
             ..Default::default() });
-        let (out, _) = derive_with_lights(&rig, "native", None, None, None, beams).unwrap();
+        let (out, _) = derive_with_lights(&rig, "native", None, None, None, beams, &[]).unwrap();
         assert_eq!(out.bones.len(), 8);
         let world = worlds_any(&out.bones).unwrap();
         for (low, high, tag) in [(2,4,0xd20d), (3,6,0xd1f3)] {
@@ -1635,8 +1642,8 @@ mod cabin_tests {
             assert_eq!(world[high], world[low]);
             assert_eq!(out.bones[high+1].parent, high as i64);
         }
-        assert!(plan_with_lights(&out, "native", None, None, beams).unwrap().bones.is_empty());
-        assert!(plan_with_lights(&rig, "off", None, None, beams).unwrap().bones.is_empty());
+        assert!(plan_with_lights(&out, "native", None, None, beams, &[]).unwrap().bones.is_empty());
+        assert!(plan_with_lights(&rig, "off", None, None, beams, &[]).unwrap().bones.is_empty());
     }
 
     #[test]
@@ -1909,5 +1916,38 @@ mod axle_tests {
         rig.bones.push(bone("trim", 2, [0.; 3]));
         assert_eq!(window_door(&rig.bones, 3), None);
     }
-}
 
+    #[test]
+    fn incompatible_window_mover_is_not_created_and_keeps_the_door_parent() {
+        let bone = |name: &str, parent, t: [f32; 3], flags: i64| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]), flags,
+            ..Default::default()
+        };
+        let rig = Skeleton {
+            bones: vec![
+                bone("chassis", -1, [0.; 3], 0),
+                bone("door_dside_f", 0, [-0.8, 0.7, 0.2], 8),
+                bone("window_lf", 1, [0.2, -0.8, 0.45], 0x0007),
+            ],
+            ..Default::default()
+        };
+        let (aligned, _) = derive_with_lights(&rig, "native", None, None, None, None, &[]).unwrap();
+        let mover = aligned.bones.iter().position(|b| b.name == "window_lf_mover").unwrap();
+        assert_eq!(aligned.bones[2].parent, mover as i64);
+
+        let (skipped, _) = derive_with_lights(
+            &rig, "native", None, None, None, None, &["window_lf".to_string()],
+        ).unwrap();
+        assert!(!skipped.bones.iter().any(|b| b.name == "window_lf_mover"));
+        assert_eq!(skipped.bones[2].parent, 1);
+        let before = worlds_any(&rig.bones).unwrap();
+        let after = worlds_any(&skipped.bones).unwrap();
+        for r in 0..4 {
+            for c in 0..4 {
+                assert!((before[2][r][c] - after[2][r][c]).abs() < 1e-5);
+            }
+        }
+    }
+}
