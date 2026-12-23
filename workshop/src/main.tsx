@@ -863,8 +863,8 @@ function Workshop(){
       <p>Get ready to bring your vehicles into GTA VI.</p></header>
     <article>
       {!data?<p>Checking your installation…</p>:<>
-        <div className="setupLine"><strong>VODKA or VIctory Suspect</strong><span>{data.runner?data.manual?"Selected":"Detected":"Folder needed"}</span></div>
-        {data.runner?<code>{data.runner}</code>:<p>Choose the installation folder containing vodka.exe or victory-suspect.exe.</p>}
+        <div className="setupLine"><strong>VODKA, VIctory Suspect or Darner</strong><span>{data.runner?data.manual?"Selected":"Detected":"Folder needed"}</span></div>
+        {data.runner?<code>{data.runner}</code>:<p>Choose the installation folder containing vodka.exe, victory-suspect.exe or darner.exe.</p>}
         <div className="setupActions">
           <button className="outline" disabled={!!busy} onClick={()=>setupAction("Choosing folder…","choose_runner")}><FolderOpen size={17}/>{data.runner?"Change folder":"Locate runner"}</button>
           {data.manual&&<button disabled={!!busy} onClick={()=>setupAction("Detecting…","use_launcher")}>Use launcher settings</button>}

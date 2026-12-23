@@ -12,6 +12,7 @@ use std::{
 pub mod vehicle_limit;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
+pub const DARNER_EXE: &str = "darner.exe";
 
 fn invalid(msg: &str) -> Error {
     Error::new(ErrorKind::InvalidData, msg)
@@ -311,7 +312,9 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
 }
 #[cfg(any(windows, test))]
 fn runner_process(name: &str) -> bool {
-    name.eq_ignore_ascii_case("vodka.exe") || name.eq_ignore_ascii_case(SUSPECT_EXE)
+    ["vodka.exe", SUSPECT_EXE, DARNER_EXE]
+        .iter()
+        .any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
 pub fn ensure_game_closed() -> io::Result<()> {
@@ -420,7 +423,7 @@ mod tests {
 
     #[test]
     fn only_game_runners_block_installation() {
-        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe"] {
+        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe"] {
             assert!(runner_process(name), "{name}");
         }
         for name in [
