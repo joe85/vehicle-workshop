@@ -64,7 +64,20 @@ fn valid_axles(axles: Axles) -> bool {
         .all(|&[r, w]| (0.15..=1.).contains(&r) && (0.06..=r * 1.6).contains(&w))
 }
 
+pub(super) fn width_scale() -> f64 {
+    let pct = std::env::var("RAGECONV_WHEEL_WIDTH_PCT")
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (50.0..=150.0).contains(v))
+        .unwrap_or(100.0);
+    pct / 100.0
+}
+
 pub(super) fn dimensions(report: &Value) -> Option<Axles> {
+    dimensions_scaled(report, width_scale())
+}
+
+pub(super) fn dimensions_scaled(report: &Value, width_scale: f64) -> Option<Axles> {
     let wheels = report["wheels"].as_array()?;
     if wheels.len() != 4 {
         return None;
@@ -81,7 +94,7 @@ pub(super) fn dimensions(report: &Value) -> Option<Axles> {
             if !matches!(w["source"].as_str()?, DISC_SOURCE | CYLINDER_SOURCE) {
                 return None;
             }
-            pair.push([w["radius"].as_f64()?, w["width"].as_f64()?]);
+            pair.push([w["radius"].as_f64()?, w["width"].as_f64()? * width_scale]);
         }
         if (0..2).any(|k| (pair[0][k] - pair[1][k]).abs() > 0.01) {
             return None;
@@ -119,6 +132,10 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
     let mut report = json!({"wheels": rows});
     let axles = dimensions(&report).unwrap();
     assert_eq!(axles, [[0.312, 0.21], [0.312, 0.24]]);
+    assert_eq!(
+        dimensions_scaled(&report, 0.85).unwrap(),
+        [[0.312, 0.21 * 0.85], [0.312, 0.24 * 0.85]]
+    );
     assert_eq!(
         from_manifest(&format!("wheel_axles = {}", json!(axles)))?,
         Some(axles)

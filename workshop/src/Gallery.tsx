@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { ChevronLeft, ChevronRight, Maximize2, X, ZoomIn, ZoomOut } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 export const views = [
-  { view: "quarter", label: "Front ¾" },
-  { view: "front", label: "Front" },
-  { view: "side", label: "Side" },
-  { view: "rear", label: "Rear ¾" },
+  { view: "quarter", labelKey: "gallery.views.quarter" },
+  { view: "front", labelKey: "gallery.views.front" },
+  { view: "side", labelKey: "gallery.views.side" },
+  { view: "rear", labelKey: "gallery.views.rear" },
 ] as const
 export type Angle = typeof views[number]["view"]
 type Shot = typeof views[number] & { url: string }
 type Car = {name:string; installed:boolean; image:string|null}
 
 export function Gallery({car, title, preferred}: {car:Car; title:string; preferred:Angle}) {
+  const { t } = useTranslation()
   const [shots, setShots] = useState<Shot[]>([])
   const [index, setIndex] = useState(0)
   const [zoom, setZoom] = useState(false)
@@ -75,30 +77,34 @@ export function Gallery({car, title, preferred}: {car:Car; title:string; preferr
     <div className="angles pending" aria-hidden="true"><div/><div/><div/></div>
   </div> : null
   const arrows = shots.length>1 && <>
-    <button aria-label="Previous view" className="prev" onClick={()=>choose(index-1)}><ChevronLeft/></button>
-    <button aria-label="Next view" className="next" onClick={()=>choose(index+1)}><ChevronRight/></button>
+    <button aria-label={t("gallery.prevView")} className="prev" onClick={()=>choose(index-1)}><ChevronLeft/></button>
+    <button aria-label={t("gallery.nextView")} className="next" onClick={()=>choose(index+1)}><ChevronRight/></button>
   </>
+  const shotLabel = t(shot.labelKey)
   return <>
     <div className={'gallery'+(shots.length===1?' single':'')}>
       <div className="stage">
-        <button className="picture" aria-label="Open full resolution" onClick={()=>viewer.current?.showModal()}>
-          <img key={shot.view} alt={title+' '+shot.label} src={shot.url} onLoad={e=>setSize(e.currentTarget.naturalWidth+' × '+e.currentTarget.naturalHeight)}/>
-          <span>{shot.label}</span><Maximize2 size={19}/>
+        <button className="picture" aria-label={t("gallery.openFull")} onClick={()=>viewer.current?.showModal()}>
+          <img key={shot.view} alt={title+' '+shotLabel} src={shot.url} onLoad={e=>setSize(e.currentTarget.naturalWidth+' × '+e.currentTarget.naturalHeight)}/>
+          <span>{shotLabel}</span><Maximize2 size={19}/>
         </button>
         {arrows}
       </div>
-      {shots.length>1&&<div className="angles">{shots.map((s,i)=>i!==index&&
-        <button key={s.view} onClick={()=>choose(i)} aria-label={'Show '+s.label}>
-          <img src={s.url} alt=""/><span>{s.label}</span>
-        </button>)}</div>}
+      {shots.length>1&&<div className="angles">{shots.map((s,i)=>{
+        const label = t(s.labelKey)
+        return i!==index&&
+          <button key={s.view} onClick={()=>choose(i)} aria-label={t("gallery.showView", { label })}>
+            <img src={s.url} alt=""/><span>{label}</span>
+          </button>
+      })}</div>}
     </div>
-    <dialog ref={viewer} className="viewer" aria-label="Full resolution gallery" onClose={e=>{e.stopPropagation();setZoom(false)}}>
-      <header><strong>{title}</strong><span>{shot.label} · {size}</span>
-        <button onClick={()=>setZoom(!zoom)}>{zoom?<ZoomOut/>:<ZoomIn/>}{zoom?'Fit':'100%'}</button>
-        <button aria-label="Close full resolution" onClick={()=>viewer.current?.close()}><X/></button>
+    <dialog ref={viewer} className="viewer" aria-label={t("gallery.fullGallery")} onClose={e=>{e.stopPropagation();setZoom(false)}}>
+      <header><strong>{title}</strong><span>{shotLabel} · {size}</span>
+        <button onClick={()=>setZoom(!zoom)}>{zoom?<ZoomOut/>:<ZoomIn/>}{zoom?t("gallery.fit"):t("gallery.actual")}</button>
+        <button aria-label={t("gallery.closeFull")} onClick={()=>viewer.current?.close()}><X/></button>
       </header>
       <div ref={viewport} className={'viewport'+(zoom?' actual':'')}>
-        <img src={shot.url} alt={title+' '+shot.label} onClick={()=>setZoom(!zoom)}/>
+        <img src={shot.url} alt={title+' '+shotLabel} onClick={()=>setZoom(!zoom)}/>
       </div>
       {arrows}
     </dialog>

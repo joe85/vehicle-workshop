@@ -315,6 +315,7 @@ async fn change_package(
     name: String,
     action: String,
     tune: Option<std::collections::BTreeMap<String, f64>>,
+    wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
 ) -> Result<Option<String>> {
@@ -328,6 +329,11 @@ async fn change_package(
         )
     {
         return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
+    }
+    if let Some(pct) = wheel_width_pct {
+        if !(50..=150).contains(&pct) {
+            return Err("Wheel width percentage must be between 50 and 150.".into());
+        }
     }
     let job = if action == "prepare" {
         Some(jobs::Job::new(&name, "prepare")?)
@@ -351,6 +357,9 @@ async fn change_package(
                 return Err("Unexpected tune for this operation".into());
             }
             cmd.arg("--tune").arg(serde_json::to_string(&tune).map_err(err)?);
+        }
+        if let Some(pct) = wheel_width_pct {
+            cmd.env("RAGECONV_WHEEL_WIDTH_PCT", pct.to_string());
         }
         cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
         #[cfg(windows)]
@@ -446,10 +455,21 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 }
 
 #[tauri::command]
-async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(String, bool)>> {
+async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
+    Ok(rfd::AsyncFileDialog::new()
+        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "meta"])
+        .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+        .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "meta"])
+        .pick_files()
+        .await
+        .map(|files| files.into_iter().map(|f| f.path().into()).collect()))
+}
+
+#[tauri::command]
+async fn inspect_import(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<Vec<(String, bool)>> {
     let library = data(&app)?.join("imports");
     tauri::async_runtime::spawn_blocking(move || {
-        let catalog = archive::inspect(&path)?;
+        let catalog = archive::inspect_paths(&paths)?;
         let options = catalog
             .names()
             .into_iter()
@@ -463,6 +483,11 @@ async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(St
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(String, bool)>> {
+    inspect_import(app, vec![path]).await
 }
 
 #[tauri::command]
@@ -578,6 +603,8 @@ fn main() {
             stock::stock_image,
             stock::stock_store,
             choose,
+            choose_import_files,
+            inspect_import,
             inspect_archive,
             import_selected,
             car_tuning,

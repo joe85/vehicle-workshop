@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react"
 import { Info, Play, RotateCcw, Square } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { atTime, raceProgress, simulate, type Run, type Setup } from "./simulation"
 
 type Rival={name:string; title:string}
@@ -47,17 +48,18 @@ function useReplay(duration:number){
   return {time:time??duration,running,toggle:()=>setTime(running?null:0)}
 }
 function Gauges({run}:{run:Run}){
+  const { t } = useTranslation()
   const {time,running,toggle}=useReplay(run.end.time)
   const p=atTime(run.points,time)
   return <div className="dynPanel">
-    <div className="dynTitle"><h4>Full-throttle run</h4><span>{Math.round(p.distance)} m · {seconds(time)} s</span></div>
+    <div className="dynTitle"><h4>{t("performance.fullThrottleRun")}</h4><span>{Math.round(p.distance)} m · {seconds(time)} s</span></div>
     <div className="dynDials">
       <Gauge value={kmh(p.speed)} max={Math.max(100,Math.ceil(kmh(run.top)/50)*50)} unit="KM/H"/>
       <Gauge value={Math.round(p.rpm*100)} max={100} unit="RPM %"/>
-      <div><small>Gear</small><strong>{p.gear+1}</strong><span>of {run.gears.length}</span></div>
+      <div><small>{t("performance.gear")}</small><strong>{p.gear+1}</strong><span>{t("performance.ofGears", { count: run.gears.length })}</span></div>
     </div>
-    <div className="dynBottom"><span>{run.finish?seconds(run.finish)+" s to 1 km":"1 km incomplete"} · {run.shifts.length} shifts</span>
-      <button onClick={toggle} disabled={!run.end.time}>{running?<Square size={12}/>:<RotateCcw size={13}/>}{running?"Stop":"Replay"}</button>
+    <div className="dynBottom"><span>{run.finish?t("performance.to1km", { seconds: seconds(run.finish) }):t("performance.incomplete1km")} · {t("performance.shifts", { count: run.shifts.length })}</span>
+      <button onClick={toggle} disabled={!run.end.time}>{running?<Square size={12}/>:<RotateCcw size={13}/>}{running?t("performance.stop"):t("performance.replay")}</button>
     </div>
   </div>
 }
@@ -67,6 +69,7 @@ function Key({color,label,dash=false}:{color:string;label:string;dash?:boolean})
 }
 const steps=[0,1,2,3,4]
 function Graph({run,rival,label}:{run:Run;rival?:Run;label:string}){
+  const { t } = useTranslation()
   const id=useId(), gears=run.gears
   const xMax=rival?1000:Math.max(100,Math.ceil((kmh(run.top)+16)/40)*40)
   const yMax=rival?Math.max(40,Math.ceil(kmh(Math.max(run.end.speed,rival.end.speed))/40)*40):
@@ -82,8 +85,8 @@ function Graph({run,rival,label}:{run:Run;rival?:Run;label:string}){
   }
   const topX=x(run.top*3.6)
   return <div className="dynPanel">
-    <div className="dynTitle"><h4>{rival?"Speed over distance":"Wheel force vs. drag"}</h4><span>{rival?"1,000 m":"By gear"}</span></div>
-    <svg className="dynPlot" viewBox="0 0 390 169" role="img" aria-label={rival?"Speed in km/h against distance in meters":"Wheel force per kilogram and resistance by road speed"}>
+    <div className="dynTitle"><h4>{rival?t("performance.speedOverDistance"):t("performance.wheelForceVsDrag")}</h4><span>{rival?"1,000 m":t("performance.byGear")}</span></div>
+    <svg className="dynPlot" viewBox="0 0 390 169" role="img" aria-label={rival?t("performance.speedGraphAria"):t("performance.forceGraphAria")}>
       <defs><linearGradient id={id} x2="0" y2="1"><stop stopColor={gold} stopOpacity=".16"/><stop offset="100%" stopColor={gold} stopOpacity="0"/></linearGradient></defs>
       <g stroke="#37373d" strokeWidth=".8">{steps.map(i=><path key={i} d={"M37 "+y(i*yMax/4)+"H371 M"+x(i*xMax/4)+" 26V143"}/>)}</g>
       <g fontSize="10" fill="#aaaab5">
@@ -116,9 +119,9 @@ function Graph({run,rival,label}:{run:Run;rival?:Run;label:string}){
       </>}
     </svg>
     <div className="dynBottom">
-      <Key color={gold} label={rival?"Your tune":"Wheel force"}/>
-      <Key color={blue} label={rival?label:"Drag + rolling"} dash/>
-      <span className="dynDot" style={{color:rival?"white":mint}}>● {rival?"Shift":"Top speed"}</span>
+      <Key color={gold} label={rival?t("performance.yourTune"):t("performance.wheelForceVsDrag").split(" vs")[0]}/>
+      <Key color={blue} label={rival?label:t("performance.dragRolling")} dash/>
+      <span className="dynDot" style={{color:rival?"white":mint}}>● {rival?t("performance.shift"):t("performance.topSpeedLabel")}</span>
     </div>
   </div>
 }
@@ -134,58 +137,54 @@ function RaceCar({color,progress}:{color:string;progress:number}){
   </svg>
 }
 function Race({run,rival,label,children,disabled}:{run:Run;rival:Run;label:string;children:React.ReactNode;disabled:boolean}){
+  const { t } = useTranslation()
   const raceEnd=(r:Run)=>(r.quarter??r.end).time
   const duration=Math.max(raceEnd(run),raceEnd(rival))
   const {time,running,toggle}=useReplay(duration)
   const [started,start]=useState(false)
-  const t=started?time:0
+  const tVal=started?time:0
   const gap=run.quarter&&rival.quarter?rival.quarter.time-run.quarter.time:null
-  const verdict=gap===null?"Incomplete":Math.abs(gap)<0.005?"Tie":(gap>0?"Ahead ":"Behind ")+seconds(Math.abs(gap))+" s"
+  const verdict=gap===null?t("performance.incomplete"):Math.abs(gap)<0.005?t("performance.tie"):gap>0?t("performance.ahead", { seconds: seconds(Math.abs(gap)) }):t("performance.behind", { seconds: seconds(Math.abs(gap)) })
   const result=(r:Run)=>seconds(running&&time<raceEnd(r)?time:r.quarter?.time)
   return <div className="dynPanel dynRace">
-    <div className="dynTitle"><h4>Drag race · ¼ mile</h4><span>{running?seconds(t)+" s":started?"Finished":"Standing start"}</span></div>
+    <div className="dynTitle"><h4>{t("performance.dragRaceTitle")}</h4><span>{running?seconds(tVal)+" s":started?t("performance.finished"):t("performance.standingStart")}</span></div>
     <div className="dynRivals">{children}
       <button disabled={disabled||!duration} onClick={()=>{start(!running);toggle()}}>
-        {running?<Square size={12}/>:<Play size={12} fill="currentColor"/>}{running?"Stop":"Race"}
+        {running?<Square size={12}/>:<Play size={12} fill="currentColor"/>}{running?t("performance.stop"):t("performance.race")}
       </button>
     </div>
     <div className="dynTrack">
-      {[run,rival].map((r,i)=><div key={i}><RaceCar progress={raceProgress(r,t)} color={i?blue:gold}/></div>)}
+      {[run,rival].map((r,i)=><div key={i}><RaceCar progress={raceProgress(r,tVal)} color={i?blue:gold}/></div>)}
       <div className="dynMarkers">{steps.map(i=><span key={i}>{i*330}{i===4?" ft":""}</span>)}</div>
     </div>
     <div className="dynResults">
-      <div><strong>{result(run)} s</strong><small>Your tune</small></div>
-      <span>{running?"Racing…":disabled?"—":verdict}</span>
+      <div><strong>{result(run)} s</strong><small>{t("performance.yourTune")}</small></div>
+      <span>{running?t("performance.racing"):disabled?"—":verdict}</span>
       <div><strong>{disabled?"—":result(rival)+" s"}</strong><small title={label}>{label}</small></div>
     </div>
   </div>
 }
 
 export function Performance({setup,rival,against,choose,opponents,loading,error}:Props){
+  const { t } = useTranslation()
   // A tune change resets playback, including a race in progress.
   const key=JSON.stringify(setup), rivalKey=JSON.stringify(rival)
   const run=useMemo(()=>simulate(setup),[key])
   const other=useMemo(()=>simulate(rival),[rivalKey])
-  const label=opponents.find(o=>o.name===against)?.title??"Original"
+  const label=opponents.find(o=>o.name===against)?.title??t("performance.original")
   const [info,setInfo]=useState(false)
   const stats=[
-    ["Top speed",String(kmh(run.top)),"km/h",run.top?"Gear "+(run.topGear+1):"No launch"],
-    ["0–100 km/h",seconds(run.sprint?.time),"s",run.sprint?run.sprint.gear+" shift"+(run.sprint.gear===1?"":"s"):"Not reached"],
-    ["Quarter mile",seconds(run.quarter?.time),"s",run.quarter?"Trap "+kmh(run.quarter.speed)+" km/h":"Not reached"],
-    ["Lap estimate",lapTime(run.lap),"","2 km test circuit"],
+    [t("performance.topSpeed"),String(kmh(run.top)),"km/h",run.top?t("performance.gearSub", { num: run.topGear+1 }):t("performance.noLaunch")],
+    [t("performance.sprint"),seconds(run.sprint?.time),"s",run.sprint?t("performance.shiftCount", { count: run.sprint.gear }):t("performance.notReached")],
+    [t("performance.quarterMile"),seconds(run.quarter?.time),"s",run.quarter?t("performance.trapSpeed", { speed: kmh(run.quarter.speed) }):t("performance.notReached")],
+    [t("performance.lapEstimate"),lapTime(run.lap),"",t("performance.testCircuit")],
   ]
   return <div className="dyn">
-    <div className="dynTop"><h3>Performance estimates</h3>
-      <button aria-expanded={info} onClick={()=>setInfo(!info)}><Info size={14}/>How it works</button>
+    <div className="dynTop"><h3>{t("performance.title")}</h3>
+      <button aria-expanded={info} onClick={()=>setInfo(!info)}><Info size={14}/>{t("performance.howItWorks")}</button>
     </div>
     {info&&<div className="dynInfo">
-      These comparisons use a simplified simulation. Actual GTA VI speeds and times can differ.
-      Each car uses its own forward ratios. We estimate shift speeds from the donor's top gear and gearbox speed,
-      holding final drive constant as you edit. We assume a 7,000 rpm redline, 0.24 s shifts and dry tires.
-      The model treats torque as peak N·m, scales air resistance with drag, and estimates launch grip from drive split,
-      weight transfer and low-speed grip loss. The flying lap uses four 375 m straights and four 125 m bends with simplified braking.
-      Steering, rotational body inertia, traction bias, handbrake and oil settings
-      are saved to the car but aren't simulated. The drag race covers a quarter mile (1,320 ft). The full-throttle run continues to 1 km. Both have a 120 s limit.
+      {t("performance.howItWorksBody")}
     </div>}
     <div className="dynStats">{stats.map(([title,value,unit,sub])=><div key={title}>
       <small>{title}</small><strong>{value}</strong> {value!=="—"&&<span>{unit}</span>}<div>{sub}</div>
@@ -193,10 +192,10 @@ export function Performance({setup,rival,against,choose,opponents,loading,error}
     <div className="dynPanels">
       <Gauges key={key} run={run}/>
       <Graph run={run} label=""/>
-      {loading||error?<div className="dynPanel dynMessage" role="status">{error||"Loading comparison…"}</div>:
+      {loading||error?<div className="dynPanel dynMessage" role="status">{error||t("performance.loadingComparison")}</div>:
         <Graph run={run} rival={other} label={label}/>}
       <Race key={key+against+rivalKey} run={run} rival={other} label={label} disabled={loading||!!error}>
-        <select aria-label="Compare against" value={against} onChange={e=>choose(e.target.value)}>
+        <select aria-label={t("performance.compareAgainst")} value={against} onChange={e=>choose(e.target.value)}>
           {opponents.map(o=><option key={o.name} value={o.name}>{o.title}</option>)}
         </select>
       </Race>

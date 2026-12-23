@@ -12,9 +12,11 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
+    "i18next": "^27.2.16",
     "lucide-react": "^0.468.0",
     "react": "^19",
-    "react-dom": "^19"
+    "react-dom": "^19",
+    "react-i18next": "^18.0.4"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
