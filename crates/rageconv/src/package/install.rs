@@ -165,9 +165,12 @@ fn generate(
 ) -> Result<()> {
     println!("workshop:Registering {} vehicles", models.len());
     let mut d = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let native_layouts = d.model_layouts();
     let mut ground = BTreeMap::new();
     let mut flights = BTreeMap::new();
     let mut private_families = Vec::new();
+    let mut aircraft = false;
+    let mut rhd = std::collections::BTreeSet::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut hashes = json!({"ground":{},"profiles":{}});
@@ -229,17 +232,34 @@ fn generate(
         if flight_family {
             report["records"][n]["family_handling"] = json!("flight");
         }
+        // Mirrored entries require their paired layout and animation overrides.
+        let car = layouts[t].group.starts_with("cars_");
+        let mut custom_layout = false;
         if option("aircraft_entries", "right_left") {
             let key = transport::register_layout(&mut d, n, t)?;
             report["records"][n]["aircraft_layout"] = json!(key);
-            if report.get("layout_stream_sha256").is_none() {
-                for ((file, key), data) in transport::STREAMS.into_iter().zip(transport::overlays(vi)?) {
-                    report[key] = json!(digest(&data));
-                    fs::write(stage.join(file), data)?;
+            aircraft = true;
+            custom_layout = true;
+        } else if car && option("front_entries", "right_left") {
+            let key = transport::register_rhd(&mut d, n, &mut rhd)?;
+            report["records"][n]["rhd_layout"] = json!(key);
+            custom_layout = true;
+        }
+        if !custom_layout {
+            // Older scooter packages stored the same name under bike_layout.
+            let requested = ini.lines().filter_map(|l| l.split_once('=')).find_map(|(k, v)| {
+                match k.trim() {
+                    "source_layout" => Some(v.trim()),
+                    "bike_layout" if layouts[t].group == "motorbikes" => Some(v.trim()),
+                    _ => None,
                 }
+            });
+            if let Some(layout) = requested {
+                let key = transport::register_source(&mut d, n, &native_layouts, layout)?;
+                report["records"][n]["source_layout"] = json!({"name": layout, "applied": key});
             }
         }
-        if layouts[t].group.starts_with("cars_") {
+        if car {
             if let Some(axles) = wheels::from_manifest(&ini)? {
                 wheels::fit_axles(&mut d, n, axles, None)?;
                 report["records"][n]["wheel_axles"] = json!(axles);
@@ -251,6 +271,13 @@ fn generate(
         if layouts[t].group.starts_with("cars_") && option("roof", "fixed") {
             d.set_fixed_roof(n)?;
             report["records"][n]["roof"] = json!("fixed");
+        }
+    }
+    if aircraft || !rhd.is_empty() {
+        let streams = transport::overlays(vi, aircraft, &rhd)?;
+        for ((file, key), data) in transport::STREAMS.into_iter().zip(streams) {
+            report[key] = json!(digest(&data));
+            fs::write(stage.join(file), data)?;
         }
     }
     report["private"] = json!(ground.keys().collect::<Vec<_>>());

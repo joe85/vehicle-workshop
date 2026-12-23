@@ -797,8 +797,17 @@ fn convert_level(
             }
         }
     }
-    for extra in crate::convert::extras::resolve_painted_extras(&mut g5.fragment) {
-        report.add("approximation", "extras", format!("Kept painted finish over coincident extra: {extra}"));
+    if crate::convert::extras::align_engine_frame(&mut g5.fragment).is_some() {
+        report.add("approximation", "geometry", "Rebased reversed engine pivot on the engine bay marker");
+    }
+    if crate::convert::extras::restore_paired_lights(&mut g5.fragment).is_some() {
+        report.add("approximation", "geometry", "Separated coincident rear lights into left and right emitters");
+    }
+    for part in crate::convert::extras::repair_mirrored_attachments(&mut g5.fragment) {
+        report.add("approximation", "geometry", format!("Restored mirrored attachment: {part}"));
+    }
+    for extra in crate::convert::extras::resolve_painted_extras(&mut g5.fragment, yft) {
+        report.add("approximation", "extras", format!("Omitted duplicate finish on coincident extra: {extra}"));
     }
     for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
         report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
@@ -817,6 +826,7 @@ fn convert_level(
             texs.push(tx);
         }
     }
+    crate::textures::embedded::resolve_mesh_colours(&g5.fragment.drawable.shaders, &mut texs, &mut report);
     // A8 has no RGB channels. Give the solid black placeholder explicit RGB
     // before it is used as diffuse colour. Leave masks with coverage intact.
     for tex in &mut texs {
@@ -882,6 +892,15 @@ fn convert_level(
         None
     };
     let paint_swatch = primary.and_then(&mut bake);
+    // Empty paint4 overlays can expose the donor's weathered panel finish.
+    // Give these plain panels a clean single-layer factory swatch instead.
+    let paint4_swatch = if primary.is_none() && !aircraft && !boat
+        && g5.fragment.drawable.shaders.iter().any(|s| s.name.as_deref() == Some("vehicle_paint4"))
+    {
+        crate::preview_style::first_primary(folder, &model).and_then(&mut bake)
+    } else {
+        paint_swatch.clone()
+    };
     let secondary_swatch = if o.secondary_color.is_some() {
         None // Respect an explicit --secondary-color.
     } else if secondary_paint == primary {
@@ -913,9 +932,37 @@ fn convert_level(
     for tx in &texs {
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
+    let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
+    let bike_paint = if bike { crate::preview_style::first_primary(folder, &model) } else { None };
+    let mut paint_layers = std::collections::HashMap::new();
+    if primary.or(bike_paint).is_some() && o.name.is_some() {
+        paint_layers = crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets);
+        let removed = crate::convert::extras::resolve_paint_overlap(&mut g5.fragment.drawable, &paint_layers);
+        if bike {
+            let badges = crate::convert::extras::restore_fairing_badges(&mut g5.fragment.drawable, &assets, &paint_layers);
+            if badges > 0 {
+                report.add("approximation", "materials", format!("Restored {badges} fairing badges from decal_logo"));
+            }
+        }
+        if removed > 0 {
+            report.add("approximation", "geometry", format!("Omitted {removed} duplicate faces under painted panels"));
+        }
+    }
+    let local = if o.textures == "embedded" && o.name.is_some() {
+        crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets)
+    } else {
+        Default::default()
+    };
+    if primary.or(bike_paint).is_some() {
+        paint_layers.extend(local.liveries);
+    }
     let mut popts = crate::gta6::from_v::PrepareOptions {
-        reversed_front_entries: o.derived_bones == "native"
-            && crate::convert::entry::reversed_front_entries(folder, &model),
+        matte_trim: local.matte,
+        front_entries: if o.derived_bones == "native" && !boat && !aircraft {
+            crate::convert::entry::front_entries(folder, &model)
+        } else {
+            Default::default()
+        },
         group_draw_buckets: o.group_draw_buckets,
         recover_physics: o.recover_physics,
         door_hinges: o.door_hinges,
@@ -934,6 +981,11 @@ fn convert_level(
         texture_assets: Some(assets),
         tank: crate::convert::tank::tank_source(Path::new(yft)),
         primary_color: primary,
+        pearl: crate::preview_style::car_pearl(folder, &model),
+        secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
+        bike_paint,
+        paint_layers,
+        paint4_swatch,
         paint_swatch,
         secondary_swatch,
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
@@ -990,6 +1042,9 @@ fn convert_level(
             .map(|rig| crate::skeleton::derive::lamp_positions(&g5.fragment.drawable, rig))
             .transpose()?.unwrap_or_default();
         stats.set("lamp_positions", lamps);
+        if popts.front_entries != crate::convert::entry::FrontEntries::Standard && levels.rig.as_ref().is_some_and(crate::convert::entry::driver_on_right) {
+            stats.set("right_hand_drive", Value::Bool(true));
+        }
     }
     stats.set("collision_audit", frag.extras.get("collision_audit").cloned().unwrap_or(Value::None));
     if let Some(assets) = &popts.texture_assets {
@@ -1034,7 +1089,13 @@ fn convert_level(
         t_.push(("validate".into(), t.elapsed().as_secs_f64()));
     }
     if suffix == "_hi" && levels.near.is_some() {
-        levels.high = Some((frag, texs));
+        // Bikes can display the first middle slot at close range too. Use
+        // their detailed body without enabling car-only physics recovery.
+        if o.recover_physics || bike {
+            levels.high = Some((frag, texs));
+        } else {
+            levels.near = None;
+        }
     }
     let total: f64 = t_.iter().map(|(_, v)| v).sum();
     t_.push(("total".into(), total));
@@ -1121,7 +1182,7 @@ pub fn convert_levels(
     let plan = plan_levels(sources, keep_unmapped_lods, &mut |p| present_lods(p))?;
     let mut levels = BodyLevels::default();
     let (high, mid) = (&plan[0], &plan[1]);
-    if base.recover_physics && high.source != mid.source && level_suffix(&mid.source).is_empty()
+    if high.source != mid.source && level_suffix(&mid.source).is_empty()
         && matches!(mid.lods.as_slice(), [a, b] if a == b)
     {
         levels.near = Some((high.source.clone(), high.lods[0]));
@@ -1239,6 +1300,7 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
     d.set("texture_binding", st.get("texture_binding").cloned().unwrap_or("reference".into()));
     d.set("derived_bones", g("derived_bones"));
     d.set("pilot_sockets", g("pilot_sockets"));
+    d.set("right_hand_drive", g("right_hand_drive"));
     d.set("lamp_positions", g("lamp_positions"));
     if let Some(Value::Dict(w)) = st.get("wheels") {
         for (k, v) in w.iter() {

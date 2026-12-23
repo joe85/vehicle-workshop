@@ -25,6 +25,90 @@ fn usage_str(t: &Texture) -> String {
     }
 }
 
+/// DEFAULT dictionaries don't distinguish base colour from packed masks.
+/// Use the mesh selector and sampler together. A texture also bound to
+/// a data slot must keep its original interpretation.
+pub(crate) fn resolve_mesh_colours(
+    shaders: &[crate::ir::Shader],
+    textures: &mut [Texture],
+    report: &mut ConversionReport,
+) {
+    use crate::materials::mapping::texture_driven;
+    use std::collections::HashSet;
+
+    let mut colours = HashSet::new();
+    let mut other = HashSet::new();
+    for shader in shaders {
+        let mesh = shader.name.as_deref() == Some("vehicle_mesh")
+            && shader.params.iter()
+                .find(|p| p.name.as_deref() == Some("matDiffuseColor"))
+                .and_then(|p| p.value.as_nd())
+                .is_some_and(|v| texture_driven(&v.as_f64_vec()));
+        for p in &shader.params {
+            let Some(name) = p.value.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if mesh && p.name.as_deref() == Some("DiffuseSampler") {
+                colours.insert(name.to_lowercase());
+            } else {
+                other.insert(name.to_lowercase());
+            }
+        }
+    }
+    for t in textures {
+        let Some(name) = t.name.as_deref() else { continue };
+        let key = name.to_lowercase();
+        if !colours.contains(&key) || other.contains(&key) || usage_str(t) != "DEFAULT" {
+            continue;
+        }
+        let Ok(plan) = translate::plan(t, Some("color"), Some(true)) else { continue };
+        if plan.action == "relabel_srgb" {
+            report.add("approximation", "textures", format!(
+                "{name}: DEFAULT mesh diffuse uses sRGB based on exclusive colour binding"
+            ));
+            *t = translate::apply(t, &plan);
+        }
+    }
+}
+
+#[test]
+fn only_unambiguous_default_mesh_colour_is_relabelled() {
+    use crate::ir::{Shader, ShaderParam};
+    use crate::value::{Dict, NdArray, Value};
+    let sampler = |role: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ShaderParam {
+            name: Some(role.into()), value: Value::Dict(fields), ..Default::default()
+        }
+    };
+    let shader = |base| Shader {
+        name: Some("vehicle_mesh".into()),
+        params: vec![
+            sampler("DiffuseSampler", base),
+            sampler("SpecSampler", "packed"),
+            ShaderParam {
+                name: Some("matDiffuseColor".into()),
+                value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let tex = |name: &str, usage: &str| {
+        let mut t = Texture {
+            name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+        };
+        t.extras.set("usage", usage);
+        t
+    };
+    let mut maps = [tex("Base", "DEFAULT"), tex("packed", "DEFAULT"), tex("other", "NORMAL")];
+    resolve_mesh_colours(&[shader("base"), shader("packed"), shader("other")],
+        &mut maps, &mut ConversionReport::default());
+    assert_eq!(maps[0].mips, [vec![22; 4]]);
+    assert_eq!(maps.map(|t| t.dxgi_format), [91, 87, 87]);
+}
+
 /// GTA V .ytd -> translated textures ready for embedding (same plan as the external pack path: colour usages
 /// relabelled to the sRGB twin, payload unchanged; keys in the add-on '<model>/<texture>' namespace when `model`
 /// is given). The joaat stays joaat(GTA V name).

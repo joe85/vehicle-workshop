@@ -118,7 +118,7 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
             {gearbox?.changes.map(c=><button key={c.label} disabled={busy} onClick={()=>go("Transmission")}>
               {c.label}<span>{c.from} → <b>{c.to}</b></span>
             </button>)}
-            {installed?<p className="saveRisk">Close the game and launcher first. This replaces the installed car. Back up your saves and cancel if you registered this car in-game or are unsure.</p>:
+            {installed?<p className="saveRisk">Close the game first. This replaces the installed car. Back up your saves and cancel if you registered this car in-game or are unsure.</p>:
               <p>Workshop will rebuild the package for your next install. The car will stay uninstalled.</p>}
           </div>:group==="Transmission"?<TransmissionEditor box={profile.transmission} donor={profile.donor}
             ratios={ratios} setRatios={values=>{setRatioDraft(values);setError("")}}/>:fields.filter(f=>labels[f.key][0]===group).map(f=>{

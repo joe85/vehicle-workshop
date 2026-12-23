@@ -22,6 +22,8 @@ try {
     foreach ($file in 'cycles.exe','color/config.ocio','OpenImageDenoise_device_cpu.dll','NOTICE') {
         if (!(Test-Path -LiteralPath "$CyclesDirectory/$file")) { throw "Missing Cycles file $file" }
     }
+    # A reused renderer must meet the same requirements as a fresh build.
+    & "$PSScriptRoot/cycles/verify_cuda.ps1" -Directory $CyclesDirectory
     # Build both plugins against the VISE 0.9.1 SDK. Never distribute the test menu.
     $sdk = Join-Path $root 'work/vise-sdk'
     $rev = '9fea479fcf67e9f4b1d04b67640e50acb59873b8'

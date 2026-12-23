@@ -312,6 +312,23 @@ mod tests {
     }
 
     #[test]
+    fn extra_close_keeps_the_parent_handling_values_and_source_file() -> Result<()> {
+        let input = r#"<Item type="CHandlingData"><handlingName>CAR</handlingName>
+            <fMass value="1450" /><SubHandlingData><Item type="NULL" /></SubHandlingData>
+            <Item type="CCarHandlingData"><fMass value="500" /></Item>
+            </SubHandlingData></Item>"#;
+        let invalid = "<Item><SubHandlingData></SubHandlingData><bad></SubHandlingData></Item>";
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("handling.meta");
+        fs::write(&path, input)?;
+        assert_eq!(profile(dir.path(), "car", "CAR", true)?.values["fMass"], 1450.);
+        assert_eq!(fs::read_to_string(&path)?, input);
+        fs::write(&path, invalid)?;
+        assert!(profile(dir.path(), "car", "CAR", true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn imports_drag_and_skips_all_suspension_fields() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         fs::write(

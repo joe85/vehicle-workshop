@@ -2,6 +2,15 @@
 //!
 //! Private copies of other areas' helpers: `worlds` (skeleton.derive._worlds with
 //! skeleton.vi_skeleton.quat_to_matrix) and `permute_vertexdata` (geometry.encode).
+#[cfg(test)]
+mod attachment_tests;
+mod badges;
+pub use badges::restore_fairing_badges;
+mod mirrored;
+pub use mirrored::{repair_mirrored_attachments, restore_paired_lights};
+mod engine;
+pub use engine::align_engine_frame;
+
 use crate::ir::{Bone, Fragment, Geometry, VertexData};
 use crate::preview_style::{model_entry, py_strip};
 use crate::value::NdArray;
@@ -198,6 +207,11 @@ fn filter(g: Geometry, hidden: &BTreeSet<i64>) -> Option<Geometry> {
             hidden.contains(&f[0]) && f[1] == f[0] && f[2] == f[0]
         })
         .collect();
+    retain_faces(g, &idx, &remove)
+}
+
+fn retain_faces(g: Geometry, idx: &[u64], remove: &[bool]) -> Option<Geometry> {
+    let nt = remove.len();
     if !remove.iter().any(|&r| r) {
         return Some(g);
     }
@@ -228,6 +242,49 @@ fn filter(g: Geometry, hidden: &BTreeSet<i64>) -> Option<Geometry> {
         vertices: v,
         ..g
     })
+}
+
+// Some skinned body meshes contain both an entire painted shell and
+// a second finish on bodyshell. Prefer the painted body only on exact
+// same-winding matches. Keep unique faces, decals and movable parts.
+pub fn resolve_paint_overlap(d: &mut crate::ir::Drawable, layers: &std::collections::HashMap<usize, String>) -> usize {
+    if layers.is_empty() { return 0; }
+    let Some(rig) = &d.skeleton else { return 0 };
+    let bone = |name| rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name));
+    let (Some(body), Some(shell_bone)) = (bone("body"), bone("bodyshell")) else { return 0 };
+    let mut removed = 0;
+    for model in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models) {
+        if !model.skinned { continue; }
+        let painted = |g: &Geometry| layers.contains_key(&(g.shader_index as usize));
+        let face = |g: &Geometry, own: &[i64], ids: &[u64], bone: usize| {
+            if !ids.iter().all(|&i| own.get(i as usize) == Some(&(bone as i64))) { return None; }
+            let [a, b, c] = [0, 1, 2].map(|k| [0, 1, 2].map(|j| {
+                (g.vertices.positions.get_f64(ids[k] as usize * 3 + j) as f32).to_bits()
+            }));
+            Some([a, b, c].min([b, c, a]).min([c, a, b]))
+        };
+        let mut shell = std::collections::HashSet::new();
+        for g in model.geometries.iter().filter(|g| painted(g)) {
+            let Some(own) = owners(g) else { continue };
+            for t in 0..g.indices.size() / 3 {
+                let ids = [0, 1, 2].map(|k| g.indices.get_int(3 * t + k) as u64);
+                if let Some(key) = face(g, &own, &ids, body) { shell.insert(key); }
+            }
+        }
+        if shell.is_empty() { continue; }
+        model.geometries = std::mem::take(&mut model.geometries).into_iter().filter_map(|g| {
+            let kind = d.shaders.get(g.shader_index as usize).and_then(|s| s.name.as_deref());
+            if !matches!(kind, Some("vehicle_mesh" | "vehicle_lightsemissive")) { return Some(g); }
+            let Some(own) = owners(&g) else { return Some(g) };
+            let idx: Vec<_> = (0..g.indices.size()).map(|i| g.indices.get_int(i) as u64).collect();
+            let remove: Vec<_> = idx.chunks_exact(3).map(|ids|
+                face(&g, &own, ids, shell_bone).is_some_and(|key| shell.contains(&key))
+            ).collect();
+            removed += remove.iter().filter(|&&r| r).count();
+            retain_faces(g, &idx, &remove)
+        }).collect();
+    }
+    removed
 }
 
 fn stem(path: &Path) -> String {
@@ -265,7 +322,13 @@ fn finish_variants_need_matching_triangles_not_just_extents() {
     assert!(!same_surface(&faces(4), &faces(4)));
 }
 
-pub fn resolve_painted_extras(frag: &mut Fragment) -> Vec<String> {
+fn vehicle_meta(path: &Path) -> Option<crate::preview_style::Element> {
+    let stem = stem(path);
+    let model = stem.strip_suffix("_hi").or_else(|| stem.strip_suffix("_mid")).unwrap_or(&stem);
+    model_entry(path.parent().unwrap_or(Path::new("")), "vehicles.meta", model)
+}
+
+pub fn resolve_painted_extras(frag: &mut Fragment, source: impl AsRef<Path>) -> Vec<String> {
     let d = &mut frag.drawable;
     let Some(rig) = &d.skeleton else {
         return vec![];
@@ -280,6 +343,11 @@ pub fn resolve_painted_extras(frag: &mut Fragment) -> Vec<String> {
     if candidates.len() < 2 {
         return vec![];
     }
+    let required = vehicle_meta(source.as_ref())
+        .map(|row| row.findtext("requiredExtras", "").to_ascii_lowercase())
+        .unwrap_or_default();
+    let required: BTreeSet<_> = required.split_whitespace().collect();
+    let mandatory = |id: i64| required.contains(rig.bones[id as usize].name.to_ascii_lowercase().as_str());
     let mut removed = BTreeSet::new();
     // Decide separately at each LOD so a sole lower-detail variant survives.
     for lod in d.lods.iter_mut().flatten() {
@@ -317,13 +385,13 @@ pub fn resolve_painted_extras(frag: &mut Fragment) -> Vec<String> {
         }
         let mut hidden = BTreeSet::new();
         for &(b, parent) in &candidates {
-            let Some((faces, 0)) = parts.get(&b) else {
-                continue;
-            };
-            if candidates.iter().any(|&(peer, p)| {
-                p == parent
+            let Some((faces, painted)) = parts.get(&b) else { continue };
+            // A required finish takes precedence over the painted fallback.
+            if !mandatory(b) && candidates.iter().any(|&(peer, p)| {
+                peer != b && p == parent
                     && parts.get(&peer).is_some_and(|(other, n)| {
-                        *n * 2 > other.len() && same_surface(faces, other)
+                        (mandatory(peer) || (*painted == 0 && *n * 2 > other.len()))
+                            && same_surface(faces, other)
                     })
             }) {
                 hidden.insert(b);
@@ -352,16 +420,7 @@ pub fn omit_grounded_extras(
     frag: &mut Fragment,
     source: impl AsRef<Path>,
 ) -> Result<Vec<String>, String> {
-    let path = source.as_ref();
-    let mut model = stem(path);
-    for suf in ["_hi", "_mid"] {
-        if let Some(m) = model.strip_suffix(suf) {
-            model = m.to_string();
-            break;
-        }
-    }
-    let folder = path.parent().unwrap_or(Path::new(""));
-    let Some(row) = model_entry(folder, "vehicles.meta", &model) else {
+    let Some(row) = vehicle_meta(source.as_ref()) else {
         return Ok(vec![]);
     };
     if py_strip(&row.findtext("type", "")) != "VEHICLE_TYPE_BIKE"

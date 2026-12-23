@@ -32,7 +32,60 @@ pub fn meta_xml(xml: &str) -> std::borrow::Cow<'_, str> {
             }
         }
     }
+    if roxmltree::Document::parse(&output).is_err() {
+        if let Some((clean, count)) = without_extra_closing_tags(&output) {
+            eprintln!("Vehicle metadata repaired in memory. Ignored {count} unmatched closing tag(s).");
+            return Cow::Owned(clean);
+        }
+    }
     output
+}
+
+// Use XML tokens so markup in comments, CDATA and quoted text is untouched.
+// Ignore only closes that don't match the open element. Never invent an
+// opener or close an unfinished element. Strict parsing checks the result.
+fn without_extra_closing_tags(xml: &str) -> Option<(String, usize)> {
+    use quick_xml::{events::Event, Reader};
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = false;
+    reader.config_mut().allow_unmatched_ends = true;
+    let mut open = Vec::new();
+    let mut clean = String::new();
+    let mut keep = 0;
+    let mut count = 0;
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader.read_event().ok()? {
+            Event::Start(tag) => open.push(tag.name().0.to_owned()),
+            Event::End(tag) if open.last().map(String::as_str) == Some(tag.name().0) => {
+                open.pop();
+            }
+            Event::End(_) => {
+                clean.push_str(xml.get(keep..start)?);
+                keep = reader.buffer_position() as usize;
+                count += 1;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if count == 0 || !open.is_empty() { return None; }
+    clean.push_str(xml.get(keep..)?);
+    roxmltree::Document::parse(&clean).ok()?;
+    Some((clean, count))
+}
+
+#[test]
+fn extra_metadata_closes_are_ignored_without_swallowing_siblings() {
+    let before = r#"<root><part foo=">">車</part><!-- </part> --><![CDATA[</part>]]>"#;
+    let after = "<second/><third>ok</third></root>";
+    let valid = format!("{before}{after}");
+    let extra = "</part>".repeat(10);
+    assert_eq!(meta_xml(&format!("{before}{extra}{after}</root>")), valid);
+    assert_eq!(meta_xml(&valid), valid);
+    let broken = "<root><part></wrong></root>";
+    assert_eq!(meta_xml(broken), broken);
 }
 
 #[test]

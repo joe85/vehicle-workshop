@@ -122,6 +122,7 @@ pub(super) const PLANE: u32 = 1;
 #[derive(Default)]
 pub(super) struct Fit {
     plane: bool,
+    source_layout: String,
     enclosed: bool,
     cabin: Option<rageconv::skeleton::derive::CabinLight>,
     front: lights::Positions,
@@ -164,6 +165,7 @@ pub(super) fn select(
         .find(|n| n.has_tag_name("Item") && text(*n, "modelName").eq_ignore_ascii_case(base));
     let get = |key: &str| row.map(|n| text(n, key)).unwrap_or_default();
     let flags = |key: &str| get("flags").split_whitespace().any(|f| f == key);
+    let source_layout = get("layout").to_owned();
     let tank = flags("FLAG_IS_TANK");
     let mut ty = get("type").trim_start_matches("VEHICLE_TYPE_");
     let class = match get("vehicleClass") {
@@ -192,7 +194,7 @@ pub(super) fn select(
         } else if has("forks_u") {
             "BIKE"
         } else {
-            return Ok(("banshee".into(), get("handlingId").into(), Fit { front: front()?, ..Fit::default() }));
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { source_layout, front: front()?, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -210,7 +212,7 @@ pub(super) fn select(
             "seat_dside_f",
         ]) && !has("prop_3_fast")
         {
-            return Ok(("216cstreamer".into(), id, Fit { plane: true, ..Fit::default() }));
+            return Ok(("216cstreamer".into(), id, Fit { plane: true, source_layout, ..Fit::default() }));
         }
         return Err("Unsupported propeller layout".into());
     }
@@ -222,7 +224,7 @@ pub(super) fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, Fit { front: front()?, ..Fit::default() })),
+        _ => return Ok(("banshee".into(), id, Fit { source_layout, front: front()?, ..Fit::default() })),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -366,7 +368,7 @@ pub(super) fn select(
         None
     };
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
-    Ok((template, id, Fit { plane: kind == PLANE, enclosed, cabin, front }))
+    Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
 }
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
     identity_with_fit(vi, d, t, name, &Default::default(), None)
@@ -422,7 +424,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
     let d = &layouts[&t];
     if !tune.is_empty() && !d.group.starts_with("cars_") {
         return Err("Only imported cars can be tuned".into());
@@ -476,6 +478,7 @@ pub fn build(
     let mut sockets = vec![];
     let mut lamps = lights::Positions::new();
     let mut axles = None;
+    let mut right_hand_drive = false;
     let mut audit = json!({});
     let mut collision = json!({});
     let mut review = std::collections::BTreeSet::new();
@@ -491,6 +494,7 @@ pub fn build(
         delta += &format!("uniq u64 {:016x}\n", h(&stem));
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
         if s == "_hi" {
+            right_hand_drive = report["right_hand_drive"] == true;
             lamps = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
             if options.cabin_light.is_none() {
                 lamps.remove("interiorlight");
@@ -554,6 +558,13 @@ pub fn build(
     }
     if !lamps.is_empty() {
         ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps)?);
+    }
+    // Keep the name for diagnostics. Only write a single layout identifier to the INI.
+    if !source_layout.is_empty() && source_layout.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        ini += &format!("source_layout = {source_layout}\n");
+    }
+    if right_hand_drive && d.group.starts_with("cars_") {
+        ini.push_str("front_entries = right_left\n");
     }
     if options.aircraft_entries.is_some_and(|p| p.pilot_right) {
         ini.push_str("aircraft_entries = right_left\n");

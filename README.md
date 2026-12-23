@@ -28,7 +28,7 @@ You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA** or **VIctory Suspe
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
 2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe` or `victory-suspect.exe`. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
-3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
+3. If VISE is missing, close the game, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
 ## Check for updates
@@ -41,7 +41,7 @@ If you’re using v0.1.0, [download the latest Windows ZIP](https://github.com/j
 
 ### Apply conversion fixes to existing vehicles
 
-Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if it was built with an older version or has no recorded version. To apply conversion fixes, close the game and launcher, back up your saves and choose **Rebuild and reinstall**. Cancel if you registered the vehicle in-game or are unsure.
+Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if it was built with an older version or has no recorded version. To apply conversion fixes, close the game, back up your saves and choose **Rebuild and reinstall**. Cancel if you registered the vehicle in-game or are unsure.
 
 Workshop checks prepared files when you install a vehicle. If the saved conversion is out of date, Workshop rebuilds it from the original import. Without that import, you can still reinstall the saved package as it is. Import the original archive again to get the latest conversion fixes.
 
@@ -53,7 +53,7 @@ On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or 
 
 ![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
 
-Open **All Vehicles** and select a vehicle to see its gallery. With the game closed, click **Install**. Wait for the green confirmation before launching the game.
+Open **All Vehicles** and select a vehicle to see its gallery. Close the game, then click **Install**. You can leave the launcher open. Wait for the green confirmation before launching the game.
 
 ![Supra A80 gallery showing the spawn ID, four preview angles and Install button](docs/screenshots/gallery.jpg)
 
@@ -77,7 +77,7 @@ In this example, changing the Integra from front-wheel drive to a 50/50 split cu
 
 ### Where the settings come from
 
-**Upgrading from v0.1.2?** Imported suspension settings could cause GTA VI to crash during startup. With the game and launcher closed, open an affected car and choose **Rebuild and reinstall** to regenerate the shared handling file. Back up your saves first. Cancel if you registered the car in-game or are unsure.
+**Upgrading from v0.1.2?** Imported suspension settings could cause GTA VI to crash during startup. With the game closed, open an affected car and choose **Rebuild and reinstall** to regenerate the shared handling file. Back up your saves first. Cancel if you registered the car in-game or are unsure.
 
 Workshop keeps the donor’s suspension settings. It ignores suspension values in `handling.meta` and older saved tunes. Other supported edits still apply.
 
@@ -100,7 +100,7 @@ Expand **Handling source** to see the donor, how many values came from the impor
 Choose **Review changes** to see the old and new values. Select a row to edit it again.
 
 - **Apply and rebuild** saves the tune and prepares an uninstalled car. Choose **Install** when you’re ready to use it.
-- **Apply and reinstall** replaces the installed car. Close the game and launcher first and back up your saves. **Cancel if you registered the car in-game or you’re unsure.**
+- **Apply and reinstall** replaces the installed car. Close the game first and back up your saves. **Cancel if you registered the car in-game or you’re unsure.**
 
 Workshop saves the tune alongside the import and leaves the original XML intact. **Reset to donor** in **Transmission** restores only the gearbox. **Reset all** restores the original mix of imported and donor settings. Review and apply the reset to replace a saved tune. Deleting the import also deletes its tune.
 
@@ -114,7 +114,7 @@ You can spawn by name without installing the Workshop extension. Launch the game
 
 **One-time setup** requires VISE 0.9.1 with the VISE menu. If you have an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first.
 
-1. Close the game and launcher. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
+1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
 2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
 3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
 
@@ -130,7 +130,7 @@ See the [menu guide](plugins/vehicle_browser/README.md) for manual installation,
 
 Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
 
-Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. To install it separately or update an existing copy, close the game and launcher, then choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
+Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. To install it separately or update an existing copy, close the game, then choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
 
 In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 

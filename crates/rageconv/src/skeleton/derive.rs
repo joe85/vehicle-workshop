@@ -246,6 +246,21 @@ pub fn worlds_any<T: Trs>(bones: &[T]) -> Result<Vec<M4>, String> {
     Ok(out.into_iter().map(|m| m.unwrap()).collect())
 }
 
+// Steering, drive and caliper helpers copy a pivot, not a mesh scale.
+// Divide out only the source bone's own R*S column lengths, leaving inherited
+// scale intact. The original wheel/hub keeps its scale under the new parent.
+fn pivot_frame(bone: &Bone, mut world: M4) -> Result<M4, String> {
+    for (axis, scale) in bone.scl().into_iter().enumerate() {
+        if !scale.is_normal() || scale < 0.0 {
+            return Err(format!("invalid pivot scale for bone {}", bone.name));
+        }
+        for row in &mut world[..3] {
+            row[axis] /= scale;
+        }
+    }
+    Ok(world)
+}
+
 /// `_local`: (translation, quaternion) of `world` relative to `parent_world`; refuses non-rigid results.
 pub fn local(parent_world: &M4, world: &M4) -> Result<([f32; 3], [f32; 4]), String> {
     let l = la::matmul4(&la::try_inv4(parent_world)?, world);
@@ -1068,6 +1083,8 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         let wparent: Option<String> = if bones[wi].parent >= 0 { Some(bones[bones[wi].parent as usize].name.clone()) } else { None };
         let hi = lookup(&idx, &hn);
         let hub_world = match hi { Some(h) => worlds[h], None => worlds[wi] };
+        let wheel_frame = pivot_frame(&bones[wi], worlds[wi])?;
+        let hub_frame = pivot_frame(&bones[hi.unwrap_or(wi)], hub_world)?;
         let hub_src = if hi.is_some() { hn.clone() } else { wn.clone() };
         let hub_note: Vec<String> = if hi.is_some() {
             vec![]
@@ -1114,7 +1131,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
             }
             if !bike_steered {
                 if let Some(wp) = &wparent {
-                    has_turn = add(&mut plan, &turn, wp, worlds[wi], "wheel_turn",
+                    has_turn = add(&mut plan, &turn, wp, wheel_frame, "wheel_turn",
                         &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
                         vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
                         vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
@@ -1144,7 +1161,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         }
         let mut notes = hub_note.clone();
         notes.extend(gnote);
-        let added = add(&mut plan, &format!("caliper_{c}"), &py_str_opt(&cal_parent), hub_world, "caliper",
+        let added = add(&mut plan, &format!("caliper_{c}"), &py_str_opt(&cal_parent), hub_frame, "caliper",
             &format!("world = source {hub_src} world; parent = parent of {hub_src} (native: caliper is the hub's sibling, \
                       identity relative to the hub)"),
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", notes);
@@ -1158,7 +1175,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
             &format!("world = source {hub_src} world; parent = {disc_parent} (native: brakedisc is the hub's child, identity)"),
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", hub_note.clone());
         if let Some(wp) = &wparent {
-            add(&mut plan, &format!("wheel_{c}_drive"), wp, worlds[wi], "drive",
+            add(&mut plan, &format!("wheel_{c}_drive"), wp, wheel_frame, "drive",
                 &format!("world = source {wn} world; parent = source parent of {wn} ({wp}; native: unsteered \
                           suspension frame)"),
                 vec![wn.clone()], "VN position relation (native 12/12); rotation SI",
@@ -1182,15 +1199,24 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
             let mover = format!("{window}_mover");
             // Native front doors on Banshee, Elegy and Dominator have a
             // separate hinge frame. Keep the door and glass bind worlds intact.
-            if corner.ends_with('f') && bones[di].parent >= 0
-                && bones[bones[di].parent as usize].name.eq_ignore_ascii_case("chassis")
+            // A door can be nested under a fixed windscreen in the source.
+            // Anchor its hinge to the chassis, independently of breakable glass.
+            // Leave moving or unknown intermediate joints alone.
+            let parent = bones.get(bones[di].parent as usize);
+            let chassis_hinge = parent.is_some_and(|p| {
+                p.name.eq_ignore_ascii_case("chassis")
+                    || (matches!(p.name.to_ascii_lowercase().as_str(), "windscreen" | "windscreen_r")
+                        && p.flags & 8 == 0
+                        && bones.get(p.parent as usize).is_some_and(|b| b.name.eq_ignore_ascii_case("chassis")))
+            });
+            if corner.ends_with('f') && chassis_hinge
                 && bones[di].scale.as_f64_vec().iter().all(|&s| la::isclose(s, 1.0, 1e-6))
                 && bones[di].flags & 8 != 0
             {
                 let droop = format!("door_droop_{side}_f");
                 if add(&mut plan, &droop, "chassis", worlds[di], "door_droop", "front door hinge",
                        vec![door.clone()], "VN front door hierarchy", vec![]) {
-                    plan.reparented.push((door.clone(), "chassis".into(), droop));
+                    plan.reparented.push((door.clone(), bones[bones[di].parent as usize].name.clone(), droop));
                 }
             }
             if add(&mut plan, &mover, &door, worlds[wi], "window_mover", "closed window bind frame",
@@ -1380,7 +1406,15 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
     for (bn, old, new) in &plan.reparented {
         let i = lookup(&names, &bn.to_lowercase()).unwrap();
         let ni = lookup(&names, &new.to_lowercase()).unwrap();
-        let (t, q) = local(&worlds[ni], &worlds[i])?;
+        let frame = if new.starts_with("wheel_turn_") {
+            pivot_frame(&bones[i], worlds[i])?
+        } else {
+            if !bones[i].scl().iter().all(|&s| la::isclose(s, 1.0, 1e-6)) {
+                return Err(format!("cannot reparent scaled bone {bn}"));
+            }
+            worlds[i]
+        };
+        let (t, q) = local(&worlds[ni], &frame)?;
         let b = &mut bones[i];
         b.parent = ni as i64;
         if new.starts_with("door_droop_") {
@@ -1391,9 +1425,6 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
         r.set("from", old.clone());
         r.set("to", new.clone());
         b.extras.set("reparented", Value::Dict(r));
-        if !b.scale.as_f64_vec().iter().all(|&s| la::isclose(s, 1.0, 1e-6)) {
-            return Err(format!("cannot reparent scaled bone {bn}"));
-        }
     }
     let after = worlds_any(&bones)?;
     for i in 0..src.bones.len() {
@@ -1473,7 +1504,7 @@ fn repair_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Re
             continue;
         }
         let parent = bones[h].parent as usize;
-        let (t, q) = local(&worlds[parent], &corrected)?;
+        let (t, q) = local(&worlds[parent], &pivot_frame(&bones[h], corrected)?)?;
         let b = &mut bones[h];
         set_local(b, t, q);
         b.inverse_bind = Some(m4_nd(&la::try_inv4(&corrected)?));
@@ -1721,6 +1752,38 @@ mod axle_tests {
     }
 
     #[test]
+    fn steering_pivot_preserves_scaled_wheel_and_hub_worlds() {
+        let bone = |name: &str, parent, scale: [f32; 3]| Bone {
+            name: name.into(), parent,
+            translation: NdArray::from_f32(vec![3], &[-0.75, 1.4, 0.12]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0.38268343, 0.9238795]),
+            scale: NdArray::from_f32(vec![3], &scale),
+            ..Default::default()
+        };
+        for hub in [false, true] {
+            let mut rig = Skeleton { bones: vec![
+                bone("chassis", -1, [1.; 3]),
+                bone("wheel_lf", 0, [0.9999924, 0.99998474, 0.9999771]),
+            ], ..Default::default() };
+            if hub {
+                rig.bones.push(bone("hub_lf", 0, [0.97, 1., 1.02]));
+            }
+            let before = worlds_any(&rig.bones).unwrap();
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            let after = worlds_any(&out.bones).unwrap();
+            let pivot = &out.bones[out.bones[1].parent as usize];
+            assert_eq!(pivot.name, "wheel_turn_lf");
+            assert_eq!(pivot.scl(), [1.; 3]);
+            for i in 1..rig.bones.len() {
+                assert_eq!(rig.bones[i].scale, out.bones[i].scale);
+                for (a, b) in before[i].iter().flatten().zip(after[i].iter().flatten()) {
+                    assert!((a - b).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn symmetric_stale_hubs_follow_wheel_axes_without_spinning_the_calipers() {
         let bone = |name: &str, parent, t: [f32; 3]| Bone {
             name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
@@ -1787,6 +1850,25 @@ mod axle_tests {
         for k in 0..3 {
             assert!((before[3][k][3] - after[3][k][3]).abs() < 1e-5);
         }
+        // The glass is not the hinge. Reparent the door, keeping the entire
+        // door subtree in its original bind pose.
+        rig.bones.push(bone("windscreen_r", 0, [0., -1.4, 0.5]));
+        rig.bones[1].parent = 4;
+        rig.bones[1].flags = 0xf;
+        let (fixed, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let hinge = &fixed.bones[fixed.bones[1].parent as usize];
+        assert_eq!(hinge.name, "door_droop_dside_f");
+        assert_eq!(hinge.parent, 0);
+        let before = worlds_any(&rig.bones).unwrap();
+        let after = worlds_any(&fixed.bones).unwrap();
+        for i in 0..before.len() {
+            for k in 0..3 {
+                assert!((before[i][k][3] - after[i][k][3]).abs() < 1e-5);
+            }
+        }
+        rig.bones[4].flags = 8;
+        let (moving, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        assert_eq!(moving.bones[1].parent, 4);
         rig.bones.push(bone("trim", 2, [0.; 3]));
         assert_eq!(window_door(&rig.bones, 3), None);
     }

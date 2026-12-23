@@ -65,7 +65,7 @@ pub fn repair_mesh_normals(
     where_: &str,
 ) -> VertexData {
     let mut result = v.clone();
-    repair_normals(&mut result, &mut triangles.clone(), true, false, report, where_);
+    repair_normals(&mut result, &mut triangles.clone(), false, report, where_);
     result
 }
 
@@ -88,14 +88,13 @@ pub fn use_livery_uv(v: &mut VertexData) -> bool {
 }
 
 /// Use the same surface orientation for gallery lighting and native geometry.
-pub fn repair_surface(g: &mut Geometry, smooth: bool, report: &mut ConversionReport, label: &str) {
-    repair_normals(&mut g.vertices, &mut g.indices, smooth, true, report, label);
+pub fn repair_surface(g: &mut Geometry, report: &mut ConversionReport, label: &str) {
+    repair_normals(&mut g.vertices, &mut g.indices, true, report, label);
 }
 
 fn repair_normals(
     v: &mut VertexData,
     triangles: &mut NdArray,
-    smooth: bool,
     repair_inconsistent: bool,
     report: &mut ConversionReport,
     where_: &str,
@@ -105,16 +104,27 @@ fn repair_normals(
         _ => return,
     };
     let p = rows_f32::<3>(&v.positions);
-    let n = rows_f32::<3>(normals);
+    // The packed frame stores direction only. A dot product against the
+    // raw source (often scaled with the object) is not a cosine.
+    let n: Vec<_> = rows_f32::<3>(normals).into_iter().map(|v| {
+        let len = v[0].hypot(v[1]).hypot(v[2]);
+        if len.is_normal() { v.map(|x| x / len) } else { [0.; 3] }
+    }).collect();
     let tris = tris_of(triangles);
     if n.len() != p.len() || tris.iter().flatten().any(|&i| i >= p.len()) {
         return;
     }
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    // Small triangles can change orientation on the native position grid.
+    // Measure the geometry the reader sees, leaving source coordinates intact.
+    use crate::geometry::formats::{dequantise, quant_params, quantise};
+    let grid = quant_params(&p);
+    let packed = dequantise(&quantise(&p, &grid), grid.offset, grid.scale, grid.k);
     let faces: Vec<[f32; 3]> = tris
         .iter()
         .map(|t| {
-            let (a, b) = (sub(p[t[1]], p[t[0]]), sub(p[t[2]], p[t[0]]));
+            let edge = |i| sub(packed[i], packed[t[0]]);
+            let (a, b) = (edge(t[1]), edge(t[2]));
             [
                 a[1] * b[2] - a[2] * b[1],
                 a[2] * b[0] - a[0] * b[2],
@@ -153,7 +163,9 @@ fn repair_normals(
         }
         inconsistent_surface = inconsistent(valid.len());
     }
-    if !inconsistent_surface && (!smooth || positive != tris.len()) {
+    // Winding and vertex-normal agreement are independent. Even mostly
+    // front-facing triangles can have bad normals on simplified LODs.
+    if !repair_inconsistent && positive != tris.len() {
         return;
     }
     let mut sums = vec![[0f32; 3]; p.len()];
@@ -346,7 +358,7 @@ fn opposing_faces_keep_both_sides_and_vertex_attributes() {
     faces.extend([1, 1, 2]);
     g.indices = NdArray::from_u16(vec![9, 3], &faces);
     let original = g.vertices.clone();
-    repair_surface(&mut g, false, &mut ConversionReport::default(), "panel");
+    repair_surface(&mut g, &mut ConversionReport::default(), "panel");
     let t = tris_of(&g.indices);
     assert_eq!(t.len(), 8);
     assert_eq!(g.vertices.count(), 6);
@@ -364,8 +376,34 @@ fn opposing_faces_keep_both_sides_and_vertex_attributes() {
         assert!(pair[1].iter().all(|&i| n[i][2] == -1.));
     }
     let mut report = ConversionReport::default();
-    repair_surface(&mut g, false, &mut report, "panel");
+    repair_surface(&mut g, &mut report, "panel");
     assert!(report.items.is_empty());
+}
+
+#[test]
+fn source_normal_scale_does_not_mask_bad_directions() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.indices = NdArray::from_u16(vec![8, 3], &[0, 1, 2].repeat(8));
+    for scale in [0.25, 1., 100.] {
+        g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0.8 * scale, 0., 0.4 * scale].repeat(3)));
+        repair_surface(&mut g, &mut ConversionReport::default(), "scaled");
+        assert_eq!(g.vertices.normals.as_ref().unwrap().to_f32(), [0., 0., 1.].repeat(3));
+    }
+}
+
+#[test]
+fn low_normal_agreement_is_repaired_even_when_most_faces_wind_correctly() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0.8660254, 0., 0.5].repeat(3)));
+    let mut faces = [0, 1, 2].repeat(8);
+    faces.extend_from_slice(&[0, 2, 1]);
+    g.indices = NdArray::from_u16(vec![9, 3], &faces);
+    let original = g.indices.clone();
+    repair_surface(&mut g, &mut ConversionReport::default(), "simplified");
+    assert_eq!(g.indices, original);
+    assert_eq!(g.vertices.normals.unwrap().to_f32(), [0., 0., 1.].repeat(3));
 }
 
 #[test]
@@ -376,11 +414,11 @@ fn reversed_normals_are_repaired_without_reversing_the_faces() {
     let mut faces = [0, 1, 2].repeat(8);
     faces.extend_from_slice(&[0, 1, 1]);
     g.indices = NdArray::from_u16(vec![9, 3], &faces);
-    repair_surface(&mut g, false, &mut ConversionReport::default(), "mesh");
+    repair_surface(&mut g, &mut ConversionReport::default(), "mesh");
     assert_eq!(tris_of(&g.indices), vec![[0, 1, 2]; 8]);
     assert_eq!(g.vertices.normals.as_ref().unwrap().as_f64_vec(), [0., 0., 1.].repeat(3));
     let mut report = ConversionReport::default();
-    repair_surface(&mut g, false, &mut report, "mesh");
+    repair_surface(&mut g, &mut report, "mesh");
     assert!(report.items.is_empty());
 }
 
