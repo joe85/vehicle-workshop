@@ -515,6 +515,15 @@ mod tests {
     }
 
     #[test]
+    fn add_accepts_plus_but_rejects_duplicates() {
+        let mut assets = Assets::default();
+        assets.add("blista2+hi.ytd".into(), b"tex".to_vec()).unwrap();
+        assert!(assets
+            .add("blista2+hi.ytd".into(), b"dup".to_vec())
+            .is_err());
+    }
+
+    #[test]
     fn selection_is_deferred_and_keeps_lods_and_shared_assets() {
         let dir = pack(&[
             ("A.yft", b"a"),
