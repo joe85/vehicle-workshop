@@ -136,3 +136,68 @@ export function Updates({updates,busy,queued,run}:Props) {
     </dialog>}
   </article>
 }
+
+type ViseRelease = {version:string; digest:string}
+type ViseProps = Pick<Props,"busy"|"queued"|"run"> & {
+  folder?:string|null
+  detected:boolean
+  current?:string|null
+  refresh:()=>Promise<unknown>
+  openSetup:()=>void
+}
+
+export function ViseUpdates({folder,detected,current,busy,queued,run,refresh,openSetup}:ViseProps){
+  const [available,setAvailable]=useState<ViseRelease|null>()
+  const [checking,setChecking]=useState(false)
+  const [error,setError]=useState("")
+  const [installing,setInstalling]=useState(false)
+  const [attempt,retry]=useState(0)
+  useEffect(()=>{
+    if(!detected||!current)return
+    let active=true
+    setChecking(true)
+    setAvailable(undefined)
+    setError("")
+    invoke<ViseRelease|null>("check_vise_update",{current})
+      .then(result=>{if(active)setAvailable(result)})
+      .catch(e=>{if(active)setError(String(e))})
+      .finally(()=>{if(active)setChecking(false)})
+    return ()=>{active=false}
+  },[current,detected,attempt])
+
+  function upgrade(){
+    if(!available||!folder||!current)return
+    void run("Upgrading VISE…",async()=>{
+      setInstalling(true)
+      try{
+        await invoke("install_vise",{folder,upgrade:{current,...available}})
+      }finally{
+        setInstalling(false)
+        await refresh()
+      }
+    },setError)
+  }
+
+  return <article className="updates">
+    <h3>Runner and VISE</h3>
+    <p role="status">
+      {!folder?"Runner folder needed":!detected?"VISE or vise-vfs unavailable":
+       !current?"VISE detected. Workshop couldn’t verify its version. Use the official VISE installer to update this copy.":
+       installing?"Downloading and verifying VISE…":
+       checking?"Checking for VISE updates…":
+       available?"VISE v"+available.version+" is available.":
+       available===null?"VISE is up to date.":"Couldn’t check for VISE updates."}
+      {detected&&current&&<small>Installed version: <span>v{current}</span></small>}
+      {available&&!installing&&<small>{queued?"Wait for the queue to finish before upgrading.":"Close GTA VI before upgrading. Your current menu selection will be kept."}</small>}
+    </p>
+    {folder&&<code>{folder}</code>}
+    {error&&<p role="alert">{error}</p>}
+    <div className="updateButtons">
+      <button className="outline" disabled={busy} onClick={openSetup}>Open setup</button>
+      {detected&&current&&<button className="outline" disabled={busy||checking}
+        onClick={()=>retry(n=>n+1)}><RefreshCw size={17} className={checking?"spin":""}/>Check for VISE updates</button>}
+      {available&&<button className="setupPrimary" disabled={busy||checking||queued}
+        onClick={upgrade}><Download size={17}/>Upgrade to v{available.version}</button>}
+    </div>
+  </article>
+}

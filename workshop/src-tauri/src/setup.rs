@@ -1,4 +1,5 @@
-use super::{data, err, launcher, Result};
+use super::{data, err, launcher, updates, Result};
+use semver::Version;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -6,8 +7,63 @@ use std::{
     process::Command,
 };
 
-const BUNDLE: &str = "VISE-Runner-Bundle-0.9.1-windows-x64";
-const SHA256: &str = "22237d6acde43eb4e04fc2fcad8d23ce2191569620d764fead37f52ffe84a0b9";
+const VISE_API: &str = "https://api.github.com/repos/letilav0/VISE/releases/latest";
+const MANIFEST: &str = ".vise-install-manifest.json";
+
+#[derive(serde::Deserialize)]
+struct Manifest {
+    schema: String,
+    bundle_name: String,
+    trainer_menu: String,
+}
+
+fn installed(folder: &Path) -> Option<(Version, String)> {
+    let text = fs::read_to_string(folder.join(MANIFEST)).ok()?;
+    let record: Manifest = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    if record.schema != "vise.installer_manifest.v1"
+        || !matches!(record.trainer_menu.as_str(), "vise" | "kerosene" | "kerosene-only" | "none")
+    {
+        return None;
+    }
+    let version = record.bundle_name.strip_prefix("VISE-Runner-Bundle-")?
+        .strip_suffix("-windows-x64")?;
+    Some((Version::parse(version).ok()?, record.trainer_menu))
+}
+
+pub(super) fn vise_version(folder: &Path) -> Option<String> {
+    installed(folder).map(|(version, _)| version.to_string())
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct ViseRelease {
+    version: String,
+    digest: String,
+    #[serde(skip)]
+    size: u64,
+}
+
+fn bundle(version: &str) -> String {
+    format!("VISE-Runner-Bundle-{version}-windows-x64")
+}
+
+fn resolve(release: updates::Release, current: Option<&Version>) -> Result<Option<ViseRelease>> {
+    let version = release.version()?;
+    if current.is_some_and(|v| version.cmp_precedence(v).is_le()) {
+        return Ok(None);
+    }
+    let version = version.to_string();
+    let zip = format!("{}.zip", bundle(&version));
+    let (digest, size) = release.asset(&zip, 100_000_000)?;
+    Ok(Some(ViseRelease { version, digest, size }))
+}
+
+#[tauri::command]
+pub(super) async fn check_vise_update(current: String) -> Result<Option<ViseRelease>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let version = Version::parse(&current).map_err(err)?;
+        resolve(updates::latest_release(VISE_API)?, Some(&version))
+    }).await.map_err(err)?
+}
 
 fn valid(folder: &Path) -> bool {
     folder.is_absolute()
@@ -140,7 +196,7 @@ fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> R
     let plugins = folder.join("plugins");
     launcher::plain(&plugins).map_err(err)?;
     if plugin == Plugin::Browser && !plugins.join("vise-menu.asi").is_file() {
-        return Err("Install VISE 0.9.1 with the VISE menu first.".into());
+        return Err("Install VISE with the VISE menu first.".into());
     }
     let dest = plugins.join(plugin.name());
     if dest.try_exists().map_err(err)? {
@@ -192,13 +248,13 @@ pub(super) fn flight_plugin(dir: &Path, root: &Path, vehicle: Option<&str>) -> O
     attempt().err().map(|e| format!("Vehicle installation succeeded. {e} Go to Settings → Open setup to install or update the VTOL switch."))
 }
 
-fn unpack(file: &Path, out: &Path) -> Result<PathBuf> {
+fn unpack(file: &Path, out: &Path, release: &ViseRelease) -> Result<PathBuf> {
     let bytes = fs::read(file).map_err(err)?;
-    if Sha256::digest(&bytes)
+    if bytes.len() as u64 != release.size || Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
-        != SHA256
+        != release.digest
     {
         return Err("VISE download failed checksum verification. Nothing was installed.".into());
     }
@@ -206,7 +262,7 @@ fn unpack(file: &Path, out: &Path) -> Result<PathBuf> {
         .map_err(err)?
         .extract(out)
         .map_err(err)?;
-    let root = out.join(BUNDLE);
+    let root = out.join(bundle(&release.version));
     if !root.join("Install-VISE.cmd").is_file() {
         return Err("Missing VISE installer.".into());
     }
@@ -225,9 +281,27 @@ pub(super) fn system(program: &str) -> Result<Command> {
     }
     Ok(cmd)
 }
-fn check_target(dir: &Path, folder: &Path) -> Result<()> {
+#[derive(serde::Deserialize)]
+pub(super) struct Upgrade {
+    current: String,
+    version: String,
+    digest: String,
+}
+
+fn check_target(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Result<(Option<Version>, String)> {
     if runner(dir).as_deref() != Some(folder) || !valid(folder) {
         return Err("Runner folder changed. Select the runner folder again.".into());
+    }
+    if let Some(request) = upgrade {
+        let (version, menu) = installed(folder)
+            .ok_or("Unknown VISE installation. Use the official installer to repair it.")?;
+        if version.to_string() != request.current || launcher::vehicles(folder).is_err()
+            || !folder.join("xinput1_4.dll").is_file() || folder.join("xinput1_4.dll.off").exists()
+        {
+            return Err("VISE changed or is disabled. Refresh setup before upgrading.".into());
+        }
+        launcher::ensure_game_closed().map_err(err)?;
+        return Ok((Some(version), menu));
     }
     if launcher::vehicles(folder).is_ok() {
         return Err("VISE is already installed. Refresh setup.".into());
@@ -235,7 +309,7 @@ fn check_target(dir: &Path, folder: &Path) -> Result<()> {
     if [
         "vise_core.dll",
         "plugins/vise-vfs.asi",
-        ".vise-install-manifest.json",
+        MANIFEST,
         "xinput1_4.dll.off",
     ]
     .iter()
@@ -243,61 +317,56 @@ fn check_target(dir: &Path, folder: &Path) -> Result<()> {
     {
         return Err("An incomplete or disabled VISE installation was found. Repair it with the official installer, then check again.".into());
     }
-    launcher::ensure_game_closed().map_err(err)
+    launcher::ensure_game_closed().map_err(err)?;
+    Ok((None, "vise".into()))
 }
+
 #[tauri::command]
-pub(super) async fn install_vise(app: tauri::AppHandle, folder: PathBuf) -> Result<()> {
+pub(super) async fn install_vise(app: tauri::AppHandle, folder: PathBuf, upgrade: Option<Upgrade>) -> Result<()> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        download_install(&dir, &folder)?;
+        let _guard = updates::install_lock()?;
+        download_install(&dir, &folder, upgrade.as_ref())?;
+        if upgrade.is_some() {
+            return Ok(());
+        }
         install(&dir, &folder, Plugin::Vtol, false)
             .map_err(|e| format!("VISE installed, but the VTOL switch could not be installed. {e}"))
     })
     .await
     .map_err(err)?
 }
-fn download_install(dir: &Path, folder: &Path) -> Result<()> {
-    check_target(dir, folder)?;
+
+fn download_install(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Result<()> {
+    let target = check_target(dir, folder, upgrade)?;
+    // Resolve again at click time. Only GitHub supplies the version, URL components and digest.
+    let release = resolve(updates::latest_release(VISE_API)?, target.0.as_ref())?
+        .ok_or("No newer stable VISE release is available. Check again.")?;
+    if upgrade.is_some_and(|u| u.version != release.version || u.digest != release.digest) {
+        return Err("The VISE release changed. Check for updates again.".into());
+    }
     let tmp = tempfile::tempdir().map_err(err)?;
     let zip = tmp.path().join("vise.zip");
-    let url = format!("https://github.com/letilav0/VISE/releases/download/v0.9.1/{BUNDLE}.zip");
-    let download = system("curl.exe")?
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "180",
-            "--max-filesize",
-            "100000000",
-            "--output",
-        ])
-        .arg(&zip)
-        .arg(url)
-        .output()
-        .map_err(err)?;
-    if !download.status.success() {
-        return Err(format!(
-            "VISE download failed. {}",
-            String::from_utf8_lossy(&download.stderr)
-        ));
+    let url = format!("https://github.com/letilav0/VISE/releases/download/v{}/{}.zip",
+        release.version, bundle(&release.version));
+    updates::download(&url, &zip, release.size, 180)?;
+    let bundle = unpack(&zip, tmp.path(), &release)?;
+    if check_target(dir, folder, upgrade)? != target || super::jobs::busy()? {
+        return Err("Setup changed or the queue is active. Try again after it finishes.".into());
     }
-    let bundle = unpack(&zip, tmp.path())?;
-    check_target(dir, folder)?;
+    run_installer(&bundle, folder, &release.version, &target.1)
+}
+
+fn run_installer(bundle: &Path, folder: &Path, version: &str, menu: &str) -> Result<()> {
     // Keep the command fixed. Expand the picker path once inside quotes, with delayed expansion off.
     let mut cmd = system("cmd.exe")?;
-    cmd.current_dir(bundle).env("WORKSHOP_VODKA_DIR", folder);
+    cmd.current_dir(bundle).env("WORKSHOP_VODKA_DIR", folder)
+        .env("WORKSHOP_VISE_MENU", menu);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.raw_arg(
-            r#"/d /v:off /c .\Install-VISE.cmd /install "%WORKSHOP_VODKA_DIR%" -Menu vise"#,
+            r#"/d /v:off /c .\Install-VISE.cmd /install "%WORKSHOP_VODKA_DIR%" -Menu "%WORKSHOP_VISE_MENU%""#,
         );
     }
     #[cfg(not(windows))]
@@ -305,6 +374,8 @@ fn download_install(dir: &Path, folder: &Path) -> Result<()> {
     let result = cmd.output().map_err(err)?;
     if !result.status.success()
         || launcher::vehicles(folder).is_err()
+        || !installed(folder).is_some_and(|(v, m)| v.to_string() == version && m == menu)
+        || (matches!(menu, "vise" | "kerosene") && !folder.join("plugins/vise-menu.asi").is_file())
         || !folder.join("xinput1_4.dll").is_file()
     {
         let log = format!(
@@ -343,7 +414,7 @@ mod tests {
             fs::write(dir.join(file), "").unwrap()
         }
         assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
-        assert!(check_target(dir, dir).is_err());
+        assert!(check_target(dir, dir, None).is_err());
     }
     #[test]
     fn browser_requires_vise_menu_and_preserves_existing_plugins() {
@@ -483,18 +554,56 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let file = t.path().join("test.zip");
         fs::write(&file, b"modified").unwrap();
-        assert!(unpack(&file, t.path()).unwrap_err().contains("checksum"));
-        assert!(!t.path().join(BUNDLE).exists());
+        let release = ViseRelease { version: "1.0.0".into(), digest: "00".repeat(32), size: 8 };
+        assert!(unpack(&file, t.path(), &release).unwrap_err().contains("checksum"));
+        assert!(!t.path().join(bundle(&release.version)).exists());
     }
+
     #[test]
-    #[ignore = "requires WORKSHOP_VISE_ZIP"]
+    fn only_newer_stable_windows_runner_bundles_with_digests() {
+        let current = Version::new(0, 9, 9);
+        let mut json = serde_json::json!({
+            "tag_name":"v0.9.10", "draft":false, "prerelease":false,
+            "assets":[{"name":"VISE-Runner-Bundle-0.9.10-windows-x64.zip",
+                "size":42, "digest":format!("sha256:{}", "ab".repeat(32))}]
+        });
+        let parse = |j: &serde_json::Value| serde_json::from_value(j.clone()).unwrap();
+        assert_eq!(resolve(parse(&json), None).unwrap().unwrap().version, "0.9.10");
+        assert!(resolve(parse(&json), Some(&current)).unwrap().is_some());
+        for v in [Version::new(0,9,10),Version::new(1,0,0)] {
+            assert!(resolve(parse(&json), Some(&v)).unwrap().is_none());
+        }
+        for prop in ["draft","prerelease"] {
+            json[prop] = true.into();
+            assert!(resolve(parse(&json), None).is_err());
+            json[prop] = false.into();
+        }
+        json["assets"][0]["digest"] = serde_json::Value::Null;
+        assert!(resolve(parse(&json), None).is_err());
+        json["assets"][0]["digest"] = format!("sha256:{}", "ab".repeat(32)).into();
+        json["assets"][0]["name"] = "VISE-Developer-SDK-0.9.10-windows-x64.zip".into();
+        assert!(resolve(parse(&json), None).is_err());
+    }
+
+    #[test]
+    fn reads_installed_bundle_and_validates_menu() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join(MANIFEST);
+        let mut value = serde_json::json!({"schema":"vise.installer_manifest.v1",
+            "bundle_name":"VISE-Runner-Bundle-0.9.9-windows-x64","trainer_menu":"kerosene"});
+        fs::write(&file, format!("\u{feff}{value}")).unwrap();
+        assert_eq!(installed(tmp.path()), Some((Version::new(0,9,9),"kerosene".into())));
+        value["trainer_menu"] = "unknown".into();
+        fs::write(&file, value.to_string()).unwrap();
+        assert!(installed(tmp.path()).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_VISE_ZIP matching the latest official release"]
     fn verifies_official_archive() {
         let t = tempfile::tempdir().unwrap();
-        unpack(
-            Path::new(&std::env::var_os("WORKSHOP_VISE_ZIP").unwrap()),
-            t.path(),
-        )
-        .unwrap();
+        let release = resolve(updates::latest_release(VISE_API).unwrap(), None).unwrap().unwrap();
+        unpack(Path::new(&std::env::var_os("WORKSHOP_VISE_ZIP").unwrap()), t.path(), &release).unwrap();
     }
 
     #[cfg(windows)]
@@ -506,8 +615,41 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("vodka.exe"), b"test").unwrap();
         fs::write(tmp.path().join("runner-path.txt"), folder.to_str().unwrap()).unwrap();
-        download_install(tmp.path(), &folder).unwrap();
+        download_install(tmp.path(), &folder, None).unwrap();
         assert!(folder.join("plugins/vise-menu.asi").is_file());
         assert!(target(tmp.path()).is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an older official WORKSHOP_VISE_PREVIOUS_ZIP and GitHub access"]
+    fn upgrade_in_disposable_folder() -> Result<()> {
+        let old = PathBuf::from(std::env::var_os("WORKSHOP_VISE_PREVIOUS_ZIP").unwrap());
+        let name = old.file_name().unwrap().to_str().unwrap();
+        let v = name.strip_prefix("VISE-Runner-Bundle-")
+            .and_then(|s| s.strip_suffix("-windows-x64.zip"))
+            .and_then(|s| Version::parse(s).ok()).unwrap();
+        let url = format!("https://api.github.com/repos/letilav0/VISE/releases/tags/v{v}");
+        let previous = resolve(updates::latest_release(&url)?, None)?.unwrap();
+        let tmp = tempfile::tempdir().map_err(err)?;
+        let folder = tmp.path().join("Test Runner & Mods");
+        fs::create_dir(&folder).map_err(err)?;
+        fs::write(folder.join("vodka.exe"), b"test").map_err(err)?;
+        fs::write(tmp.path().join("runner-path.txt"), folder.to_str().unwrap()).map_err(err)?;
+        let root = unpack(&old, tmp.path(), &previous)?;
+        run_installer(&root, &folder, &previous.version, "vise")?;
+        let plugin = folder.join("plugins/workshop-vtol.asi");
+        let vehicle = folder.join("mods/stream/vehicles/example/rvr-package.ini");
+        fs::create_dir_all(vehicle.parent().unwrap()).map_err(err)?;
+        fs::write(&plugin, b"test plugin").map_err(err)?;
+        fs::write(&vehicle, b"test vehicle").map_err(err)?;
+        let latest = resolve(updates::latest_release(VISE_API)?, Some(&v))?.unwrap();
+        let request = Upgrade { current: v.to_string(), version: latest.version, digest: latest.digest };
+        download_install(tmp.path(), &folder, Some(&request))?;
+        assert_eq!(vise_version(&folder), Some(request.version.clone()));
+        assert!(check_target(tmp.path(), &folder, Some(&request)).is_err());
+        assert_eq!(fs::read(plugin).unwrap(), b"test plugin");
+        assert_eq!(fs::read(vehicle).unwrap(), b"test vehicle");
+        Ok(())
     }
 }

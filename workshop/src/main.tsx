@@ -7,7 +7,7 @@ import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutG
 import { SlidersHorizontal } from "lucide-react"
 import { TuneCar, type Tune } from "./TuneCar"
 import { Stock, stockCategories } from "./Stock"
-import { Updates, useUpdates, installedVersion } from "./Updates"
+import { Updates, ViseUpdates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
 import { RebuildAll } from "./RebuildAll"
 import "./style.css"
@@ -16,7 +16,7 @@ import { Gallery, views, type Angle } from "./Gallery"
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
-type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
 type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
@@ -655,10 +655,10 @@ function Workshop(){
     </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
       <h2>Settings</h2>
       <Updates updates={updates} busy={!!busy} queued={queue.length>0} run={run}/>
-      <article><h3>Runner and VISE</h3><p>{data?.runner?data.launcher?"VISE detected":"VISE unavailable":"Runner folder needed"}</p>
-        <code>{data?.runner}</code>
-        <button className="outline" disabled={!!busy} onClick={()=>{setSetupError("");welcome.current?.showModal()}}>Open setup</button>
-      </article>
+      <ViseUpdates key={JSON.stringify([data?.runner,data?.launcher,data?.vise_version])}
+        folder={data?.runner} detected={!!data?.launcher} current={data?.vise_version}
+        busy={!!busy} queued={queue.length>0} run={run} refresh={refresh}
+        openSetup={()=>{setSetupError("");welcome.current?.showModal()}}/>
       <article><h3>GTA VI game files</h3><p>Workshop reads local registration data from GTA VI 1.0.2.1.</p>
         <button className="outline" disabled={!!busy} onClick={()=>run("Choosing game",async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>Choose game folder</button></article>
       <article><h3>Conversion</h3><p>VISE packaging {data?.packaging?"available":"unavailable"} · Gallery rendering {data?.previews?"available":"unavailable"}</p></article>
@@ -871,7 +871,7 @@ function Workshop(){
         </div>
         {data.manual&&<p>Workshop will use this folder. Select the same runner in your launcher.</p>}
         {data.runner&&<>
-          <div className="setupLine"><strong>VISE</strong><span>{data.launcher?"Detected":"Setup needed"}</span></div>
+          <div className="setupLine"><strong>VISE</strong><span>{data.launcher?data.vise_version?"v"+data.vise_version:"Detected":"Setup needed"}</span></div>
           <p><strong>Required for vehicle streaming</strong> · Enable <strong>vise-vfs</strong> in VISE and keep it enabled when you play. Without it, GTA VI won't load your installed vehicles.</p>
           {data.launcher?<><p>{data.root===data.launcher?"Workshop found the VISE streaming plugin.":"A custom vehicles folder is active. Review it in Settings."}</p>
             <p>Close the game before installing or updating plugins.</p>
@@ -888,7 +888,7 @@ function Workshop(){
               </div>
             })}
           </>:<>
-            <p>Close the game. Workshop will download VISE 0.9.1 from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.</p>
+            <p>Close the game. Workshop will download the latest stable VISE release from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.</p>
             <button className="setupPrimary" disabled={!!busy} onClick={()=>setupAction("Installing VISE…","install_vise")}>Download &amp; install VISE</button>
           </>}
         </>}

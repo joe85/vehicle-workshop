@@ -19,7 +19,7 @@ const MAX_ZIP: u64 = 512 * 1024 * 1024;
 static INSTALL: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
-struct Release {
+pub(super) struct Release {
     tag_name: String,
     draft: bool,
     prerelease: bool,
@@ -42,7 +42,7 @@ pub struct Update {
     size: u64,
 }
 
-fn download(url: &str, file: &Path, limit: u64, timeout: u32) -> Result<()> {
+pub(super) fn download(url: &str, file: &Path, limit: u64, timeout: u32) -> Result<()> {
     let output = setup::system("curl.exe")?
         .args([
             "-q",
@@ -83,44 +83,53 @@ fn download(url: &str, file: &Path, limit: u64, timeout: u32) -> Result<()> {
     Ok(())
 }
 
-fn newer(release: Release, installed: &Version) -> Result<Option<Update>> {
-    let version = release
-        .tag_name
-        .strip_prefix('v')
-        .and_then(|s| Version::parse(s).ok())
-        .ok_or("Invalid release version.")?;
-    if release.draft || release.prerelease || !version.pre.is_empty() || !version.build.is_empty() {
-        return Err("Expected a stable Workshop release.".into());
+impl Release {
+    pub(super) fn version(&self) -> Result<Version> {
+        let version = self.tag_name.strip_prefix('v')
+            .and_then(|s| Version::parse(s).ok())
+            .ok_or("Invalid release version.")?;
+        if self.draft || self.prerelease || !version.pre.is_empty() || !version.build.is_empty() {
+            return Err("Expected a stable release.".into());
+        }
+        Ok(version)
     }
+
+    pub(super) fn asset(&self, name: &str, limit: u64) -> Result<(String, u64)> {
+        let asset = self.assets.iter()
+            .find(|a| a.name == name && (1..=limit).contains(&a.size))
+            .ok_or("This release has no compatible Windows ZIP. Try again later.")?;
+        let digest = asset.digest.as_deref()
+            .and_then(|s| s.strip_prefix("sha256:"))
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or("GitHub did not supply a SHA-256 digest for this release.")?;
+        Ok((digest.to_ascii_lowercase(), asset.size))
+    }
+}
+
+fn newer(release: Release, installed: &Version) -> Result<Option<Update>> {
+    let version = release.version()?;
     if version.cmp_precedence(installed).is_le() {
         return Ok(None);
     }
-    let asset = release
-        .assets
-        .into_iter()
-        .find(|a| a.name == ZIP && (1..=MAX_ZIP).contains(&a.size))
-        .ok_or("This release has no compatible Windows ZIP. Try again later.")?;
-    let digest = asset
-        .digest
-        .as_deref()
-        .and_then(|s| s.strip_prefix("sha256:"))
-        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("GitHub did not supply a SHA-256 digest for this release.")?;
+    let (digest, size) = release.asset(ZIP, MAX_ZIP)?;
     Ok(Some(Update {
         version: version.to_string(),
         notes: release.body.unwrap_or_default(),
-        digest: digest.to_ascii_lowercase(),
-        size: asset.size,
+        digest,
+        size,
     }))
 }
 
-fn latest(installed: &Version) -> Result<Option<Update>> {
+pub(super) fn latest_release(api: &str) -> Result<Release> {
     let tmp = tempfile::tempdir().map_err(err)?;
     let json = tmp.path().join("release.json");
-    download(API, &json, 2 * 1024 * 1024, 25)?;
-    let release = serde_json::from_slice(&fs::read(json).map_err(err)?)
-        .map_err(|_| "GitHub returned invalid release information.")?;
-    newer(release, installed)
+    download(api, &json, 2 * 1024 * 1024, 25)?;
+    serde_json::from_slice(&fs::read(json).map_err(err)?)
+        .map_err(|_| "GitHub returned invalid release information.".into())
+}
+
+fn latest(installed: &Version) -> Result<Option<Update>> {
+    newer(latest_release(API)?, installed)
 }
 
 #[tauri::command]
@@ -130,6 +139,14 @@ pub async fn check_update(app: tauri::AppHandle) -> Result<Option<Update>> {
         .map_err(err)?
 }
 
+pub(super) fn install_lock() -> Result<std::sync::MutexGuard<'static, ()>> {
+    let guard = INSTALL.try_lock().map_err(|_| "An update is already running.")?;
+    if jobs::busy()? {
+        return Err("Wait for the queue to finish before updating.".into());
+    }
+    Ok(guard)
+}
+
 pub fn installing() -> bool {
     INSTALL.try_lock().is_err()
 }
@@ -137,10 +154,7 @@ pub fn installing() -> bool {
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle, version: String, digest: String) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = INSTALL.try_lock().map_err(|_| "An update is already running.")?;
-        if jobs::busy()? {
-            return Err("Wait for the queue to finish before updating.".into());
-        }
+        let _guard = install_lock()?;
         let root = converter::portable_dir()
             .filter(|dir| std::env::current_exe().ok() == Some(dir.join(APP)))
             .ok_or("Use the complete extracted Windows release to install updates.")?;
