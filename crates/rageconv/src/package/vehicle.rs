@@ -59,10 +59,15 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
 // shortcut: fixed 0.08 m lateral gate; measured Gol front 0.139 m (skip) and
 // Voyage front/rear <=0.033 m (keep). Revisit when donors are matched on their
 // window rig instead of body class.
-fn skip_window_movers(windows: &[(String, f32)], movers: &[WindowMover]) -> Vec<String> {
+fn skip_window_movers(windows: &[(String, f32, bool)], movers: &[WindowMover]) -> Vec<String> {
     windows
         .iter()
-        .filter_map(|(window, x)| {
+        .filter_map(|(window, x, direct_door)| {
+            // A positioning joint between door and pane stores ~0 locally;
+            // its lateral distance is not comparable with the mover's.
+            if !direct_door {
+                return None;
+            }
             let mover = movers
                 .iter()
                 .find(|m| m.name.eq_ignore_ascii_case(&format!("{window}_mover")))?;
@@ -71,7 +76,7 @@ fn skip_window_movers(windows: &[(String, f32)], movers: &[WindowMover]) -> Vec<
         .collect()
 }
 
-fn source_windows(source: &Path, base: &str) -> Vec<(String, f32)> {
+fn source_windows(source: &Path, base: &str) -> Vec<(String, f32, bool)> {
     let hi = source.join(format!("{base}_hi.yft"));
     let path = if hi.is_file() { hi } else { source.join(format!("{base}.yft")) };
     let Ok(g5) = rageconv::gta5::read_yft(path) else { return vec![] };
@@ -83,8 +88,13 @@ fn source_windows(source: &Path, base: &str) -> Vec<(String, f32)> {
                 .iter()
                 .filter_map(|b| {
                     let name = b.name.to_ascii_lowercase();
-                    (name.starts_with("window_") && !name.ends_with("_mover"))
-                        .then(|| (name, b.translation.get_f64(0) as f32))
+                    (name.starts_with("window_") && !name.ends_with("_mover")).then(|| {
+                        let direct_door = b.parent >= 0
+                            && sk.bones.get(b.parent as usize).is_some_and(|p| {
+                                p.name.to_ascii_lowercase().starts_with("door_")
+                            });
+                        (name, b.translation.get_f64(0) as f32, direct_door)
+                    })
                 })
                 .collect()
         })
@@ -103,12 +113,16 @@ fn window_movers_skip_only_lateral_mismatches() {
         mover("window_rf_mover", 0.),
         mover("window_lr_mover", 0.),
         mover("window_rr_mover", 0.),
+        mover("window_locator_mover", 0.1138),
     ];
     let windows = [
-        ("window_lf".to_string(), 0.139),
-        ("window_rf".to_string(), 0.024),
-        ("window_lr".to_string(), 0.033),
-        ("window_rr".to_string(), 0.08),
+        ("window_lf".to_string(), 0.139, true),
+        ("window_rf".to_string(), 0.024, true),
+        ("window_lr".to_string(), 0.033, true),
+        ("window_rr".to_string(), 0.08, true),
+        // A positioning joint between door and pane stores ~0 locally but the
+        // pane is already correct; keeping its mover is the prior behavior.
+        ("window_locator".to_string(), 0.0, false),
     ];
     assert_eq!(
         skip_window_movers(&windows, &movers),

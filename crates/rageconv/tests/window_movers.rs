@@ -39,6 +39,14 @@ fn convert(
 #[ignore = "set BLISTA2_DIR to the extracted blista2 folder"]
 fn blista2_skips_incompatible_front_window_movers() {
     let dir = std::path::PathBuf::from(std::env::var_os("BLISTA2_DIR").unwrap());
+    // Positive control: without the skip set the derivation still creates both.
+    let control = convert(&dir, "blista2", &["blista.ytd", "blista2.ytd"], vec![]);
+    assert!(
+        control
+            .iter()
+            .any(|(_, r, _)| derived_mover(r, "window_lf") && derived_mover(r, "window_rf")),
+        "no mover derived without the skip set"
+    );
     let results = convert(
         &dir,
         "blista2",
@@ -69,10 +77,10 @@ fn voyage_keeps_all_window_movers() {
             "{level}: validation failed"
         );
     }
-    assert!(
-        results
-            .iter()
-            .any(|(_, r, _)| derived_mover(r, "window_lf")),
-        "no window_lf_mover derived"
-    );
+    for window in ["window_lf", "window_rf", "window_lr", "window_rr"] {
+        assert!(
+            results.iter().any(|(_, r, _)| derived_mover(r, window)),
+            "no {window}_mover derived"
+        );
+    }
 }
