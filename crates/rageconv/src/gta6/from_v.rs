@@ -1940,6 +1940,7 @@ pub fn materials_and_geometry(
                                     &stream_bones,
                                     &isolate,
                                     o.preserve_skin && m.skinned,
+                                    o.available_textures.as_ref(),
                                     report,
                                 )?;
                                 ng.extras.set("source_geometry", source_geometry as i64);
@@ -2101,6 +2102,7 @@ fn geometry_body(
     stream_bones: &[i64],
     isolate: &[i64],
     preserve: bool,
+    available: Option<&HashSet<String>>,
     report: &mut ConversionReport,
 ) -> Result<Geometry, String> {
     let mut g = g;
@@ -2138,14 +2140,9 @@ fn geometry_body(
         g.vertices = fill_missing(&g.vertices, &g.indices, h, report, &where_, None);
         if shaders[si as usize].name.as_deref() == Some("standard_vehicle_emissive_layer") {
             if let Some(mat) = shaders[si as usize].material.as_deref() {
-                // The embedding stage binds EmissiveTex to DiffuseTex after this pass.
-                let mut shared = mat.clone();
-                let eslot = shared.schema.param("EmissiveTex")?.slot.unwrap() as usize;
-                if shared.textures[eslot].is_none() {
-                    let diffuse = shared.texture("DiffuseTex")?.cloned();
-                    shared.textures[eslot] = diffuse;
-                }
-                if super::lamp_lenses::repair_shared_atlas_uv(&mut g.vertices, &shared)? {
+                if lamp_lenses::shared_atlas_uv_repair(&mut g.vertices, mat, |src| {
+                    available.is_some_and(|a| a.contains(src))
+                })? {
                     report.add(
                         "approximation",
                         "materials",
