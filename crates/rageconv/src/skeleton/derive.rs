@@ -1752,6 +1752,43 @@ mod axle_tests {
     }
 
     #[test]
+    fn motorcycle_steers_at_the_fork_without_moving_the_wheel() {
+        let bone = |name: &str, parent, height| Bone {
+            name: name.into(), parent,
+            translation: NdArray::from_f32(vec![3], &[0., 0., height]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            ..Default::default()
+        };
+        for bars_first in [false, true] {
+            let (top, child, fork) = if bars_first {
+                ("handlebars", "forks_u", 2)
+            } else {
+                ("forks_u", "handlebars", 1)
+            };
+            let rig = Skeleton { bones: vec![
+                bone("chassis", -1, 0.), bone(top, 0, 0.8), bone(child, 1, 0.1),
+                bone("forks_l", fork, -0.3), bone("wheel_lf", 3, -0.4),
+                bone("wheel_lr", 0, 0.1),
+            ], ..Default::default() };
+            let before = worlds_any(&rig.bones).unwrap();
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            let after = worlds_any(&out.bones).unwrap();
+            let parent = |i: usize| out.bones[i].parent as usize;
+            let bars = parent(fork as usize);
+            assert_eq!(out.bones[bars].name, "handlebars");
+            assert_eq!(out.bones[parent(bars)].name, "wheel_turn_lf");
+            assert_eq!(parent(4), 3);
+            assert_eq!(parent(3), fork as usize);
+            for i in 0..rig.bones.len() {
+                for (a, b) in before[i].iter().flatten().zip(after[i].iter().flatten()) {
+                    assert!((a - b).abs() < 1e-5, "{}", rig.bones[i].name);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn steering_pivot_preserves_scaled_wheel_and_hub_worlds() {
         let bone = |name: &str, parent, scale: [f32; 3]| Bone {
             name: name.into(), parent,

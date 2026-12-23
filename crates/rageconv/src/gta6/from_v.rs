@@ -410,6 +410,7 @@ pub struct PrepareOptions {
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
+    pub motorcycle: bool,
     pub door_hinges: bool,
     pub recover_physics: bool,
     pub group_draw_buckets: bool,
@@ -1865,10 +1866,8 @@ pub fn materials_and_geometry(
                                 g3.shader_index = cabin_variants[&si];
                                 g3.vertices.colors.clear();
                                 report.add("info", SUB, "Bound ceiling reflector to interiorlight");
-                            } else if shaders[g3.shader_index as usize]
-                                .extras
-                                .get("supplied_lamp_atlas")
-                                .is_some()
+                            } else if o.motorcycle
+                                && shaders[g3.shader_index as usize].extras.get("supplied_lamp_atlas").is_some()
                                 && shaders[g3.shader_index as usize].draw_bucket != 0
                             {
                                 let si = g3.shader_index;
