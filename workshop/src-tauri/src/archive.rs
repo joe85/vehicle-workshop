@@ -46,6 +46,7 @@ fn read_exact_size(reader: &mut dyn Read, size: u64) -> Result<Vec<u8>> {
 struct Assets {
     branch: Option<String>,
     files: BTreeMap<String, Vec<u8>>,
+    attachments: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     size: u64,
 }
 impl Assets {
@@ -60,6 +61,24 @@ impl Assets {
         self.files.insert(name, data);
         Ok(())
     }
+
+    fn add_attachment(&mut self, base: &str, name: String, data: Vec<u8>) -> Result<()> {
+        self.size += data.len() as u64;
+        let count = self.files.len() + self.attachments.values().map(BTreeMap::len).sum::<usize>();
+        if self.size > LIMIT || count >= MAX_FILES {
+            return Err("Too many extracted assets.".into());
+        }
+        let parts = self.attachments.entry(base.to_owned()).or_default();
+        if !safe(base)
+            || !safe(&name)
+            || self.files.contains_key(&name)
+            || parts.contains_key(&name)
+        {
+            return Err(format!("Unsafe or duplicate asset name — {name}"));
+        }
+        parts.insert(name, data);
+        Ok(())
+    }
 }
 
 fn model(file: &str) -> Option<&str> {
@@ -69,6 +88,13 @@ fn model(file: &str) -> Option<&str> {
             .or_else(|| stem.strip_suffix("_mid"))
             .unwrap_or(stem),
     )
+}
+
+// Inside a `<base>_mods.rpf` walk only that model's part YFTs belong to the vehicle.
+fn part(name: &str, base: &str) -> bool {
+    name.strip_suffix(".yft")
+        .and_then(|stem| stem.strip_prefix(base))
+        .is_some_and(|rest| rest.starts_with('_'))
 }
 
 // Scope identical metadata names to their source folder or top-level DLC.
@@ -163,6 +189,16 @@ impl Catalog {
                 }
             }
         }
+        for (file, bytes) in self
+            .groups
+            .values()
+            .filter_map(|group| group.attachments.get(name))
+            .flatten()
+        {
+            if files.insert(file.as_str(), bytes.as_slice()).is_some() {
+                return Err(format!("Ambiguous shared asset: {file}"));
+            }
+        }
         Ok(files)
     }
 
@@ -244,7 +280,8 @@ impl Import {
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
         if name.ends_with(".rpf") {
-            self.rpf(&data, 0).map_err(|e| format!("{name} — {e}"))?;
+            self.rpf_into(&data, 0, name.strip_suffix("_mods.rpf"))
+                .map_err(|e| format!("{name} — {e}"))?;
             if self
                 .addons
                 .groups
@@ -267,7 +304,12 @@ impl Import {
         }
     }
 
+    #[cfg(test)]
     fn rpf(&mut self, data: &[u8], depth: usize) -> Result<()> {
+        self.rpf_into(data, depth, None)
+    }
+
+    fn rpf_into(&mut self, data: &[u8], depth: usize, attach_to: Option<&str>) -> Result<()> {
         if depth > 6 {
             return Err("Too many nested RPF archives.".into());
         }
@@ -298,12 +340,11 @@ impl Import {
                 .position(|&b| b == 0)
                 .ok_or("Invalid RPF name.")?;
             let name = base(&String::from_utf8_lossy(&tail[..len]))?;
-            self.has_map |= name.ends_with(".ymap");
-            if !asset(&name) && !name.ends_with(".rpf") {
+            if attach_to.is_some_and(|base| !part(&name, base)) {
                 continue;
             }
-            // Optional tuning parts are separate vehicles as far as a flat YFT scan is concerned.
-            if name.ends_with("_mods.rpf") {
+            self.has_map |= name.ends_with(".ymap");
+            if !asset(&name) && !name.ends_with(".rpf") {
                 continue;
             }
             let resource = flags & 0x80000000 != 0;
@@ -347,7 +388,11 @@ impl Import {
                 raw
             };
             if name.ends_with(".rpf") {
-                self.rpf(bytes, depth + 1)
+                let (inner, attach) = match name.strip_suffix("_mods.rpf") {
+                    Some(base) => (bytes, Some(base)),
+                    None => (bytes, None),
+                };
+                self.rpf_into(inner, depth + 1, attach)
                     .map_err(|e| format!("{name} — {e}"))?;
             } else {
                 if bytes.len() as u64 > LIMIT - self.packed_bytes {
@@ -365,7 +410,10 @@ impl Import {
                     payload[8..12].copy_from_slice(&sys.to_le_bytes());
                     payload[12..16].copy_from_slice(&gfx.to_le_bytes());
                 }
-                self.packed.add(name, payload)?;
+                match attach_to {
+                    Some(base) => self.packed.add_attachment(base, name, payload)?,
+                    None => self.packed.add(name, payload)?,
+                }
             }
         }
         Ok(())
@@ -375,6 +423,15 @@ impl Import {
         self.addons.index()?;
         if !self.addons.models.is_empty() {
             return Ok(self.addons);
+        }
+        // A loose base still owns the shell kept in a top-level `<base>_mods.rpf`.
+        for (folder, assets) in std::mem::take(&mut self.addons.groups) {
+            let group = self.loose.groups.entry(folder).or_default();
+            for (base, parts) in assets.attachments {
+                for (name, data) in parts {
+                    group.add_attachment(&base, name, data)?;
+                }
+            }
         }
         self.loose.index()?;
         if self.loose.models.is_empty() {
@@ -595,6 +652,7 @@ mod tests {
         let name = extract(Path::new(&path), library.path()).unwrap();
         let folder = library.path().join(&name);
         println!("{name}: {} files", fs::read_dir(&folder).unwrap().count());
+        assert!(folder.join("voyage_roof.yft").is_file());
         for ext in ["yft", "ytd"] {
             let data = fs::read(folder.join(format!("{name}.{ext}"))).unwrap();
             assert!(data.starts_with(b"RSC7"));
@@ -614,6 +672,87 @@ mod tests {
         data.resize(512, 0);
         data.extend(payload);
         data
+    }
+
+    // Non-resource entries at the next free sector, mirroring container's rows.
+    fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut names = Vec::new();
+        let mut rows = Vec::new();
+        let mut sector = 1u32;
+        for (name, payload) in entries {
+            let at = names.len() as u32;
+            names.extend(name.as_bytes());
+            names.push(0);
+            for word in [at, sector << 8, payload.len() as u32, 0] {
+                rows.extend(word.to_le_bytes());
+            }
+            sector += (payload.len() as u32).div_ceil(512).max(1);
+        }
+        assert!(16 + rows.len() + names.len() <= 512);
+        let mut data = b"7FPR".to_vec();
+        for word in [entries.len() as u32, names.len() as u32, 0x4e45504f] {
+            data.extend(word.to_le_bytes());
+        }
+        data.extend(&rows);
+        data.extend(&names);
+        data.resize(512, 0);
+        for (_, payload) in entries {
+            data.extend(*payload);
+            if payload.len() % 512 != 0 {
+                data.resize(data.len() + 512 - payload.len() % 512, 0);
+            }
+        }
+        data
+    }
+
+    #[test]
+    fn mods_rpf_shell_is_imported_with_the_vehicle() {
+        let vehicles = archive(&[("voyage.yft", b"base"), ("voyage.ytd", b"tex")]);
+        let mods = archive(&[
+            ("voyage_roof.yft", b"shell"),
+            ("voyage_rollcage.yft", b"cage"),
+        ]);
+        let dlc = archive(&[("vehicles.rpf", &vehicles), ("voyage_mods.rpf", &mods)]);
+        let dir = pack(&[("addon/dlc.rpf", &dlc)]);
+        let library = dir.path().join("imports");
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["voyage"]);
+        catalog.publish(&library, vec!["voyage".into()]).unwrap();
+        let folder = library.join("voyage");
+        assert!(folder.join("voyage.yft").is_file());
+        assert!(folder.join("voyage_roof.yft").is_file());
+        assert!(folder.join("voyage_rollcage.yft").is_file());
+    }
+
+    #[test]
+    fn top_level_mods_rpf_is_imported_with_the_vehicle() {
+        let vehicles = archive(&[("voyage.yft", b"base")]);
+        let mods = archive(&[("voyage_roof.yft", b"shell")]);
+        let dir = pack(&[("vehicles.rpf", &vehicles), ("voyage_mods.rpf", &mods)]);
+        let library = dir.path().join("imports");
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["voyage"]);
+        catalog.publish(&library, vec!["voyage".into()]).unwrap();
+        assert!(library.join("voyage/voyage.yft").is_file());
+        assert!(library.join("voyage/voyage_roof.yft").is_file());
+    }
+
+    #[test]
+    fn loose_vehicle_keeps_a_top_level_mods_rpf_shell() {
+        let mods = archive(&[("voyage_roof.yft", b"shell")]);
+        let dir = pack(&[
+            ("voyage.yft", b"base"),
+            ("voyage.ytd", b"tex"),
+            ("voyage_mods.rpf", &mods),
+        ]);
+        let library = dir.path().join("imports");
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["voyage"]);
+        catalog.publish(&library, vec!["voyage".into()]).unwrap();
+        let folder = library.join("voyage");
+        for file in ["voyage.yft", "voyage.ytd", "voyage_roof.yft"] {
+            assert!(folder.join(file).is_file(), "{file}");
+        }
     }
 
     #[test]

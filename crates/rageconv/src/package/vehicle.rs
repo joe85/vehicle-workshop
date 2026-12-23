@@ -422,6 +422,8 @@ pub fn build(
         .transpose()?.unwrap_or_default();
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
+    options.shells = rageconv::convert::shell::find_shells(source, base)
+        .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.recover_physics = d.group.starts_with("cars_");

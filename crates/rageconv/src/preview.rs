@@ -586,7 +586,7 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
     out.finish()?;
     Ok(())
 }
-fn preview_fragment(source: &Path) -> Result<Fragment> {
+fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     // Match conversion before either renderer computes wheel contact or framing.
     if rageconv::convert::extras::restore_paired_lights(&mut fragment).is_some() {
@@ -600,6 +600,11 @@ fn preview_fragment(source: &Path) -> Result<Fragment> {
     }
     for extra in rageconv::convert::extras::omit_grounded_extras(&mut fragment, source)? {
         eprintln!("Omitted script extra below both tires: {extra}");
+    }
+    for shell in rageconv::convert::shell::find_shells(folder, model) {
+        if let Ok(part) = rageconv::gta5::read_yft(&shell) {
+            let _ = rageconv::convert::shell::merge_shell(&mut fragment, &part.fragment);
+        }
     }
     let mut report = ConversionReport::default();
     let drawable = &mut fragment.drawable;
@@ -625,8 +630,10 @@ fn preview_filters_grounded_bike_extras_before_rendering() {
     let hidden = rageconv::convert::extras::omit_grounded_extras(&mut expected, &path).unwrap();
     assert_eq!(hidden, ["extra_7"]);
     assert!(triangles(&expected) < original);
+    let folder = path.parent().unwrap_or(&path);
+    let model = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     assert_eq!(
-        triangles(&preview_fragment(&path).unwrap()),
+        triangles(&preview_fragment(&path, folder, model.trim_end_matches("_hi")).unwrap()),
         triangles(&expected)
     );
 }
@@ -642,7 +649,7 @@ pub fn run(folder: &Path) -> Result<()> {
     } else {
         folder.join(format!("{model}.yft"))
     };
-    let mut f = preview_fragment(&source)?;
+    let mut f = preview_fragment(&source, folder, model)?;
     let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
     let names: Vec<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();

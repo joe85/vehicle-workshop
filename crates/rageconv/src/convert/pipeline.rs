@@ -2,7 +2,7 @@
 use crate::ir::{ConversionReport, Fragment};
 use crate::value::{Dict, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const LEVEL_SUFFIXES: [&str; 3] = ["_hi", "_mid", "_lo"];
 pub const LEVEL_ORDER: [&str; 3] = ["_hi", "_mid", ""];
@@ -426,11 +426,12 @@ pub struct ConvertArgs {
     pub derived_bones: String,
     pub secondary_color: Option<[u8; 3]>,
     pub keep_unmapped_lods: bool,
+    pub shells: Vec<String>,
 }
 
 const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
 [--textures embedded] [--secondary-color RRGGBB] [--texture-binding {reference,object}] \
-[--group-draw-buckets] [--no-panel-bounds] \
+[--group-draw-buckets] [--no-panel-bounds] [--shell SHELL] \
 [--derived-bones {native,keep-hierarchy,off}] [--keep-unmapped-lods] sources [sources ...]";
 
 fn parse_rgb(text: &str) -> Result<[u8; 3], String> {
@@ -490,6 +491,7 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
             "--door-hinges" => a.door_hinges = true,
             "--no-panel-bounds" => a.no_panel_bounds = true,
             "--keep-unmapped-lods" => a.keep_unmapped_lods = true,
+            "--shell" => a.shells.push(value("--shell")?),
             "--textures" => {
                 a.textures = choice("--textures", &value("--textures")?, &["pack", "embedded"])?
             }
@@ -529,6 +531,29 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
     }
     a.out = out.ok_or("the following arguments are required: -o/--out")?;
     Ok(a)
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::parse_convert_args;
+
+    #[test]
+    fn shell_option_is_repeatable() {
+        let a = parse_convert_args(&[
+            "a.yft".into(), "--name".into(), "a_gta5".into(), "-o".into(), "out".into(),
+            "--shell".into(), "s1.yft".into(), "--shell".into(), "s2.yft".into(),
+        ]).unwrap();
+        assert_eq!(a.shells, ["s1.yft", "s2.yft"]);
+    }
+
+    #[test]
+    fn shell_option_accepts_equals_form() {
+        let a = parse_convert_args(&[
+            "a.yft".into(), "--name".into(), "a_gta5".into(), "-o".into(), "out".into(),
+            "--shell=s3.yft".into(),
+        ]).unwrap();
+        assert_eq!(a.shells, ["s3.yft"]);
+    }
 }
 
 /// CLI entry point: `rageconv convert ...`. Exit codes follow the Python CLI: 0 validation PASS, 1 FAIL or
@@ -598,6 +623,7 @@ pub struct ConvertOptions {
     pub texture_binding: Option<String>,
     pub derived_bones: String,
     pub secondary_color: Option<[u8; 3]>,
+    pub shells: Vec<PathBuf>,
 }
 
 impl Default for ConvertOptions {
@@ -623,6 +649,7 @@ impl Default for ConvertOptions {
             texture_binding: None,
             derived_bones: "native".into(),
             secondary_color: None,
+            shells: vec![],
         }
     }
 }
@@ -812,6 +839,47 @@ fn convert_level(
     for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
         report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
     }
+    let mut extra_shader_records = vec![];
+    for shell in &o.shells {
+        let part = match crate::gta5::read_yft(shell) {
+            Ok(part) => part,
+            Err(e) => {
+                report.add("unsupported", "geometry", format!("{}: {e}", shell.display()));
+                continue;
+            }
+        };
+        let group = match crate::materials::shadergroup::gta5_fragment_shader_group(
+            &part.rsc.r#virtual,
+            &part.rsc.physical,
+        ) {
+            Ok(group) => group,
+            Err(e) => {
+                report.add("unsupported", "geometry",
+                    format!("{}: shader group: {e:?}", shell.display()));
+                continue;
+            }
+        };
+        let parsed = part.fragment.drawable.shaders.len();
+        if group.shaders.len() != parsed {
+            report.add("unsupported", "geometry",
+                format!("{}: {} shader records for {parsed} parsed shaders; shell not attached",
+                    shell.display(), group.shaders.len()));
+            continue;
+        }
+        match crate::convert::shell::merge_shell(&mut g5.fragment, &part.fragment) {
+            Ok(s) if s.geometries > 0 => {
+                report.add("approximation", "geometry",
+                    format!("attached {}: {} geometries, {} triangles ({} coincident skipped)",
+                        shell.display(), s.geometries, s.triangles, s.skipped));
+                report.add("info", "geometry",
+                    format!("carried {} shader records from {}", group.shaders.len(), shell.display()));
+                extra_shader_records.extend(group.shaders);
+            }
+            Ok(s) => report.add("info", "geometry",
+                format!("{}: no shell geometry attached ({} coincident)", shell.display(), s.skipped)),
+            Err(e) => report.add("unsupported", "geometry", format!("{}: {e}", shell.display())),
+        }
+    }
     let t = Instant::now();
     let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
     // Match gallery precedence. A YTD overrides a same-named drawable texture.
@@ -992,6 +1060,7 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        extra_shader_records,
     };
     let mut frag = crate::gta6::from_v::prepare_level(&g5, &mut report, &popts, &mut levels.rig)?;
     for tx in std::mem::take(&mut frag.drawable.embedded_textures) {
@@ -1376,6 +1445,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         texture_binding: a.texture_binding.clone(),
         derived_bones: a.derived_bones.clone(),
         secondary_color: a.secondary_color,
+        shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
     };
     if a.levels || a.sources.len() > 1 {
