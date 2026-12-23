@@ -313,6 +313,9 @@ pub(super) fn select(
                 score += 1.
             }
         } else {
+            if kind == 7 && !get("layout").is_empty() && u(r, 256) == j(get("layout")) {
+                score += 1.
+            }
             // The current registration set has sports cars but no supercars.
             // Keep scoring compatible skeletons within the nearest class.
             if class == u(r, 568)
@@ -335,10 +338,26 @@ pub(super) fn select(
             best = Some(candidate)
         }
     }
-    let template = match best {
-        Some((_, _, _, t)) => t,
-        None if kind == 0 && !tank => "banshee".into(),
-        _ => return Err(format!("No compatible {ty} profile").into()),
+    let template = if let Ok(forced) = std::env::var("RAGECONV_TEMPLATE") {
+        let forced = forced.trim().to_string();
+        if !forced.is_empty() {
+            if !layouts.contains_key(&forced) {
+                return Err(format!("Unknown RAGECONV_TEMPLATE '{forced}'").into());
+            }
+            forced
+        } else {
+            match best {
+                Some((_, _, _, t)) => t,
+                None if kind == 0 && !tank => "banshee".into(),
+                _ => return Err(format!("No compatible {ty} profile").into()),
+            }
+        }
+    } else {
+        match best {
+            Some((_, _, _, t)) => t,
+            None if kind == 0 && !tank => "banshee".into(),
+            _ => return Err(format!("No compatible {ty} profile").into()),
+        }
     };
     // Sample the most detailed source once, even when lower levels omit the headliner.
     let cabin = if layouts[&template].group.starts_with("cars_") {

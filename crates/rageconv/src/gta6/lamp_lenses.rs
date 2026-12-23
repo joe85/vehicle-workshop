@@ -267,7 +267,7 @@ pub(super) fn record_lamp_inputs(
     Ok(())
 }
 
-fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Result<Shader, String> {
+pub(crate) fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Result<Shader, String> {
     let mut variant = sh.clone();
     let mat = variant
         .material

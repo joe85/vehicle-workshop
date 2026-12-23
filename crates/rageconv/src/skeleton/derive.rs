@@ -1081,25 +1081,57 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         let steered = STEERED.contains(&c);
         let turn = format!("wheel_turn_{c}");
         let mut has_turn = false;
+        let mut bike_steered = false;
         if steered {
-            if let Some(wp) = &wparent {
-                has_turn = add(&mut plan, &turn, wp, worlds[wi], "wheel_turn",
-                    &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
-                    vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
-                    vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
-                          that rig geometry has no GTA V source, so it is not reproduced".into()]);
-                if has_turn && mode == "native" {
-                    plan.reparented.push((bones[wi].name.clone(), wp.clone(), turn.clone()));
-                    if let Some(h) = hi {
-                        plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), turn.clone()));
-                        hparent = Some(turn.clone());
+            if c == "lf" && lookup(&idx, "wheel_rf").is_none() {
+                if let Some(fi) = lookup(&idx, "forks_u") {
+                    let hb = lookup(&idx, "handlebars");
+                    let (top, hb_under_forks) = match hb {
+                        Some(hi) if bones[fi].parent == hi as i64 => (hi, false),
+                        Some(hi) if bones[hi].parent == fi as i64 => (fi, true),
+                        _ => (fi, false),
+                    };
+                    let fork_parent = if bones[top].parent >= 0 {
+                        bones[bones[top].parent as usize].name.clone()
+                    } else {
+                        "chassis".into()
+                    };
+                    has_turn = add(&mut plan, &turn, &fork_parent, worlds[fi], "wheel_turn",
+                        &format!("world = source {} world (steering pivot at the upper fork joint, native motorcycle convention)", bones[fi].name),
+                        vec![bones[fi].name.clone()], "VN relation; SI (fork pivot)",
+                        vec!["native GTA VI places wheel_turn_lf -> handlebars -> forks_u at the upper fork/steering joint".into()]);
+                    if has_turn && mode == "native" {
+                        if hb_under_forks {
+                            let hbi = hb.unwrap();
+                            plan.reparented.push((bones[hbi].name.clone(), bones[fi].name.clone(), turn.clone()));
+                            plan.reparented.push((bones[fi].name.clone(), fork_parent, bones[hbi].name.clone()));
+                        } else {
+                            plan.reparented.push((bones[top].name.clone(), fork_parent, turn.clone()));
+                        }
+                    }
+                    bike_steered = has_turn;
+                }
+            }
+            if !bike_steered {
+                if let Some(wp) = &wparent {
+                    has_turn = add(&mut plan, &turn, wp, worlds[wi], "wheel_turn",
+                        &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
+                        vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
+                        vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
+                              that rig geometry has no GTA V source, so it is not reproduced".into()]);
+                    if has_turn && mode == "native" {
+                        plan.reparented.push((bones[wi].name.clone(), wp.clone(), turn.clone()));
+                        if let Some(h) = hi {
+                            plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), turn.clone()));
+                            hparent = Some(turn.clone());
+                        }
                     }
                 }
             }
         }
         let cal_parent: Option<String> = if hi.is_some() {
             hparent.clone()
-        } else if has_turn && mode == "native" {
+        } else if has_turn && !bike_steered && mode == "native" {
             Some(turn.clone())
         } else {
             wparent.clone()

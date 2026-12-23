@@ -1546,6 +1546,7 @@ pub fn materials_and_geometry(
     }
     let mut lens_variants: Variants = vec![];
     let mut emitters = lamp_lenses::RearEmitters::default();
+    let mut lamp_emitter_variants: Variants = Vec::new();
     let cabin = match o.cabin_light {
         Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
             .position(|b| b.name.eq_ignore_ascii_case("interiorlight"))
@@ -1699,6 +1700,30 @@ pub fn materials_and_geometry(
                                 g3.shader_index = cabin_variants[&si];
                                 g3.vertices.colors.clear();
                                 report.add("info", SUB, "Bound ceiling reflector to interiorlight");
+                            } else if shaders[g3.shader_index as usize]
+                                .extras
+                                .get("supplied_lamp_atlas")
+                                .is_some()
+                                && shaders[g3.shader_index as usize].draw_bucket != 0
+                            {
+                                let si = g3.shader_index;
+                                let vi = match lamp_emitter_variants.iter().find(|(s, _)| *s == si) {
+                                    Some(&(_, v)) => v,
+                                    None => {
+                                        let variant = lamp_lenses::textured_rear_material(&shaders[si as usize], None)?;
+                                        let v = shaders.len() as i64;
+                                        lamp_emitter_variants.push((si, v));
+                                        shaders.push(variant);
+                                        v
+                                    }
+                                };
+                                g3.shader_index = vi;
+                                g3.vertices.colors.clear();
+                                report.add(
+                                    "approximation",
+                                    "materials",
+                                    format!("Promoted vehicle_lightsemissive shader {si} to bucket 0 native lamp emitter"),
+                                );
                             }
                             for (part, glass) in rear_lenses.bind(g3, v5_bones, &mut shaders, reg, report)? {
                                 let mut ng = geometry_body(
