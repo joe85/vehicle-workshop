@@ -2136,6 +2136,24 @@ fn geometry_body(
             g.vertices.colors = vec![];
         }
         g.vertices = fill_missing(&g.vertices, &g.indices, h, report, &where_, None);
+        if shaders[si as usize].name.as_deref() == Some("standard_vehicle_emissive_layer") {
+            if let Some(mat) = shaders[si as usize].material.as_deref() {
+                // The embedding stage binds EmissiveTex to DiffuseTex after this pass.
+                let mut shared = mat.clone();
+                let eslot = shared.schema.param("EmissiveTex")?.slot.unwrap() as usize;
+                if shared.textures[eslot].is_none() {
+                    let diffuse = shared.texture("DiffuseTex")?.cloned();
+                    shared.textures[eslot] = diffuse;
+                }
+                if super::lamp_lenses::repair_shared_atlas_uv(&mut g.vertices, &shared)? {
+                    report.add(
+                        "approximation",
+                        "materials",
+                        format!("{where_}: filled blank UV1 from shared emissive atlas"),
+                    );
+                }
+            }
+        }
     }
     let bmap: Option<Vec<i64>> = match &g.bone_palette {
         Some(p) if !p.is_empty() => Some(p.iter().map(|&b| mount.unwrap_or_else(|| remap[b as usize])).collect()),
