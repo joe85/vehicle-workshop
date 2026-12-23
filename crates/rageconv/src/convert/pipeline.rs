@@ -1019,6 +1019,25 @@ fn convert_level(
             }
         }
     }
+    // Colour-slot textures must be sRGB like the native VI diffuse/emissive maps.
+    let relabelled = crate::textures::embedded::resolve_material_colours(
+        &frag.drawable.shaders, &mut texs, &mut report);
+    if let Some(assets) = &mut popts.texture_assets {
+        for name in &relabelled {
+            let Some(tx) = texs.iter().find(|t| {
+                t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))
+            }) else { continue };
+            let keys: Vec<String> = assets.keys()
+                .filter(|k| k.eq_ignore_ascii_case(name)).cloned().collect();
+            if keys.is_empty() {
+                assets.insert(name.clone(), tx.clone());
+            } else {
+                for k in keys {
+                    assets.insert(k, tx.clone());
+                }
+            }
+        }
+    }
     t_.push(("translate".into(), t.elapsed().as_secs_f64()));
     let mut external: Vec<(String, String)> = vec![];
     if let Some(name) = &o.name {

@@ -109,6 +109,88 @@ fn only_unambiguous_default_mesh_colour_is_relabelled() {
     assert_eq!(maps.map(|t| t.dxgi_format), [91, 87, 87]);
 }
 
+/// Target VI colour slots: the converted schema names these `DiffuseTex`/`EmissiveTex`.
+fn colour_slot(name: &str) -> bool {
+    name.eq_ignore_ascii_case("DiffuseTex") || name.eq_ignore_ascii_case("EmissiveTex")
+}
+
+/// Relabel every texture bound to a colour slot to its sRGB twin (payload unchanged). Returns the
+/// lower-case names it changed.
+pub(crate) fn resolve_material_colours(
+    shaders: &[crate::ir::Shader],
+    textures: &mut [Texture],
+    report: &mut ConversionReport,
+) -> Vec<String> {
+    use std::collections::HashSet;
+    let mut colours = HashSet::new();
+    for shader in shaders {
+        let Some(mat) = shader.material.as_deref() else { continue };
+        for p in &mat.schema.params {
+            if p.kind != "texture" || !p.name.as_deref().is_some_and(colour_slot) {
+                continue;
+            }
+            let Some(slot) = p.slot else { continue };
+            let name = mat.textures.get(slot as usize).and_then(Option::as_ref)
+                .and_then(|t| t.get("source_texture")).and_then(|v| v.as_str());
+            if let Some(name) = name.filter(|n| !n.is_empty()) {
+                colours.insert(name.to_lowercase());
+            }
+        }
+    }
+    let mut out = vec![];
+    for t in textures.iter_mut() {
+        let Some(name) = t.name.as_deref() else { continue };
+        let key = name.to_lowercase();
+        if !colours.contains(&key) {
+            continue;
+        }
+        let Ok(plan) = translate::plan(t, Some("color"), Some(true)) else { continue };
+        if plan.action == "relabel_srgb" {
+            report.add("approximation", "textures", format!(
+                "{name}: colour slot texture relabelled to sRGB (DXGI {} -> {})",
+                t.dxgi_format, plan.target_format
+            ));
+            *t = translate::apply(t, &plan);
+            out.push(key);
+        }
+    }
+    out
+}
+
+#[test]
+fn colour_slots_relabel_only_the_bound_texture() {
+    use crate::ir::Shader;
+    use crate::materials::registry::{MaterialInstance, ParamSchema, ShaderSchema};
+    use crate::value::Dict;
+    use std::sync::Arc;
+    let param = |name: &str, slot: i64| ParamSchema {
+        kind: "texture".into(), name: Some(name.into()), slot: Some(slot), ..Default::default()
+    };
+    let binding = |name: &str| {
+        let mut d = Dict::new();
+        d.set("source_texture", name);
+        Some(d)
+    };
+    let shader = Shader {
+        material: Some(Box::new(MaterialInstance {
+            schema: Arc::new(ShaderSchema {
+                params: vec![param("DiffuseTex", 0), param("SpecularTex", 1)],
+                ..Default::default()
+            }),
+            textures: vec![binding("base"), binding("packed")],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let tex = |name: &str| Texture {
+        name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+    };
+    let mut maps = [tex("base"), tex("packed")];
+    let relabelled = resolve_material_colours(&[shader], &mut maps, &mut ConversionReport::default());
+    assert_eq!(maps.map(|t| t.dxgi_format), [91, 87]);
+    assert_eq!(relabelled, ["base"]);
+}
+
 /// GTA V .ytd -> translated textures ready for embedding (same plan as the external pack path: colour usages
 /// relabelled to the sRGB twin, payload unchanged; keys in the add-on '<model>/<texture>' namespace when `model`
 /// is given). The joaat stays joaat(GTA V name).
