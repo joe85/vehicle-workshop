@@ -247,6 +247,12 @@ pub(super) fn select(
         if !path.exists() {
             path = dir.join(format!("hash_{:016x}.zft", h(n)))
         }
+        // Reference sets from older Workshop installs may lack a bike profile.
+        // Do not let an absent optional donor block all motorcycle conversions.
+        if kind == 7 && (!path.try_exists()? || !vi.join(&d.identity).try_exists()?
+            || !vi.join(&d.registry).try_exists()?) {
+            continue;
+        }
         let other = native(&fs::read(path)?)?;
         if kind == 9 {
             let controls: &[&str] = if ski {
@@ -310,11 +316,10 @@ pub(super) fn select(
             continue;
         }
         let mut score = a.intersection(&b).count() as f64 / a.union(&b).count() as f64;
-        if kind == 9 {
-            if !get("layout").is_empty() && u(r, 256) == j(get("layout")) {
-                score += 1.
-            }
-        } else {
+        if matches!(kind, 7 | 9) && !source_layout.is_empty() && u(r, 256) == j(&source_layout) {
+            score += 1.;
+        }
+        if kind != 9 {
             // The current registration set has sports cars but no supercars.
             // Keep scoring compatible skeletons within the nearest class.
             if class == u(r, 568)

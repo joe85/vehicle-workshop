@@ -957,6 +957,7 @@ fn convert_level(
         paint_layers.extend(local.liveries);
     }
     let mut popts = crate::gta6::from_v::PrepareOptions {
+        motorcycle: bike,
         matte_trim: local.matte,
         front_entries: if o.derived_bones == "native" && !boat && !aircraft {
             crate::convert::entry::front_entries(folder, &model)

@@ -616,7 +616,7 @@ mod tests {
             assert!(family::verify_private(&out, &t, &name).is_err());
             tested += 1;
         }
-        assert_eq!(tested, 14);
+        assert_eq!(tested, 15);
         Ok(())
     }
 }
