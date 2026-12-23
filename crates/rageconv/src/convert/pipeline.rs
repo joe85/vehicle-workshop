@@ -310,37 +310,20 @@ pub fn rename_texture_refs(
         let Some(mat) = sh.material.as_mut() else {
             continue;
         };
-        if mat.schema.name.as_deref() == Some("standard_vehicle_emissive_layer") {
-            let ds = mat
-                .schema
-                .param_by_label("DiffuseTex")
-                .and_then(|p| p.slot)
-                .expect("DiffuseTex") as usize;
-            let es = mat
-                .schema
-                .param_by_label("EmissiveTex")
-                .and_then(|p| p.slot)
-                .expect("EmissiveTex") as usize;
-            if let Some(diffuse) = mat.textures[ds].clone() {
-                let src = diffuse
-                    .get("source_texture")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-                if lookup(&src).is_some() && mat.textures[es].is_none() {
-                    let name = diffuse
-                        .get("source_texture")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    mat.textures[es] = Some(diffuse);
-                    report.add(
-                        "approximation",
-                        "materials",
-                        format!("EmissiveTex shares DiffuseTex {name}"),
-                    );
-                }
-            }
+        if let Some((eslot, diffuse)) =
+            crate::gta6::lamp_lenses::shared_emissive_texture(mat, |src| lookup(src).is_some())
+        {
+            let name = diffuse
+                .get("source_texture")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            mat.textures[eslot] = Some(diffuse);
+            report.add(
+                "approximation",
+                "materials",
+                format!("EmissiveTex shares DiffuseTex {name}"),
+            );
         }
         for t in mat.textures.iter_mut().flatten() {
             let src = match t.get("source_texture") {

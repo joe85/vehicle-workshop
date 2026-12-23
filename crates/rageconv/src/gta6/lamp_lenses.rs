@@ -303,7 +303,10 @@ pub(super) fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Resu
 }
 
 // Some exporters use subnormal floats for an unused UV channel.
-fn repair_shared_atlas_uv(v: &mut VertexData, mat: &MaterialInstance) -> Result<bool, String> {
+pub(super) fn repair_shared_atlas_uv(
+    v: &mut VertexData,
+    mat: &MaterialInstance,
+) -> Result<bool, String> {
     let Some(diffuse) = source_texture(mat.texture("DiffuseTex")?) else {
         return Ok(false);
     };
@@ -327,6 +330,38 @@ fn repair_shared_atlas_uv(v: &mut VertexData, mat: &MaterialInstance) -> Result<
     }
     *second = base.clone();
     Ok(true)
+}
+
+/// The (emissive slot, diffuse binding) the embedding pass copies when the emissive slot is empty
+/// and the diffuse source is one of the packaged textures.
+pub(crate) fn shared_emissive_texture(
+    mat: &MaterialInstance,
+    available: impl Fn(&str) -> bool,
+) -> Option<(usize, Dict)> {
+    if mat.schema.name.as_deref() != Some("standard_vehicle_emissive_layer") {
+        return None;
+    }
+    let eslot = mat.schema.param("EmissiveTex").ok()?.slot? as usize;
+    if mat.textures.get(eslot)?.is_some() {
+        return None;
+    }
+    let dslot = mat.schema.param("DiffuseTex").ok()?.slot? as usize;
+    let diffuse = mat.textures.get(dslot)?.clone()?;
+    let src = diffuse.get("source_texture")?.as_str()?.to_lowercase();
+    available(&src).then_some((eslot, diffuse))
+}
+
+/// Repair blank UV1 when the shared emissive atlas will be bound; leaves the material untouched.
+pub(crate) fn shared_atlas_uv_repair(
+    v: &mut VertexData,
+    mat: &MaterialInstance,
+    available: impl Fn(&str) -> bool,
+) -> Result<bool, String> {
+    let mut shared = mat.clone();
+    if let Some((slot, diffuse)) = shared_emissive_texture(mat, available) {
+        shared.textures[slot] = Some(diffuse);
+    }
+    repair_shared_atlas_uv(v, &shared)
 }
 
 pub(super) fn reflector(sh: &Shader, registry: &ShaderRegistry) -> Result<Shader, String> {
@@ -1391,6 +1426,67 @@ mod rear_tests {
         assert_eq!(material(&lens).value("specMapIntMask")?, [0.45, 0., 0.]);
         assert_eq!(material(&lens).draw_bucket, 1);
         assert_eq!(source_texture(_diffuse(&lens)?).as_deref(), Some("fixture"));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_atlas_uv_repair_copies_blank_uv1_only() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let mut mat = reg.instantiate("standard_vehicle_emissive_layer", Some(3))?;
+        let bind = |mat: &mut MaterialInstance, key: &str, name: &str| -> Result<(), String> {
+            let mut tex = Dict::new();
+            tex.set("source_texture", name);
+            let slot = mat.schema.param(key)?.slot.unwrap() as usize;
+            mat.textures[slot] = Some(tex);
+            Ok(())
+        };
+        bind(&mut mat, "DiffuseTex", "vehiclelights")?;
+        bind(&mut mat, "EmissiveTex", "vehiclelights")?;
+        let mut v = VertexData {
+            uvs: vec![
+                Some(NdArray::from_f32(vec![2, 2], &[0.1, 0.2, 0.3, 0.4])),
+                Some(NdArray::from_f32(vec![2, 2], &[0.; 4])),
+            ],
+            ..Default::default()
+        };
+        assert!(repair_shared_atlas_uv(&mut v, &mat)?);
+        assert_eq!(
+            v.uvs[1].as_ref().unwrap().to_f32(),
+            v.uvs[0].as_ref().unwrap().to_f32()
+        );
+        // A separate emissive atlas is not repaired.
+        bind(&mut mat, "EmissiveTex", "other")?;
+        v.uvs[1] = Some(NdArray::from_f32(vec![2, 2], &[0.; 4]));
+        assert!(!repair_shared_atlas_uv(&mut v, &mat)?);
+        assert_eq!(v.uvs[1].as_ref().unwrap().to_f32(), vec![0.; 4]);
+        // Authored UV1 is preserved.
+        bind(&mut mat, "EmissiveTex", "vehiclelights")?;
+        v.uvs[1] = Some(NdArray::from_f32(vec![2, 2], &[0.5; 4]));
+        assert!(!repair_shared_atlas_uv(&mut v, &mat)?);
+        assert_eq!(v.uvs[1].as_ref().unwrap().to_f32(), vec![0.5; 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_atlas_uv_repair_skips_unavailable_diffuse_atlas() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let mut mat = reg.instantiate("standard_vehicle_emissive_layer", Some(3))?;
+        let mut tex = Dict::new();
+        tex.set("source_texture", "vehiclelights");
+        let slot = mat.schema.param("DiffuseTex")?.slot.unwrap() as usize;
+        mat.textures[slot] = Some(tex);
+        let mut v = VertexData {
+            uvs: vec![
+                Some(NdArray::from_f32(vec![2, 2], &[0.1, 0.2, 0.3, 0.4])),
+                Some(NdArray::from_f32(vec![2, 2], &[0.; 4])),
+            ],
+            ..Default::default()
+        };
+        // The embedding pass will not bind an emissive map, so neither fill nor report happens.
+        assert!(!shared_atlas_uv_repair(&mut v, &mat, |_| false)?);
+        assert_eq!(v.uvs[1].as_ref().unwrap().to_f32(), vec![0.; 4]);
+        assert!(mat.texture("EmissiveTex")?.is_none());
+        assert!(shared_atlas_uv_repair(&mut v, &mat, |n| n == "vehiclelights")?);
         Ok(())
     }
 }
