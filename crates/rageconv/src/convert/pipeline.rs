@@ -586,6 +586,7 @@ pub struct ConvertOptions {
     pub door_hinges: bool,
     pub recover_physics: bool,
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
+    pub skip_window_movers: Vec<String>,
     pub validate: bool,
     pub order: String,
     pub name: Option<String>,
@@ -608,6 +609,7 @@ impl Default for ConvertOptions {
             door_hinges: false,
             no_panel_bounds: false,
             window_movers: vec![],
+            skip_window_movers: vec![],
             cabin_light: None,
             high_beams: None,
             aircraft_entries: None,
@@ -969,6 +971,7 @@ fn convert_level(
         door_hinges: o.door_hinges,
         no_panel_bounds: o.no_panel_bounds,
         window_movers: o.window_movers.clone(),
+        skip_window_movers: o.skip_window_movers.clone(),
         cabin_light: o.cabin_light,
         high_beams: o.high_beams,
         aircraft_entries: o.aircraft_entries,
@@ -1358,16 +1361,18 @@ pub fn cmd_convert(a: &ConvertArgs) -> i32 {
 
 /// Preserve conversion errors for Workshop while the CLI translates them to exit codes.
 pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
-    convert_with_movers(a, vec![])
+    convert_with_movers(a, vec![], vec![])
 }
 
-pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
+pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>,
+                           skip_window_movers: Vec<String>) -> Result<i32, String> {
     let base = ConvertOptions {
         group_draw_buckets: a.group_draw_buckets,
         recover_physics: a.recover_physics,
         door_hinges: a.door_hinges,
         no_panel_bounds: a.no_panel_bounds,
         window_movers,
+        skip_window_movers,
         cabin_light: a.cabin_light,
         high_beams: a.high_beams,
         aircraft_entries: a.aircraft_entries,

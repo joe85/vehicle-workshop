@@ -416,6 +416,7 @@ pub struct PrepareOptions {
     pub group_draw_buckets: bool,
     pub no_panel_bounds: bool,
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
+    pub skip_window_movers: Vec<String>,
     pub lods: Option<Vec<usize>>,
     pub lod_distances: Option<Vec<f64>>,
     pub prune_shaders: bool,
@@ -822,7 +823,7 @@ pub(crate) fn prepare_level(
     // ---- skeleton
     let sk_in = d5.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
     let (mut sk5, dplan) = derive_with_lights(sk_in, &o.derived_bones, Some(d5), Some(&mut *report),
-        o.cabin_light.map(|lamp| lamp.position()), o.high_beams)?;
+        o.cabin_light.map(|lamp| lamp.position()), o.high_beams, &o.skip_window_movers)?;
     super::window_collision::align_movers(&mut sk5, &o.window_movers, report)?;
     if o.tank && o.derived_bones == "native" {
         sk5 = tank::gunner_markers(&sk5)?;
