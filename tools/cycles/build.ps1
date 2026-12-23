@@ -45,8 +45,14 @@ if ((git -C $libs rev-parse HEAD) -ne '877c39f494ea17402a1d9ce8cc078bddb754cc74'
 Invoke-CheckedTool git -C $src apply --reverse --check $patch
 Invoke-CheckedTool git -C $src apply --reverse --check $errorsPatch
 if (!$StageOnly) {
-    $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -version '[17.0,18.0)' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($LASTEXITCODE -or !$vs) { throw 'CUDA 12.6 requires Visual Studio 2022 with the x64 C++ tools to build Cycles.' }
     & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+    $compiler = (Get-Command cl.exe -CommandType Application).Source
+    if (!$compiler.StartsWith("$vs\", [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Expected the VS 2022 compiler under $vs, found $compiler"
+    }
+    Write-Host "Cycles CUDA host compiler: $compiler"
     $env:Path = "$vs/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja;"+$env:Path
     if (!(Get-Command nvcc.exe -ErrorAction SilentlyContinue)) {
         throw 'Building Cycles requires nvcc. Run ./tools/cycles/setup_cuda.ps1 -Destination ./work/cuda in this PowerShell session first.'

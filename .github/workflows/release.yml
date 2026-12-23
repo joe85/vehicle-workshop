@@ -8,7 +8,8 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    # CUDA 12.6 needs the VS 2022 host compiler for Cycles kernels.
+    runs-on: windows-2022
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
