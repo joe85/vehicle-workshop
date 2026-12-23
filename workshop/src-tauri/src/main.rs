@@ -111,7 +111,7 @@ fn safe(s: &str) -> bool {
         && !s.starts_with('.')
         && !s.ends_with('.')
         && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || b"_-+.".contains(&c))
         && !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         && !(stem.len() == 4
             && (stem.starts_with("com") || stem.starts_with("lpt"))
@@ -596,6 +596,15 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn safe_accepts_plus_and_rejects_unsafe_names() {
+        assert!(safe("blista2+hi.ytd"));
+        assert!(safe("blista.ytd"));
+        assert!(!safe("../x.ytd"));
+        assert!(!safe("a/b.ytd"));
+        assert!(!safe("CON"));
+        assert!(!safe(".hidden"));
+    }
     #[test]
     #[ignore = "requires a local vehicle archive and empty test library"]
     fn import_fixture() {
