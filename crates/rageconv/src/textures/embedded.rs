@@ -109,24 +109,84 @@ fn only_unambiguous_default_mesh_colour_is_relabelled() {
     assert_eq!(maps.map(|t| t.dxgi_format), [91, 87, 87]);
 }
 
+#[test]
+fn choose_texture_prefers_the_model_ytd_then_area() {
+    let tex = |w: i64, h: i64| Texture {
+        name: Some("preto".into()), width: w, height: h, ..Default::default()
+    };
+    let (small, large) = (tex(16, 16), tex(64, 64));
+    let (blista, blista3) = (Path::new("blista.ytd"), Path::new("blista3.ytd"));
+    // `blista` is a prefix, not the model stem, so it must not beat `blista3`.
+    assert_eq!(choose_texture(&[(small.clone(), blista), (large.clone(), blista3)], Some("blista3_gta5")), 1);
+    assert_eq!(choose_texture(&[(small.clone(), blista3), (large.clone(), blista)], Some("blista3_gta5")), 0);
+    // No stem match: larger mip0 area wins, then the later input for stability.
+    assert_eq!(choose_texture(&[(small.clone(), Path::new("a.ytd")), (large.clone(), Path::new("b.ytd"))], Some("other_gta5")), 1);
+    assert_eq!(choose_texture(&[(large.clone(), Path::new("a.ytd")), (small.clone(), Path::new("b.ytd"))], Some("other_gta5")), 0);
+    assert_eq!(choose_texture(&[(small.clone(), Path::new("a.ytd")), (small.clone(), Path::new("b.ytd"))], Some("other_gta5")), 1);
+}
+
+/// Index of the copy to keep for one case-insensitive texture name: the YTD whose stem is the model base
+/// (`blista3` from `blista3_gta5`), then the larger mip0 area, then the later input for stability.
+fn choose_texture(candidates: &[(Texture, &Path)], model: Option<&str>) -> usize {
+    let base = model.map(|m| m.strip_suffix("_gta5").unwrap_or(m)).unwrap_or_default();
+    let score = |(t, p): &(Texture, &Path)| {
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        (stem.eq_ignore_ascii_case(base), t.width * t.height)
+    };
+    let mut best = 0;
+    for (i, cand) in candidates.iter().enumerate().skip(1) {
+        // >= keeps the later input when the scores tie.
+        if score(cand) >= score(&candidates[best]) {
+            best = i;
+        }
+    }
+    best
+}
+
 /// GTA V .ytd -> translated textures ready for embedding (same plan as the external pack path: colour usages
 /// relabelled to the sRGB twin, payload unchanged; keys in the add-on '<model>/<texture>' namespace when `model`
-/// is given). The joaat stays joaat(GTA V name).
+/// is given). The joaat stays joaat(GTA V name). Returns one texture per case-insensitive name.
 pub fn prepare_textures<P: AsRef<Path>>(
     ytd_paths: &[P],
     model: Option<&str>,
     mut report: Option<&mut ConversionReport>,
 ) -> Result<Vec<Texture>, String> {
-    let mut out = vec![];
+    let mut prepared: Vec<(Texture, &Path)> = vec![];
     for p in ytd_paths {
+        let p = p.as_ref();
         for t in read_ytd(p)?.textures {
             let t = t.ok_or(
                 "ytd texture pointer is null ('NoneType' object has no attribute 'key64')",
             )?;
             if let Some(nt) = prepare_texture(t, model, report.as_deref_mut()) {
-                out.push(nt);
+                prepared.push((nt, p));
             }
         }
+    }
+    // One copy per name, so keys, assets and embed_textures all see the same texture.
+    let mut groups: Vec<(String, Vec<(Texture, &Path)>)> = vec![];
+    for (t, p) in prepared {
+        let key = t.name.as_deref().unwrap_or("None").to_lowercase();
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, v)) => v.push((t, p)),
+            None => groups.push((key, vec![(t, p)])),
+        }
+    }
+    let ytd_name = |p: &Path| p.file_name().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+    let mut out = vec![];
+    for (_, mut cands) in groups {
+        let win = choose_texture(&cands, model);
+        if let Some(r) = report.as_deref_mut() {
+            let (kept, kept_path) = &cands[win];
+            for (t, p) in cands.iter().enumerate().filter_map(|(i, c)| (i != win).then_some(c)) {
+                r.add("info", "textures", format!(
+                    "duplicate texture {}: kept {} ({}x{}), discarded {} ({}x{})",
+                    t.name.as_deref().unwrap_or("None"), ytd_name(kept_path), kept.width, kept.height,
+                    ytd_name(p), t.width, t.height
+                ));
+            }
+        }
+        out.push(cands.swap_remove(win).0);
     }
     Ok(out)
 }
