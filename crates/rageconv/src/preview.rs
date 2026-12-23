@@ -18,37 +18,18 @@ struct Material {
     paint: bool,
     uses_livery_uv: bool,
     body_atlas: bool,
+    pearl: Option<style::PearlFinish>,
     gloss: f32,
     tire: bool,
     lit: bool,
 }
-fn is_colour_atlas(pixels: &[u8]) -> bool {
-    let Some(first) = pixels.first_chunk::<4>() else {
-        return false;
-    };
-    // Ignore small channel differences from block compression in grey masks.
-    let mut varied = 0;
-    let mut coloured = 0;
-    for p in pixels.chunks_exact(4) {
-        if p[3] != 255 {
-            return false;
-        }
-        if (0..3).any(|i| p[i].abs_diff(first[i]) >= 16) {
-            varied += 1;
-        }
-        if p[0].abs_diff(p[1]).max(p[1].abs_diff(p[2])) >= 16 {
-            coloured += 1;
-        }
-    }
-    let one_percent = pixels.len() / 4 / 100;
-    varied > one_percent && coloured > one_percent
-}
-
 fn material(
     s: &Shader,
     assets: &HashMap<String, Texture>,
     paints: &(String, String),
     aircraft: bool,
+    bike_paint: Option<[u8; 3]>,
+    paint_layer: Option<&str>,
 ) -> Material {
     let key = s.name.as_deref().unwrap_or("");
     let sampler = |k: &str| {
@@ -71,6 +52,9 @@ fn material(
         })
         .next()
         .unwrap_or_default();
+    if key == "vehicle_licenseplate" {
+        name = sampler("PlateBgSampler");
+    }
     let selector = s
         .params
         .iter()
@@ -127,13 +111,17 @@ fn material(
     let overlay = if paint {
         let second = sampler("DiffuseSampler2");
         if second.contains("_sign_") {
-            decode(&second)
+            let selected = paint_layer.or_else(|| {
+                bike_paint.filter(|_| key == "vehicle_paint3" && !secondary)
+                    .and_then(|rgb| rageconv::materials::mapping::bike_livery(&second, assets, rgb))
+            });
+            decode(selected.unwrap_or(&second))
         } else if key == "vehicle_paint3"
             && sampler("DiffuseSampler") == "vehicle_generic_smallspecmap"
             && !assets.contains_key("vehicle_generic_smallspecmap")
         {
             decode(&second).filter(|(w, h, pixels)| {
-                *w >= 64 && *h >= 64 && is_colour_atlas(pixels)
+                *w >= 64 && *h >= 64 && rageconv::materials::mapping::is_colour_atlas(pixels)
             })
         } else {
             None
@@ -142,8 +130,11 @@ fn material(
         None
     };
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
-    let color = if paint {
-        if overlay.is_none() {
+    let black_trim = rageconv::materials::mapping::shared_black_trim(s, assets);
+    let color = if black_trim.is_some() {
+        rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
+    } else if paint {
+        if overlay.is_none() && paint_layer.is_none() {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -157,6 +148,9 @@ fn material(
         [38., 48., 58.]
     } else if chrome {
         [160., 162., 164.]
+    } else if key == "vehicle_licenseplate" && selector.len() >= 3 {
+        // Missing shared plate artwork: keep the authored base, without invented text.
+        std::array::from_fn(|i| selector[i].clamp(0., 1.) as f32 * 255.)
     } else if key.contains("tire") {
         [29., 30., 33.]
     } else {
@@ -175,8 +169,14 @@ fn material(
         paint,
         uses_livery_uv,
         body_atlas: false,
+        pearl: None,
         gloss: if glass || chrome {
             1.
+        } else if black_trim.is_some() {
+            // The fallback renderer has a single gloss value per material.
+            decode(&sampler("SpecSampler"))
+                .and_then(|(_, _, pixels)| pixels.get(1).copied())
+                .map_or(0.12, |g| (g as f32 / 255.).min(0.99))
         } else if paint && aircraft {
             0.065
         } else if paint {
@@ -220,7 +220,7 @@ fn paint3_uses_secondary_uvs_only_when_the_overlay_is_selected() {
         if supplied_base {
             assets.insert(base.into(), Texture::default());
         }
-        let m = material(&shader, &assets, &("b6111b".into(), "000000".into()), false);
+        let m = material(&shader, &assets, &("b6111b".into(), "000000".into()), false, None, None);
         assert_eq!(m.uses_livery_uv, m.tex.is_some());
         m.uses_livery_uv
     };
@@ -589,6 +589,15 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
 fn preview_fragment(source: &Path) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     // Match conversion before either renderer computes wheel contact or framing.
+    if rageconv::convert::extras::restore_paired_lights(&mut fragment).is_some() {
+        eprintln!("Separated coincident rear lights into left and right emitters");
+    }
+    for part in rageconv::convert::extras::repair_mirrored_attachments(&mut fragment) {
+        eprintln!("Restored mirrored attachment: {part}");
+    }
+    for extra in rageconv::convert::extras::resolve_painted_extras(&mut fragment, source) {
+        eprintln!("Omitted duplicate finish on coincident extra: {extra}");
+    }
     for extra in rageconv::convert::extras::omit_grounded_extras(&mut fragment, source)? {
         eprintln!("Omitted script extra below both tires: {extra}");
     }
@@ -597,9 +606,7 @@ fn preview_fragment(source: &Path) -> Result<Fragment> {
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
         .flat_map(|m| &mut m.geometries)
     {
-        let smooth = drawable.shaders.get(g.shader_index as usize)
-            .and_then(|s| s.name.as_deref()) == Some("vehicle_mesh");
-        rageconv::convert::geometry::repair_surface(g, smooth, &mut report, "preview");
+        rageconv::convert::geometry::repair_surface(g, &mut report, "preview");
     }
     Ok(fragment)
 }
@@ -672,13 +679,42 @@ pub fn run(folder: &Path) -> Result<()> {
             }
         }
     }
+    let layers = rageconv::materials::mapping::paint_layers(d, &assets);
+    let removed = rageconv::convert::extras::resolve_paint_overlap(d, &layers);
+    if removed > 0 { eprintln!("Omitted {removed} duplicate faces under painted panels"); }
+    if kind == "bike" {
+        let badges = rageconv::convert::extras::restore_fairing_badges(d, &assets, &layers);
+        if badges > 0 { eprintln!("Restored {badges} fairing badges from decal_logo"); }
+    }
+    let bones = &d.skeleton.as_ref().unwrap().bones;
+    let local = style::local_finish(folder, model, d, &assets);
     let paints = style::paints(folder, model, None, &names);
+    let pearl = style::car_pearl(folder, model);
+    let secondary = style::fixed_car_paints(folder, model)[1];
+    let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
     let mats: Vec<_> = d
         .shaders
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut m = material(s, &assets, &paints, kind == "aircraft");
+            let layer = local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
+            let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
+            if style::secondary_mesh(s) {
+                if let (Some(tint), Some((_, _, data))) = (secondary, &mut m.tex) {
+                    style::tint_secondary(data, tint);
+                }
+            }
+            if !assets.contains_key("vehicle_generic_smallspecmap") && m.tex.is_some() {
+                if let Some(power) = style::wheel_reflection(s, &d.shaders) {
+                    m.gloss = power.min(0.99);
+                }
+            }
+            if m.tex.is_none() && !local.matte.contains(&i) {
+                m.pearl = style::pearl_finish(s, pearl);
+            }
+            if local.matte.contains(&i) {
+                m.gloss = 0.;
+            }
             if rageconv::materials::mapping::emissive_body_atlas(d, i, &assets) {
                 m.body_atlas = true;
                 m.lit = false;

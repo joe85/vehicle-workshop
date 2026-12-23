@@ -20,16 +20,7 @@ fn named<'a>(items: &[&'a Element], name: &str) -> Option<&'a Element> {
     found.next().is_none().then_some(first)
 }
 
-fn links(root: &Element, model: &str, requested: &str) -> Option<bool> {
-    let layouts = root.findall("VehicleLayoutInfos/Item");
-    // Some standalone RHD releases rename the supplied layout after the
-    // model but keep the generic family_RHD reference in vehicles.meta.
-    let key = requested.trim().to_ascii_lowercase();
-    let layout = if let Some(family) = key.strip_suffix("_rhd").filter(|_| layouts.len() == 1) {
-        named(&layouts, &key).or_else(|| named(&layouts, &format!("{family}_{model}")))?
-    } else {
-        named(&layouts, &key)?
-    };
+fn links(root: &Element, layout: &Element) -> Option<bool> {
     let seats = layout.findall("Seats/Item/SeatInfo");
     let defs = root.findall("VehicleEntryPointInfos/Item");
     let entries = layout.findall("EntryPoints/Item/EntryPointInfo");
@@ -76,20 +67,51 @@ fn links(root: &Element, model: &str, requested: &str) -> Option<bool> {
         }
         result
     };
-    Some(door_for(0)? && !door_for(1)?)
+    match (door_for(0)?, door_for(1)?) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
 }
 
-pub(crate) fn reversed_front_entries(folder: &Path, model: &str) -> bool {
-    let Some(root) = meta_root(folder, "vehiclelayouts.meta") else {
-        return false;
-    };
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrontEntries {
+    #[default]
+    Standard,
+    Reversed,
+    InferFromRig,
+}
+
+pub(crate) fn front_entries(folder: &Path, model: &str) -> FrontEntries {
+    use FrontEntries::*;
     let Some(row) = model_entry(folder, "vehicles.meta", model) else {
-        return false;
+        return Standard;
     };
-    row.findtext("type", "")
-        .trim()
-        .eq_ignore_ascii_case("VEHICLE_TYPE_CAR")
-        && links(&root, model, &row.findtext("layout", "")) == Some(true)
+    if !row.findtext("type", "").trim().eq_ignore_ascii_case("VEHICLE_TYPE_CAR") {
+        return Standard;
+    }
+    let Some(root) = meta_root(folder, "vehiclelayouts.meta") else {
+        return InferFromRig;
+    };
+    let layouts = root.findall("VehicleLayoutInfos/Item");
+    let requested = row.findtext("layout", "");
+    if let Some(layout) = named(&layouts, requested.trim()) {
+        return match links(&root, layout) {
+            Some(true) => Reversed,
+            Some(false) => Standard,
+            None => InferFromRig,
+        };
+    }
+
+    // A stale layout name is common in repackaged mods. Check the actual
+    // front seat -> entry -> door/handle pairs. Never pick a layout by name
+    // similarity or file order. Conflicting layouts cannot identify the car.
+    let mut pairs = layouts.iter().filter_map(|layout| links(&root, layout));
+    if pairs.next() == Some(true) && pairs.all(|reversed| reversed) {
+        Reversed
+    } else {
+        InferFromRig
+    }
 }
 
 // The source order lists seats, not necessarily the corresponding entries.
@@ -396,7 +418,7 @@ mod tests {
                 swap_panels: false
             })
         );
-        assert!(!reversed_front_entries(dir, "fly"));
+        assert_eq!(front_entries(dir, "fly"), FrontEntries::Standard);
         assert_eq!(read(&xml.replace("rear_right", "rear_left")), None);
         assert_eq!(read(&xml.replace("SIDE_LEFT", "SIDE_RIGHT")), None);
         assert_eq!(
@@ -421,7 +443,7 @@ mod tests {
         let path = dir.join("vehiclelayouts.meta");
         let check = |xml: &str| {
             std::fs::write(&path, xml).unwrap();
-            reversed_front_entries(dir, "sample")
+            front_entries(dir, "sample")
         };
         let source = r#"<Root><VehicleLayoutInfos><Item>
           <Name>LAYOUT_LOW_sample</Name>
@@ -434,21 +456,23 @@ mod tests {
           <Item><Name>left</Name><DoorBoneName>door_dside_f</DoorBoneName><DoorHandleBoneName>handle_dside_f</DoorHandleBoneName>
             <AccessableSeats><Item ref="passenger"/></AccessableSeats></Item>
         </VehicleEntryPointInfos></Root>"#;
-        assert!(!reversed_front_entries(dir, "sample"));
-        assert!(check(source));
-        assert!(check(&source.replace("LOW_sample", "LOW_RHD")));
-        assert!(!check(&source.replace("LOW_sample", "LOW_other")));
-        assert!(!check(&source.replace("handle_dside_f", "handle_pside_f")));
-        assert!(!check(
-            &source.replace("ref=\"driver\"", "ref=\"passenger\"")
-        ));
-        assert!(!check(
-            &source
-                .replace("SeatInfo ref=\"driver\"", "SeatInfo ref=\"tmp\"")
-                .replace("SeatInfo ref=\"passenger\"", "SeatInfo ref=\"driver\"")
-                .replace("SeatInfo ref=\"tmp\"", "SeatInfo ref=\"passenger\"")
-        ));
-        assert!(!check("<malformed>"));
+        use FrontEntries::*;
+        assert_eq!(front_entries(dir, "sample"), InferFromRig);
+        assert_eq!(check(source), Reversed);
+        assert_eq!(check(&source.replace("LOW_sample", "LOW_RHD")), Reversed);
+        assert_eq!(check(&source.replace("LAYOUT_LOW_sample", "UNRELATED")), Reversed);
+        assert_eq!(check(&source.replace("handle_dside_f", "handle_pside_f")), InferFromRig);
+        assert_eq!(check(&source.replace("ref=\"driver\"", "ref=\"passenger\"")), InferFromRig);
+        let normal = source
+            .replace("SeatInfo ref=\"driver\"", "SeatInfo ref=\"tmp\"")
+            .replace("SeatInfo ref=\"passenger\"", "SeatInfo ref=\"driver\"")
+            .replace("SeatInfo ref=\"tmp\"", "SeatInfo ref=\"passenger\"");
+        let extra = normal.split_once("<VehicleLayoutInfos>").unwrap().1
+            .split_once("</VehicleLayoutInfos>").unwrap().0.replace("LOW_sample", "other");
+        let shared = source.replace("</VehicleLayoutInfos>", &format!("{extra}</VehicleLayoutInfos>"));
+        assert_eq!(check(&shared), InferFromRig);
+        assert_eq!(check(&shared.replace("LAYOUT_other", "LAYOUT_LOW_RHD")), Standard);
+        assert_eq!(check("<malformed>"), InferFromRig);
     }
 
     #[test]

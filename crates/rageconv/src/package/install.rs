@@ -170,7 +170,7 @@ fn generate(
     let mut flights = BTreeMap::new();
     let mut private_families = Vec::new();
     let mut aircraft = false;
-    let mut rhd = false;
+    let mut rhd = std::collections::BTreeSet::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut hashes = json!({"ground":{},"profiles":{}});
@@ -241,11 +241,9 @@ fn generate(
             aircraft = true;
             custom_layout = true;
         } else if car && option("front_entries", "right_left") {
-            if let Some(key) = transport::register_rhd(&mut d, n)? {
-                report["records"][n]["rhd_layout"] = json!(key);
-                rhd = true;
-                custom_layout = true;
-            }
+            let key = transport::register_rhd(&mut d, n, &mut rhd)?;
+            report["records"][n]["rhd_layout"] = json!(key);
+            custom_layout = true;
         }
         if !custom_layout {
             // Older scooter packages stored the same name under bike_layout.
@@ -275,8 +273,8 @@ fn generate(
             report["records"][n]["roof"] = json!("fixed");
         }
     }
-    if aircraft || rhd {
-        let streams = transport::overlays(vi, aircraft, rhd)?;
+    if aircraft || !rhd.is_empty() {
+        let streams = transport::overlays(vi, aircraft, &rhd)?;
         for ((file, key), data) in transport::STREAMS.into_iter().zip(streams) {
             report[key] = json!(digest(&data));
             fs::write(stage.join(file), data)?;

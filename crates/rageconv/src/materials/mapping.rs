@@ -279,12 +279,12 @@ impl MaterialPlan {
     pub(crate) fn native_paint_base(&self) -> bool {
         self.v_shader.starts_with("vehicle_paint")
             && self.actions.iter().any(|a| {
-                a.action == "native"
-                    && (a.source.eq_ignore_ascii_case("DiffuseTex")
-                        || a.source.eq_ignore_ascii_case("DiffuseSampler"))
-                    && a.source_value.as_str().is_some_and(|name| {
-                        name.eq_ignore_ascii_case("vehicle_generic_smallspecmap")
-                    })
+                (a.source.eq_ignore_ascii_case("DiffuseTex")
+                    || a.source.eq_ignore_ascii_case("DiffuseSampler"))
+                    && (a.action == "neutral_base" || (a.action == "native"
+                        && a.source_value.as_str().is_some_and(|name| {
+                            name.eq_ignore_ascii_case("vehicle_generic_smallspecmap")
+                        })))
             })
     }
 }
@@ -430,13 +430,17 @@ fn tex_name_lower(rec: &ShaderRecord, slot: usize) -> Option<String> {
         .map(|t| t.name.clone().unwrap_or_default().to_lowercase())
 }
 
-// Local overlays can be cutout artwork or continuous tint over a lens.
+// Local overlays include decals, tinted lenses and night-lit window strips.
+fn overlay_shader(name: Option<&str>) -> bool {
+    matches!(name, Some("vehicle_badges" | "vehicle_decal" | "vehicle_decal2" | "emissivenight"))
+}
+
 pub(crate) fn masked_overlay(
     shader: &ir::Shader,
     assets: Option<&HashMap<String, ir::Texture>>,
     decode: DecodeRgba,
 ) -> bool {
-    if !matches!(shader.name.as_deref(), Some("vehicle_badges" | "vehicle_decal" | "vehicle_decal2")) {
+    if !overlay_shader(shader.name.as_deref()) {
         return false;
     }
     let Some(tex) = shader.params.iter()
@@ -448,7 +452,8 @@ pub(crate) fn masked_overlay(
         .is_some_and(|rgba| needs_overlay_alpha(&rgba))
 }
 
-fn needs_overlay_alpha(rgba: &[u8]) -> bool {
+/// Whether a decoded RGBA texture carries a usable transparency mask.
+pub fn needs_overlay_alpha(rgba: &[u8]) -> bool {
     let mut alpha = rgba.chunks_exact(4).map(|p| p[3]);
     // Fully clear, opaque, and single-step compression noise are not masks.
     alpha.clone().any(|a| a < 254) && alpha.any(|a| a > 1)
@@ -487,6 +492,27 @@ fn diffuse_atlas_preserves_paint_chrome_and_normal_map_exceptions() {
     maps.push(("bumptex".into(), "normal".into()));
     assert!(!diffuse_only_mesh("default", &maps, &[]));
     assert!(!diffuse_only_mesh("vehicle_mesh", &maps, &trim));
+}
+
+// A shared black base often has no entry in the vehicle dictionary.
+// Its independent specular map still defines the finish on the trim.
+pub const TRIM_BLACK: [u8; 3] = [10; 3];
+
+pub fn shared_black_trim<'a>(
+    shader: &ir::Shader,
+    assets: &'a HashMap<String, ir::Texture>,
+) -> Option<&'a ir::Texture> {
+    if shader.name.as_deref() != Some("vehicle_mesh") || assets.contains_key("black") {
+        return None;
+    }
+    let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
+    let sampler = |key: &str| param(key)?.value.get("name")?.as_str();
+    if !sampler("DiffuseSampler")?.eq_ignore_ascii_case("black")
+        || !texture_driven(&param("matDiffuseColor")?.value.as_nd()?.as_f64_vec())
+    {
+        return None;
+    }
+    assets.get(&sampler("SpecSampler")?.to_lowercase())
 }
 
 // A flat normal doesn't imply matte trim. The two-layer shader has no
@@ -764,12 +790,33 @@ fn all_alpha_opaque(rgba: &[u8]) -> bool {
 // that swatch was supplied locally. Never discard patterned base artwork.
 fn white_swatch(tex: &ir::Texture) -> bool {
     if tex.width > 64 || tex.height > 64 { return false; }
+    opaque_white(tex)
+}
+
+// Vehicle authors also supply full-size white primary paint maps. Check
+// the entire image, including alpha, before using the native panel base.
+fn opaque_white(tex: &ir::Texture) -> bool {
     tex.mips.first().and_then(|mip| crate::textures::decode::decode_rgba(
         mip, tex.width as usize, tex.height as usize, tex.dxgi_format).ok())
         .is_some_and(|rgba| !rgba.data.is_empty() && rgba.data.iter().all(|&v| v == 255))
 }
 
-fn texture_driven(selector: &[f64]) -> bool {
+#[test]
+fn neutral_paint_requires_every_channel_of_the_full_base() {
+    let mut tex = ir::Texture {
+        width: 512, height: 512, dxgi_format: 87, mip_count: 1,
+        mips: vec![vec![255; 512 * 512 * 4]], ..Default::default()
+    };
+    assert!(opaque_white(&tex));
+    assert!(!white_swatch(&tex)); // Keep the small-swatch limit for livery substitution.
+    *tex.mips[0].last_mut().unwrap() = 0;
+    assert!(!opaque_white(&tex));
+    *tex.mips[0].last_mut().unwrap() = 255;
+    tex.mips[0][0] = 254;
+    assert!(!opaque_white(&tex));
+}
+
+pub(crate) fn texture_driven(selector: &[f64]) -> bool {
     selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.])
 }
 
@@ -837,6 +884,51 @@ pub fn primary_paint_skin(
     complete_base(kind, &selector, &rgba).then_some(name)
 }
 
+/// A numbered livery can also be bound directly to paint1's UV0 under
+/// another name. Keep this separate from fully opaque replacement skins.
+pub fn paint_layers(d: &ir::Drawable, assets: &HashMap<String, ir::Texture>) -> HashMap<usize, String> {
+    let mut layers = HashMap::new();
+    let signs: Vec<_> = assets.iter().filter(|(k, _)| tables().sign.is_match(k)).collect();
+    if signs.is_empty() { return layers; }
+    for (i, shader) in d.shaders.iter().enumerate() {
+        if shader.name.as_deref() != Some("vehicle_paint1") { continue; }
+        let param = |name: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(name));
+        if !param("matDiffuseColor").and_then(|p| p.value.as_nd())
+            .is_some_and(|v| v.as_f64_vec().starts_with(&[2., 1., 1.])) { continue; }
+        let Some(name) = param("DiffuseSampler").and_then(|p| p.value.get("name")?.as_str()) else { continue };
+        let name = name.to_lowercase();
+        let Some(tex) = assets.get(&name) else { continue };
+        if tex.width.min(tex.height) < 64 || tex.width.max(tex.height) > 4096
+            || !signs.iter().any(|(_, sign)| {
+                (sign.width, sign.height, sign.dxgi_format) == (tex.width, tex.height, tex.dxgi_format)
+                    && sign.mips.first() == tex.mips.first()
+            }) { continue; }
+        let Some(mip) = tex.mips.first() else { continue };
+        if let Ok(rgba) = crate::textures::decode::decode_rgba(
+            mip, tex.width as usize, tex.height as usize, tex.dxgi_format,
+        ) {
+            if !all_alpha_opaque(&rgba.data) && broad_colour_layer(&rgba.data) {
+                layers.insert(i, name);
+            }
+        }
+    }
+    layers
+}
+
+fn broad_colour_layer(rgba: &[u8]) -> bool {
+    let mut coverage = 0u64;
+    let mut coloured = 0u64;
+    for p in rgba.chunks_exact(4) {
+        let alpha = u64::from(p[3]);
+        coverage += alpha;
+        if p[0].abs_diff(p[1]).max(p[1].abs_diff(p[2])) >= 16 {
+            coloured += alpha;
+        }
+    }
+    let total = (rgba.len() / 4) as u64 * 255;
+    total > 0 && coverage * 4 >= total * 3 && coloured * 100 > total && rgb_std_max(rgba) >= 12.0
+}
+
 #[test]
 fn paint3_repeated_opaque_map_supplies_body_colour_without_a_naming_convention() {
     use crate::value::NdArray;
@@ -882,6 +974,88 @@ fn paint3_repeated_opaque_map_supplies_body_colour_without_a_naming_convention()
     assert_eq!(check("body", [2., 2., 2.], colour), None);
 }
 
+// Some bikes ship complete, opaque colour variants in the base YTD.
+// Only replace the default sign when its dominant colour disagrees with
+// the factory paint and a same-size sibling clearly matches that paint.
+pub fn bike_livery<'a>(
+    name: &str,
+    assets: &'a HashMap<String, ir::Texture>,
+    paint: [u8; 3],
+) -> Option<&'a str> {
+    let family = name.strip_suffix("_sign_1")?;
+    let base = assets.get(name)?;
+    let dominant = |rgb: [u8; 3]| {
+        (0..3).find(|&i| (0..3).all(|j| i == j || rgb[i].saturating_sub(rgb[j]) >= 48))
+    };
+    let wanted = dominant(paint)?;
+    let colour = |t: &ir::Texture| {
+        if t.width.min(t.height) < 64 || t.width.max(t.height) > 4096
+            || (t.width, t.height) != (base.width, base.height)
+        {
+            return None;
+        }
+        let img = crate::textures::decode::decode_rgba(
+            t.mips.first()?, t.width as usize, t.height as usize, t.dxgi_format,
+        ).ok()?;
+        let mut sum = [0u64; 3];
+        for px in img.data.chunks_exact(4) {
+            if px[3] != 255 { return None; }
+            for i in 0..3 { sum[i] += u64::from(px[i]); }
+        }
+        dominant(sum.map(|v| (v / (t.width * t.height) as u64) as u8))
+    };
+    let prefix = format!("{family}_sign_");
+    let mut variants: Vec<_> = assets.iter().filter_map(|(key, t)| {
+        let index = key.strip_prefix(&prefix)?.parse::<u16>().ok()?;
+        (index > 1).then_some((index, key.as_str(), t))
+    }).collect();
+    if variants.is_empty() || colour(base)? == wanted { return None; }
+    variants.sort_by_key(|&(index, key, _)| (index, key));
+    variants.into_iter().take(8).find_map(|(_, key, t)| (colour(t) == Some(wanted)).then_some(key))
+}
+
+#[test]
+fn bike_livery_matches_only_complete_siblings_of_the_default_skin() {
+    let tex = |rgba: [u8; 4]| ir::Texture {
+        width: 64, height: 64, dxgi_format: 28,
+        mips: vec![rgba.repeat(64 * 64)],
+        ..Default::default()
+    };
+    let red = [192, 14, 26];
+    let mut assets = HashMap::from([
+        ("bike_sign_1".into(), tex([0, 0, 128, 255])),
+        ("bike_sign_2".into(), tex([140, 0, 0, 255])),
+        ("other_sign_2".into(), tex([140, 0, 0, 255])),
+    ]);
+    assert_eq!(bike_livery("bike_sign_1", &assets, red), Some("bike_sign_2"));
+    assert_eq!(bike_livery("bike_sign_2", &assets, [0, 0, 128]), None);
+    assert_eq!(bike_livery("bike_sign_1", &assets, [64; 3]), None);
+    assets.get_mut("bike_sign_2").unwrap().mips[0][3] = 0;
+    assert_eq!(bike_livery("bike_sign_1", &assets, red), None);
+}
+
+pub fn is_colour_atlas(pixels: &[u8]) -> bool {
+    let Some(first) = pixels.first_chunk::<4>() else {
+        return false;
+    };
+    // Ignore small channel differences from block compression in grey masks.
+    let mut varied = 0;
+    let mut coloured = 0;
+    for p in pixels.chunks_exact(4) {
+        if p[3] != 255 {
+            return false;
+        }
+        if (0..3).any(|i| p[i].abs_diff(first[i]) >= 16) {
+            varied += 1;
+        }
+        if p[0].abs_diff(p[1]).max(p[1].abs_diff(p[2])) >= 16 {
+            coloured += 1;
+        }
+    }
+    let one_percent = pixels.len() / 4 / 100;
+    varied > one_percent && coloured > one_percent
+}
+
 /// Python `opaque_liveries(records, assets)`: complete secondary skins (alpha overlays still need paint).
 pub fn opaque_liveries(
     records: &[ShaderRecord],
@@ -895,12 +1069,16 @@ pub fn opaque_liveries(
     };
     let mut candidates: Vec<String> = vec![];
     for rec in records {
+        let atlas = rec.name_hash as u32 == joaat("vehicle_paint3")
+            && !assets.contains_key("vehicle_generic_smallspecmap")
+            && rec.descriptor.params.iter().any(|p| p.kind() == 0 && p.hash == 0xC8E8C282
+                && tex_name_lower(rec, p.index()).as_deref() == Some("vehicle_generic_smallspecmap"));
         for p in &rec.descriptor.params {
             if p.kind() == 0 && p.hash == SECOND_DIFFUSE {
                 if let Some(Some(n)) = rec.textures[p.index()].as_ref().map(|t| t.name.as_ref()) {
                     if !n.is_empty() {
                         let n = n.to_lowercase();
-                        if !candidates.contains(&n) {
+                        if (atlas || tables().sign.is_match(&n)) && !candidates.contains(&n) {
                             candidates.push(n);
                         }
                     }
@@ -910,11 +1088,17 @@ pub fn opaque_liveries(
     }
     for name in candidates {
         let tex = match assets.get(&name) {
-            Some(t) if tables().sign.is_match(&name) && !t.mips.is_empty() => t,
+            Some(t) if !t.mips.is_empty() && (tables().sign.is_match(&name)
+                || (t.width.min(t.height) >= 64 && t.width.max(t.height) <= 8192)) => t,
             _ => continue,
         };
         if let Ok(rgba) = decode(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
-            if all_alpha_opaque(&rgba) {
+            let complete = if tables().sign.is_match(&name) {
+                all_alpha_opaque(&rgba)
+            } else {
+                is_colour_atlas(&rgba)
+            };
+            if complete {
                 skins.insert(name);
             }
         }
@@ -948,7 +1132,7 @@ pub fn translate(
     alpha_badges: bool,
 ) -> Result<MaterialPlan, String> {
     translate_with_streams(rec, names, registry, lowest_detail, available_textures,
-        skins, tank, alpha_badges, u32::MAX, None, false, false)
+        skins, tank, alpha_badges, u32::MAX, None, false, false, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -965,6 +1149,7 @@ pub(crate) fn translate_with_streams(
     assets: Option<&HashMap<String, ir::Texture>>,
     primary_skin: bool,
     body_atlas: bool,
+    force_textured_trim: bool,
 ) -> Result<MaterialPlan, String> {
     let rhash = rec.name_hash as u32;
     let vname: Option<String> = names
@@ -1006,7 +1191,9 @@ pub(crate) fn translate_with_streams(
         secondary_skin = vn.unwrap_or("").starts_with("vehicle_paint")
             && maps
                 .get(&SECOND_DIFFUSE)
-                .map_or(false, |s| skins.contains(s))
+                .is_some_and(|s| skins.contains(s) && (tables().sign.is_match(s)
+                    || (vn == Some("vehicle_paint3") && base == "vehicle_generic_smallspecmap"
+                        && !avail_has(&base))))
             && (base.is_empty() || use_shared_texture(&base, available_textures)
                 || assets.and_then(|a| a.get(&base)).is_some_and(white_swatch));
         let lantern = matches!(
@@ -1019,7 +1206,19 @@ pub(crate) fn translate_with_streams(
             && !["dash", "dial", "gauge", "speedo", "instrument"]
                 .iter()
                 .any(|t| base.contains(t));
-        if vn == Some("emissivenight") && avail_has(&base)
+        // Preserve the underlying livery when night lights sit on a masked sheet.
+        if alpha_badges && overlay_shader(vn) && avail_has(&base)
+            && registry.contains("standard_vehicle_alpha")
+        {
+            target = Some("standard_vehicle_alpha".into());
+            rule = ShaderRule::simple(
+                "",
+                target.as_deref(),
+                Some(1),
+                "HY",
+                "overlay uses the supplied diffuse alpha mask",
+            );
+        } else if vn == Some("emissivenight") && avail_has(&base)
             && registry.contains("standard_vehicle_emissive_layer")
         {
             target = Some("standard_vehicle_emissive_layer".into());
@@ -1038,19 +1237,6 @@ pub(crate) fn translate_with_streams(
                 Some(3),
                 "HY",
                 "decorative glow using the native exhaust emissive bucket",
-            );
-        } else if alpha_badges
-            && matches!(vn, Some("vehicle_badges" | "vehicle_decal" | "vehicle_decal2"))
-            && avail_has(&base)
-            && registry.contains("standard_vehicle_alpha")
-        {
-            target = Some("standard_vehicle_alpha".into());
-            rule = ShaderRule::simple(
-                "",
-                target.as_deref(),
-                Some(1),
-                "HY",
-                "overlay uses the supplied diffuse alpha mask",
             );
         } else if _rotor_layer(vn, &base)
             && avail_has(&base)
@@ -1080,7 +1266,7 @@ pub(crate) fn translate_with_streams(
         }
     }
     if target.as_deref() != Some("standard_vehicle")
-        && _textured_trim(rec, names, vn, available_textures, tank)
+        && (force_textured_trim || _textured_trim(rec, names, vn, available_textures, tank))
         && registry.contains("standard_vehicle")
     {
         target = Some("standard_vehicle".into());
@@ -1296,21 +1482,25 @@ pub(crate) fn translate_with_streams(
                                     act.result = Value::Str(format!(
                                         "V script render target '{srcv}' (runtime-rendered, not a texture asset)"
                                     ));
-                                } else if plan.v_shader.starts_with("vehicle_dash_emissive")
-                                    && tgt == Some("standard_vehicle_emissive_layer")
-                                    && rt == "SpecularTex"
+                                } else if tgt == Some("standard_vehicle_emissive_layer")
+                                    && ((plan.v_shader.starts_with("vehicle_dash_emissive") && rt == "SpecularTex")
+                                        || (plan.v_shader == "vehicle_lightsemissive"
+                                            && matches!(rt, "DiffuseTex" | "SpecularTex")
+                                            && !use_shared_texture(&low, available_textures)))
                                     && avail_some
                                     && !avail_has(&low)
                                 {
-                                    m.set_texture(
-                                        "SpecularTex",
-                                        Some("C519947BDA597C29"),
-                                        "native dial specular",
-                                        Some(0xF16081FC),
-                                    )?;
+                                    // Missing lamp maps cannot be resolved by the texture writer.
+                                    // Bind shared assets directly, leaving supplied lamp artwork intact.
+                                    let (key, hash, label) = if rt == "DiffuseTex" {
+                                        ("5D7A3A87CC19967D", 0x5C74C225, "native white")
+                                    } else {
+                                        ("C519947BDA597C29", 0xF16081FC, "native specular")
+                                    };
+                                    m.set_texture(rt, Some(key), label, Some(hash))?;
                                     act.action = "native".into();
                                     act.confidence = "HY".into();
-                                    let msg = format!("Missing specular map '{srcv}' replaced by native dial specular");
+                                    let msg = format!("Missing {rt} map '{srcv}' replaced by {label}");
                                     act.result = Value::Str(msg.clone());
                                     plan.approximations.push(msg);
                                 } else if pname.to_lowercase() == "bumptex"
@@ -1328,6 +1518,14 @@ pub(crate) fn translate_with_streams(
                                     );
                                     act.result = Value::Str(msg.clone());
                                     plan.approximations.push(msg);
+                                } else if plan.v_shader == "vehicle_paint1"
+                                    && rt == "DiffuseTex"
+                                    && matches!(tgt, Some("standard_vehicle_2lyr" | "standard_vehicle_2lyr_lod"))
+                                    && tex_dict_key64_is(m, slot, "5D7A3A87CC19967D")
+                                    && assets.and_then(|a| a.get(&low)).is_some_and(opaque_white)
+                                {
+                                    act.action = "neutral_base".into();
+                                    act.result = Value::Str("Opaque white base uses native paint modulation".into());
                                 } else if use_shared_texture(&low, available_textures)
                                     || ((plan.v_shader.starts_with("vehicle_dash_emissive")
                                         || (plan.v_shader == "vehicle_mesh"

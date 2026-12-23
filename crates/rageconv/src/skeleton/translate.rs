@@ -181,7 +181,7 @@ fn tag_resolution_order(src: &Skeleton) -> Option<Vec<usize>> {
 
 // A folded local transform includes the removed ancestors' scales. Split
 // R * S by column, then let local() reject shear and reflections as usual.
-fn reparent(b: &mut crate::ir::Bone, parent: &M4, world: &M4) -> Result<(), String> {
+pub(crate) fn reparent(b: &mut crate::ir::Bone, parent: &M4, world: &M4) -> Result<(), String> {
     let mut relative = la::matmul4(&la::try_inv4(parent)?, world);
     let mut scale = [0.0f32; 3];
     for (j, axis) in scale.iter_mut().enumerate() {

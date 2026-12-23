@@ -406,7 +406,7 @@ use std::collections::{HashMap, HashSet};
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
-    pub reversed_front_entries: bool,
+    pub front_entries: crate::convert::entry::FrontEntries,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
@@ -425,6 +425,12 @@ pub struct PrepareOptions {
     pub texture_assets: Option<HashMap<String, Texture>>,
     pub tank: bool,
     pub primary_color: Option<[u8; 3]>,
+    pub pearl: Option<[u8; 3]>,
+    pub secondary_trim: Option<[u8; 3]>,
+    pub bike_paint: Option<[u8; 3]>,
+    pub paint_layers: HashMap<usize, String>,
+    pub matte_trim: HashSet<usize>,
+    pub paint4_swatch: Option<(String, u64, i64)>,
     pub paint_swatch: Option<(String, u64, i64)>,
     pub secondary_swatch: Option<(String, u64, i64)>,
     pub finish_namespace: Option<String>,
@@ -495,7 +501,7 @@ fn fixed_paint_eligible(
     }
     match plan.v_shader.as_str() {
         "vehicle_paint1" => true,
-        "vehicle_paint3" => {
+        "vehicle_paint3" | "vehicle_paint4" => {
             // Keep authored detail maps on their original layered material.
             if plan.actions.iter().any(|a| {
                 (a.source.eq_ignore_ascii_case("BumpTex") || a.source.eq_ignore_ascii_case("SpecularTex"))
@@ -546,14 +552,18 @@ fn fixed_paint_requires_a_known_empty_overlay_and_no_local_detail_map() {
     let assets = HashMap::from([("overlay".into(), tex), ("detail".into(), Texture::default())]);
     assert!(!fixed_paint_eligible(&plan, Some(&shader), None));
     assert!(fixed_paint_eligible(&plan, Some(&shader), Some(&assets)));
-    for name in ["BumpTex", "SpecularTex"] {
-        plan.actions.push(ParamAction {
-            source: name.into(),
-            source_value: "detail".into(),
-            ..Default::default()
-        });
-        assert!(!fixed_paint_eligible(&plan, Some(&shader), Some(&assets)));
-        plan.actions.pop();
+    for kind in ["vehicle_paint3", "vehicle_paint4"] {
+        plan.v_shader = kind.into();
+        assert!(fixed_paint_eligible(&plan, Some(&shader), Some(&assets)));
+        for name in ["BumpTex", "SpecularTex"] {
+            plan.actions.push(ParamAction {
+                source: name.into(),
+                source_value: "detail".into(),
+                ..Default::default()
+            });
+            assert!(!fixed_paint_eligible(&plan, Some(&shader), Some(&assets)));
+            plan.actions.pop();
+        }
     }
 }
 
@@ -820,10 +830,15 @@ pub(crate) fn prepare_level(
     if let Some(plan) = o.aircraft_entries {
         crate::convert::entry::bind_aircraft_entries(&mut tsk,plan)?;
         report.add("approximation", SUB, "Bound canopy roles to authored aircraft entry sides using paired native animations");
-    } else if o.reversed_front_entries && !o.tank {
+    } else if !o.tank && o.front_entries != crate::convert::entry::FrontEntries::Standard {
+        let authored = o.front_entries == crate::convert::entry::FrontEntries::Reversed;
         if crate::convert::entry::bind_front_entries(&mut tsk)? {
-            report.add("approximation", SUB, "Applied vehiclelayouts.meta front door and handle links using native entry animations");
-        } else {
+            report.add("approximation", SUB, if authored {
+                "Applied vehiclelayouts.meta front door and handle links using native entry animations"
+            } else {
+                "Inferred right-hand drive from the steering wheel, front seats, doors and handles"
+            });
+        } else if authored {
             report.add("info", SUB, "Kept existing door bindings: rig did not confirm reversed front entry links");
         }
     }
@@ -1331,6 +1346,18 @@ pub fn materials_and_geometry(
                 || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
         });
         let body_atlas = assets.is_some_and(|a| mapping::emissive_body_atlas(d5, index, a));
+        let black_trim = d5.shaders.get(index)
+            .and_then(|s| mapping::shared_black_trim(s, assets?)).is_some();
+        let source = d5.shaders.get(index);
+        let plate = source.is_some_and(|s| s.name.as_deref() == Some("vehicle_licenseplate"));
+        let trim = source.filter(|s| crate::preview_style::secondary_mesh(s)).and_then(|s| {
+            let paint = o.secondary_trim?;
+            o.finish_namespace.as_ref()?;
+            let diffuse = s.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
+                .value.get("name")?.as_str()?.to_lowercase();
+            let tex = assets?.get(&diffuse)?;
+            (!tex.mips.is_empty() && tex.depth <= 1).then_some((diffuse, paint))
+        });
         let mut plan = mapping::translate_with_streams(
             rec,
             &names,
@@ -1342,15 +1369,39 @@ pub fn materials_and_geometry(
             masked,
             streams.get(index).copied().unwrap_or_default(),
             assets,
-            d5.shaders.get(index).is_some_and(|s|
+            o.paint_layers.contains_key(&index) || d5.shaders.get(index).is_some_and(|s|
                 mapping::primary_paint_skin(s, assets, &decode_rgba_bytes).is_some()),
             body_atlas,
+            black_trim || trim.is_some() || plate || o.matte_trim.contains(&index),
         )?;
         let here = shaders.len() as i64;
         if chrome_candidate(&plan, assets)? {
             chrome_candidates.insert(here);
         }
         let mut mat = plan.material.clone();
+        if plate && plan.target.as_deref() == Some("standard_vehicle") {
+            let background = plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("PlateBgTex") && a.action == "texture");
+            if !background {
+                mat.as_mut().ok_or("Missing plate material")?.set_texture(
+                    "DiffuseTex", Some("5D7A3A87CC19967D"), "blank plate", Some(0x5C74C225))?;
+                plan.approximations.push("Shared plate background unavailable, using blank plate".into());
+            }
+            white_modulation.insert(here);
+        }
+        if black_trim && plan.target.as_deref() == Some("standard_vehicle") {
+            let m = mat.as_mut().ok_or("Missing trim material")?;
+            if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+                crate::materials::finish::bind_black_trim(m, namespace, assets, finishes)?;
+                plan.approximations.push("Shared black trim baked with source specular map".into());
+            } else {
+                m.set_texture("DiffuseTex", Some("5D7A3A87CC19967D"), "native white", Some(0x5C74C225))?;
+                let mut tint = srgb_linear(mapping::TRIM_BLACK);
+                tint.push(0.);
+                m.set_value("TintOverride", &tint, "shared black trim")?;
+                plan.approximations.push("Shared black trim tinted over white with source specular map".into());
+            }
+            white_modulation.insert(here);
+        }
         let two_lyr = matches!(
             plan.target.as_deref(),
             Some("standard_vehicle_2lyr") | Some("standard_vehicle_2lyr_lod")
@@ -1358,7 +1409,7 @@ pub fn materials_and_geometry(
         let layered_secondary =
             o.secondary_color.is_some() && plan.v_shader.starts_with("vehicle_paint") && two_lyr;
         if (plan.target.as_deref() == Some("standard_vehicle") || layered_secondary)
-            && has_list_prefix(&plan, [2.0, 2.0, 2.0])
+            && trim.is_none() && has_list_prefix(&plan, [2.0, 2.0, 2.0])
         {
             match o.secondary_color {
                 None => report.add(
@@ -1403,7 +1454,7 @@ pub fn materials_and_geometry(
             )
         {
             let m = mat
-                .as_ref()
+                .as_mut()
                 .ok_or("'NoneType' object has no attribute 'textures'")?;
             let slot = m.schema.param("DiffuseTex")?.slot.unwrap() as usize;
             if let Some(d) = &m.textures[slot] {
@@ -1420,14 +1471,30 @@ pub fn materials_and_geometry(
                                 .is_some_and(|name| name.eq_ignore_ascii_case(&st)))
                     }) {
                         livery_uv.insert(here);
+                        if let Some(name) = o.bike_paint
+                            .filter(|_| plan.v_shader == "vehicle_paint3" && has_list_prefix(&plan, [2., 1., 1.]))
+                            .and_then(|rgb| mapping::bike_livery(&st, assets?, rgb))
+                        {
+                            let hash = crate::hashes::joaat(name) as i64;
+                            let binding = m.textures[slot].as_mut().ok_or("Missing livery slot")?;
+                            binding.set("source_texture", name);
+                            binding.set("name_hash", Value::Int(hash as i128));
+                            binding.set("source", "factory-colour livery");
+                            report.add("approximation", "materials", format!("Matched {name} to factory bike paint in place of {st}"));
+                        }
                     }
                 }
             }
         }
+        let mut extras = Dict::new();
         if plan.v_shader.starts_with("vehicle_paint") && two_lyr {
             let primary = has_list_prefix(&plan, [2.0, 1.0, 1.0]);
             let swatch = if primary {
-                o.paint_swatch.as_ref()
+                if plan.v_shader == "vehicle_paint4" {
+                    o.paint4_swatch.as_ref()
+                } else {
+                    o.paint_swatch.as_ref()
+                }
             } else if has_list_prefix(&plan, [2.0, 2.0, 2.0]) {
                 o.secondary_swatch.as_ref()
             } else {
@@ -1444,6 +1511,14 @@ pub fn materials_and_geometry(
                 fixed.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "single authored car paint", Some(*hash))?;
                 let slot = fixed.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
                 fixed.textures[slot].as_mut().ok_or("Missing paint texture")?.set("source_texture", name.as_str());
+                if primary && !o.paint_layers.contains_key(&index) && !o.matte_trim.contains(&index) {
+                    if let (Some(base), Some(pearl), Some(namespace), Some(assets)) = (
+                        o.primary_color, source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)),
+                        &o.finish_namespace, assets,
+                    ) {
+                        crate::materials::finish::bind_pearl(&mut fixed, &mut plan, namespace, assets, finishes, base, pearl, &mut extras)?;
+                    }
+                }
                 mat = Some(fixed);
                 white_modulation.insert(here);
                 let slot = if primary { "primary" } else { "secondary" };
@@ -1479,11 +1554,36 @@ pub fn materials_and_geometry(
             "shader {} has no compatible native material: {}", plan.v_shader, plan.evidence
         ))?;
         // Resolve the finish on the final shader, including fixed paint replacements.
-        let mut extras = Dict::new();
         if body_atlas && plan.target.as_deref() == Some("standard_vehicle") {
             extras.set("body_atlas", true);
         }
+        if o.matte_trim.contains(&index) {
+            extras.set("matte_trim", true);
+        }
         if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+            if let Some((diffuse, paint)) = trim.filter(|_| plan.target.as_deref() == Some("standard_vehicle")) {
+                crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, &diffuse, paint,
+                    crate::materials::finish::ColourOp::Tint)?;
+                white_modulation.insert(here);
+                plan.approximations.push(format!("Tinted {diffuse} with factory secondary {paint:?}"));
+            }
+            if let Some(power) = source.and_then(|s| crate::preview_style::wheel_reflection(s, &d5.shaders)) {
+                extras.set("wheel_reflection", power as f64);
+            }
+            if let (Some(layer), Some(paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
+                if plan.target.as_deref() == Some("standard_vehicle") {
+                    crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, layer, paint,
+                        crate::materials::finish::ColourOp::Overlay)?;
+                    white_modulation.insert(here);
+                    let uv = if plan.v_shader == "vehicle_paint3" {
+                        livery_uv.insert(here);
+                        1
+                    } else {
+                        0
+                    };
+                    plan.approximations.push(format!("Blended {layer} over factory paint on UV{uv}"));
+                }
+            }
             crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
         }
         for t in mat.textures.iter_mut().flatten() {
@@ -1956,8 +2056,7 @@ fn geometry_body(
         if livery_uv.contains(&si) && crate::convert::geometry::use_livery_uv(&mut g.vertices) {
             report.add("approximation", "geometry", format!("{where_}: mapped livery UV1 to diffuse UV0"));
         }
-        let smooth = d5.shaders.get(si as usize).and_then(|s| s.name.as_deref()) == Some("vehicle_mesh");
-        repair_surface(&mut g, smooth, report, &where_);
+        repair_surface(&mut g, report, &where_);
         if shaders[si as usize].name.as_deref() == Some("standard_vehicle_glass") {
             if let Some(rig) = &d5.skeleton {
                 let count = restore_pane_alpha(&mut g, &rig.bones);

@@ -22,32 +22,85 @@ const PAIRS: [(&str, u32, &str); 2] = [
     ("mammatus", 0x5c11f430, "layout_workshop_plane_tandem_rl"),
 ];
 
-// The compact coupe layout has a normal door pair and two alternative
-// front pairs. Leave the seven intervening points in their original slots.
-const CAR_LAYOUT: u32 = 0x93bf491d;
-const RHD: &str = "layout_workshop_coupe_rhd";
-type EntryPair = (usize, [u32; 2], [&'static str; 2]);
-const CANOPY: [EntryPair; 1] = [(0, STOCK_ENTRIES, ENTRY_NAMES)];
-const FRONT: [EntryPair; 3] = [
-    (
-        0,
-        [0x0f179e39, 0xacd9425f],
-        [
-            "workshop_coupe_driver_right",
-            "workshop_coupe_passenger_left",
-        ],
-    ),
-    (
-        2,
-        [0x7b7e2fdd, 0x6de9c14f],
-        ["workshop_coupe_handle_right", "workshop_coupe_handle_left"],
-    ),
-    (
-        11,
-        [0x8920826b, 0x620b1da0],
-        ["workshop_coupe_open_right", "workshop_coupe_open_left"],
-    ),
-];
+// Pair slots by the seat they serve. Some layouts list the passenger
+// handle before the driver handle, even with the doors in driver-first order.
+type EntryPair = ([usize; 2], [u32; 2], [u32; 2]);
+fn canopy() -> EntryPair {
+    ([0, 1], STOCK_ENTRIES, ENTRY_NAMES.map(j))
+}
+
+fn car_name(donor: u32) -> String {
+    if donor == 0x93bf491d {
+        "layout_workshop_coupe_rhd".into()
+    } else {
+        format!("layout_workshop_{donor:08x}_rhd")
+    }
+}
+
+fn car_pairs(b: &[Vec<u8>], entries: &[u8], donor: u32) -> Result<(Vec<EntryPair>, usize, usize)> {
+    let row = b[2]
+        .chunks_exact(160)
+        .find(|r| u(r, 8) == donor)
+        .ok_or("Missing stock car layout")?;
+    let (seat_block, base) = loc(q(row, 16));
+    let (point_block, start) = loc(q(row, 32));
+    let seats = u16at(row, 24);
+    let points = u16at(row, 40);
+    if seat_block != 7 || point_block != 1 || seats < 2 {
+        return Err("Incompatible car layout".into());
+    }
+    let front = [u(&b[7], base), u(&b[7], base + 32)];
+    let mut groups = BTreeMap::new();
+    for (index, point) in b[1][start..start + points * 24]
+        .chunks_exact(24)
+        .enumerate()
+    {
+        let count = u16at(point, 16);
+        if count == 0 {
+            continue;
+        }
+        let (block, access) = loc(q(point, 8));
+        if block != 3 {
+            return Err("Unexpected car entry access block".into());
+        }
+        for link in b[3][access..access + count * 8].chunks_exact(8) {
+            let Some(side) = front.iter().position(|&id| id == u(link, 4)) else {
+                continue;
+            };
+            let id = u(point, 0);
+            let entry = entries[80..80 + u(entries, 12) as usize]
+                .chunks_exact(88)
+                .find(|e| u(e, 8) == id)
+                .ok_or("Missing car entry")?;
+            // Native flags distinguish normal, handle-only and already-open
+            // entries. Each variant must have one unambiguous point per side.
+            let flags = q(entry, 48);
+            let pair = groups.entry(flags).or_insert([None; 2]);
+            if count != 1
+                || u(entry, 36) != side as u32 + 1
+                || pair[side].replace((index, id)).is_some()
+            {
+                return Err(format!("Ambiguous front entries on layout {donor:08x}").into());
+            }
+        }
+    }
+    if !groups.contains_key(&0) {
+        return Err("Missing normal car doors".into());
+    }
+    let mut pairs = Vec::new();
+    for pair in groups.into_values() {
+        let [Some((left, d)), Some((right, p))] = pair else {
+            return Err(format!("Unpaired front entry on layout {donor:08x}").into());
+        };
+        let ids = [d, p];
+        pairs.push((
+            [left, right],
+            ids,
+            ids.map(|id| j(&format!("workshop_{donor:08x}_{id:08x}_rhd"))),
+        ));
+    }
+    Ok((pairs, seats, points))
+}
 
 pub fn supported(t: &str) -> bool {
     PAIRS.iter().any(|p| p.0 == t)
@@ -81,12 +134,16 @@ pub fn register_source(
     Ok(Some(key))
 }
 
-pub fn register_rhd(d: &mut Doc, n: &str) -> Result<Option<u32>> {
+pub fn register_rhd(
+    d: &mut Doc,
+    n: &str,
+    donors: &mut std::collections::BTreeSet<u32>,
+) -> Result<u32> {
     let (_, row) = d.model(n).ok_or("Car registration missing")?;
-    if u(row, 256) != CAR_LAYOUT {
-        return Ok(None);
-    }
-    assign_layout(d, n, CAR_LAYOUT, RHD).map(Some)
+    let donor = u(row, 256);
+    let key = assign_layout(d, n, donor, &car_name(donor))?;
+    donors.insert(donor);
+    Ok(key)
 }
 
 fn assign_layout(d: &mut Doc, n: &str, stock: u32, key: &str) -> Result<u32> {
@@ -163,10 +220,10 @@ fn add_layout(
     for seat in seats.chunks_exact_mut(32).take(2) {
         seat[8..24].fill(0);
     }
-    for &(first, stock, names) in pairs {
+    for &(indices, stock, names) in pairs {
         for side in 0..2 {
             let seat = 1 - side;
-            let start = (first + side) * 24;
+            let start = indices[side] * 24;
             let point = &mut points[start..start + 24];
             let (access_block, at) = loc(q(point, 8));
             if u(point, 0) != stock[side]
@@ -180,7 +237,7 @@ fn add_layout(
             // The seat, door and handle follow the occupant's role.
             let archetype = u(&b[3], at);
             set(point, 8, ((b[3].len() as u64) << 20) | 3);
-            put(point, 0, j(names[seat]));
+            put(point, 0, names[seat]);
             b[3].extend_from_slice(&archetype.to_le_bytes());
             b[3].extend_from_slice(&seats[seat * 32..seat * 32 + 4]);
         }
@@ -215,7 +272,7 @@ fn add_entries(b: &mut [Vec<u8>], (_, ids, names): EntryPair) -> Result<()> {
         })
         .collect::<std::result::Result<_, _>>()?;
     for seat in 0..2 {
-        let key = j(names[seat]);
+        let key = names[seat];
         let mut row = stock[seat].clone();
         if u(&row, 36) != 1 + seat as u32 || b[1].chunks_exact(88).any(|e| u(e, 8) == key) {
             return Err("Unexpected vehicle entry point".into());
@@ -276,32 +333,35 @@ fn stock_entries(archive: &[u8]) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-pub fn overlays(vi: &Path, aircraft: bool, rhd: bool) -> Result<[Vec<u8>; 2]> {
+pub fn overlays(
+    vi: &Path,
+    aircraft: bool,
+    donors: &std::collections::BTreeSet<u32>,
+) -> Result<[Vec<u8>; 2]> {
     let archive = stock(vi)?;
-    Ok([
-        extend(&stock_layouts(&archive)?, 9, |b| {
-            if aircraft {
-                for (_, donor, name) in PAIRS {
-                    add_layout(b, donor, name, &CANOPY, 2, 2)?;
-                }
+    let entries = stock_entries(&archive)?;
+    let mut pairs = Vec::new();
+    let layouts = extend(&stock_layouts(&archive)?, 9, |b| {
+        if aircraft {
+            for (_, donor, name) in PAIRS {
+                add_layout(b, donor, name, &[canopy()], 2, 2)?;
             }
-            if rhd {
-                add_layout(b, CAR_LAYOUT, RHD, &FRONT, 7, 13)?;
-            }
-            Ok(())
-        })?,
-        extend(&stock_entries(&archive)?, 4, |b| {
-            if aircraft {
-                add_entries(b, CANOPY[0])?;
-            }
-            if rhd {
-                for pair in FRONT {
-                    add_entries(b, pair)?;
-                }
-            }
-            Ok(())
-        })?,
-    ])
+            pairs.push(canopy());
+        }
+        for &donor in donors {
+            let (front, seats, points) = car_pairs(b, &entries, donor)?;
+            add_layout(b, donor, &car_name(donor), &front, seats, points)?;
+            pairs.extend(front);
+        }
+        Ok(())
+    })?;
+    let entries = extend(&entries, 4, |b| {
+        for pair in pairs {
+            add_entries(b, pair)?;
+        }
+        Ok(())
+    })?;
+    Ok([layouts, entries])
 }
 
 #[cfg(test)]
@@ -330,7 +390,10 @@ mod tests {
                 assert_eq!(doc.model(&name).unwrap().1, expected);
             }
             put(&mut expected, 256, key);
-            assert_eq!(register_source(&mut doc, &name, &native, layout)?, Some(key));
+            assert_eq!(
+                register_source(&mut doc, &name, &native, layout)?,
+                Some(key)
+            );
             assert_eq!(doc.model(&name).unwrap().1, expected);
             assert_eq!(doc.model(donor).unwrap().1, original);
         }
@@ -357,7 +420,22 @@ mod tests {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
         let archive = stock(&vi)?;
         let old = stock_layouts(&archive)?;
-        let [new, entries] = overlays(&vi, true, true)?;
+        let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        let mut donors = std::collections::BTreeSet::new();
+        for (model, layout) in layouts()
+            .iter()
+            .filter(|(_, l)| l.group.starts_with("cars_"))
+        {
+            let name = format!("test_{model}");
+            let original = u(doc.model(model).unwrap().1, 256);
+            doc.insert(model, &name, false)?;
+            let key = register_rhd(&mut doc, &name, &mut donors)?;
+            assert_eq!(key, j(&car_name(original)), "{}", layout.group);
+            assert_eq!(u(doc.model(&name).unwrap().1, 256), key);
+            assert_eq!(u(doc.model(model).unwrap().1, 256), original);
+        }
+        assert_eq!(donors.len(), 4);
+        let [new, entries] = overlays(&vi, true, &donors)?;
         let stock = stock_entries(&archive)?;
         assert_eq!(
             &entries[80..80 + u(&stock, 12) as usize],
@@ -439,32 +517,53 @@ mod tests {
             }
             assert_eq!(seats(&new, j(name)), expected);
         }
-        let before = points(&old, CAR_LAYOUT);
-        assert_eq!(before, points(&new, CAR_LAYOUT));
-        let after = points(&new, j(RHD));
-        assert_eq!(after.len(), 13);
-        assert_eq!(&after[4..11], &before[4..11]);
-        for (first, ids, names) in FRONT {
-            for side in 0..2 {
+        for donor in donors {
+            let hash = j(&car_name(donor));
+            let before = points(&old, donor);
+            let after = points(&new, hash);
+            assert_eq!(points(&new, donor), before);
+            assert_eq!(after.len(), before.len());
+            let mut expected = seats(&old, donor);
+            assert_eq!(seats(&new, donor), expected);
+            for seat in expected.chunks_exact_mut(32).take(2) {
+                seat[8..24].fill(0);
+            }
+            assert_eq!(seats(&new, hash), expected);
+            let mut changed = vec![];
+            for (i, (original, access)) in before.iter().enumerate() {
+                let Some(side) =
+                    (0..2).find(|s| access.len() == 8 && u(access, 4) == u(&expected, 32 * s))
+                else {
+                    assert_eq!(after[i], before[i]);
+                    continue;
+                };
+                changed.push(i);
+                let (link, new_access) = &after[i];
                 let role = 1 - side;
-                let (link, access) = &after[first + side];
-                let (original, old_access) = &before[first + side];
-                assert_eq!(*link as u32, j(names[role]));
                 assert_eq!(link >> 32, original >> 32);
-                assert_eq!(u(access, 0), u(old_access, 0));
-                assert_eq!(u(access, 4), u(&before[first + role].1, 4));
+                assert_eq!(new_access.len(), 8);
+                assert_eq!(u(new_access, 0), u(access, 0));
+                assert_eq!(u(new_access, 4), u(&expected, role * 32));
                 let e = entry(*link as u32);
-                assert_eq!(&e[16..36], &entry(ids[role])[16..36]);
+                let old_e = entry(*original as u32);
+                let partner = before
+                    .iter()
+                    .find(|(id, a)| {
+                        a.len() == 8
+                            && u(a, 4) == u(&expected, role * 32)
+                            && q(entry(*id as u32), 48) == q(old_e, 48)
+                    })
+                    .unwrap();
+                assert_eq!(&e[16..36], &entry(partner.0 as u32)[16..36]);
                 assert_eq!(u(e, 36), 1 + side as u32);
-                assert_eq!(u(e, 44), u(entry(ids[side]), 44));
+                assert_eq!(u(e, 44), u(old_e, 44));
+            }
+            match donor {
+                0x93bf491d => assert_eq!(changed, [0, 1, 2, 3, 11, 12]),
+                0x8b20ea40 => assert_eq!(changed, [0, 1, 10, 11, 12, 13]),
+                _ => assert_eq!(changed.len(), 4),
             }
         }
-        let mut expected = seats(&old, CAR_LAYOUT);
-        assert_eq!(expected, seats(&new, CAR_LAYOUT));
-        for seat in expected.chunks_exact_mut(32).take(2) {
-            seat[8..24].fill(0);
-        }
-        assert_eq!(seats(&new, j(RHD)), expected);
         Ok(())
     }
 }

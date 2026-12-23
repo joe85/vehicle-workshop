@@ -86,18 +86,28 @@ fn surface(
     };
     let detail = m.tex.is_some() && matches!(name, "vehicle_mesh" | "vehicle_tire");
     let bump = detail && packed("BumpSampler", "bump")?;
-    let spec = detail && packed("SpecSampler", "spec")?;
+    // The diffuse and specular samplers are independent. A missing
+    // shared base colour must not turn a supplied finish matte.
+    let spec = (detail || (name == "vehicle_mesh" && m.gloss != 1.))
+        && packed("SpecSampler", "spec")?;
     let metallic = m.body_atlas && packed("SpecSampler", "metal")?;
-    let (metal, rough, coat) = if m.glass {
+    let matte = name == "vehicle_mesh" && m.gloss == 0. && !spec;
+    let (metal, rough, coat) = if matte {
+        (0., 0.95, 0.)
+    } else if m.glass {
         (0.3, 0.075, 0.45)
     } else if m.body_atlas {
         (0.35, 0.22, 0.55)
     } else if m.paint && air {
         (0.14, 0.52, 0.08)
+    } else if let Some(pearl) = m.pearl {
+        (0., pearl.roughness, 1.)
     } else if m.paint {
         (if m.tex.is_some() { 0.14 } else { 0.56 }, 0.235, 0.9)
     } else if m.gloss == 1. {
         (0.98, 0.16, 0.)
+    } else if m.tire && m.gloss > 0.12 && !spec {
+        (0., 0.10, 0.)
     } else if m.tire || name.contains("mesh") {
         (0.04, 0.64, 0.)
     } else {
@@ -126,7 +136,22 @@ fn surface(
         0.
     };
     // Approximate cool sky reflections on glossy bodywork in the indoor studio.
-    let reflection = if m.body_atlas {
+    let pearl_params;
+    let reflection = if let Some(pearl) = m.pearl {
+        // Tint the reflective lobe, leaving the black/dark pigment and
+        // the sharp neutral clear coat independent of the pearl.
+        let tint = xyz(linear(pearl.colour.map(f32::from)));
+        let f = pearl.reflectivity.min(0.9);
+        let ior = (1. + f) / (1. - f);
+        pearl_params = format!(r#"specular_tint="{tint}" ior="{ior}" coat_roughness="0.045" coat_ior="1.65""#);
+        &pearl_params
+    } else if m.tire && m.gloss > 0.12 && !spec {
+        let f = m.gloss.sqrt().min(0.9);
+        pearl_params = format!(r#"ior="{}""#, (1. + f) / (1. - f));
+        &pearl_params
+    } else if matte {
+        r#"specular_ior_level="0.05""#
+    } else if m.body_atlas {
         r#"specular_tint="0.24 0.48 1" sheen_weight="0.12" sheen_tint="0.06 0.22 0.65""#
     } else {
         ""
@@ -174,6 +199,7 @@ fn surface(
                 || name.contains("decal")
                 || name.contains("badge")
                 || name == "vehicle_emissive_alpha"
+                || (name == "emissivenight" && rageconv::materials::mapping::needs_overlay_alpha(data))
                 || (name == "vehicle_lightsemissive" && !m.body_atlas && s.draw_bucket == 1)
             {
                 connect(w, "tex alpha", "p alpha")?;
@@ -947,6 +973,7 @@ mod tests {
             tire: false,
             uses_livery_uv: false,
             body_atlas: false,
+            pearl: None,
             lit: false,
         };
         let mut xml = Vec::new();
@@ -966,12 +993,65 @@ mod tests {
     }
 
     #[test]
+    fn missing_shared_black_keeps_the_independent_finish() {
+        use rageconv::value::{Dict, NdArray, Value};
+        let sampler = |param: &str, name: &str| {
+            let mut fields = Dict::new();
+            fields.set("name", name);
+            ShaderParam {
+                name: Some(param.into()),
+                value: Value::Dict(fields),
+                ..Default::default()
+            }
+        };
+        let mut shader = Shader {
+            name: Some("vehicle_mesh".into()),
+            params: vec![
+                sampler("DiffuseSampler", "Black"),
+                sampler("SpecSampler", "#31"),
+                ShaderParam {
+                    name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let texture = Texture {
+            width: 4, height: 4, dxgi_format: 28,
+            mips: vec![[90, 204, 90, 255].repeat(16)],
+            ..Default::default()
+        };
+        let mut assets = HashMap::from([("#31".into(), texture.clone())]);
+        let m = material(&shader, &assets, &Default::default(), false, None, None);
+        assert_eq!(m.color, [10.; 3]);
+        assert!(m.tex.is_none());
+        assert!((m.gloss - 0.8).abs() < 0.001);
+        let dir = tempfile::tempdir().unwrap();
+        let mut xml = Vec::new();
+        surface(&mut xml, dir.path(), 0, &m, &shader, false, &assets, 0.).unwrap();
+        assert!(dir.path().join("spec0.png").exists());
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"to="p roughness""#));
+        assert!(xml.contains(r#"to="p specular_ior_level""#));
+
+        use rageconv::materials::mapping::shared_black_trim;
+        assets.insert("black".into(), texture);
+        assert!(shared_black_trim(&shader, &assets).is_none());
+        assets.remove("black");
+        shader.params[2].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.]));
+        assert!(shared_black_trim(&shader, &assets).is_none());
+    }
+
+    #[test]
     fn paint_blends_over_body_while_decals_cut_out() {
         let body = shader_xml("vehicle_paint3", true, false);
         assert!(body.contains(r#"from="tex alpha" to="skin fac""#));
         assert!(!body.contains(r#"to="p alpha""#));
-        let decal = shader_xml("vehicle_decal", false, false);
-        assert!(decal.contains(r#"from="tex alpha" to="p alpha""#));
+        for name in ["vehicle_decal", "emissivenight"] {
+            let overlay = shader_xml(name, false, false);
+            assert!(overlay.contains(r#"from="tex alpha" to="p alpha""#), "{name}");
+        }
     }
 
     #[test]
