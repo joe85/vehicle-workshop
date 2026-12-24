@@ -43,7 +43,7 @@ fn number(node: roxmltree::Node, key: &str) -> Option<f64> {
         .ok()
         .filter(|x| x.is_finite())
 }
-fn ai_path(vi: &Path, t: &str) -> PathBuf {
+pub(super) fn ai_path(vi: &Path, t: &str) -> PathBuf {
     vi.join(format!(
         "native/metadata/hash_{:016x}.zmt",
         h(&format!("{t}/handlinginfo"))
@@ -190,7 +190,7 @@ pub fn verify_ai(raw: &[u8], name: &str) -> Result<()> {
 
 fn rekey_ai(raw: &mut [u8], t: &str, name: &str) -> Result<()> {
     let (row, base) = ai_layout(raw)?;
-    let old = j(if t == "rhino" { "tank" } else { t });
+    let old = donors::CARS.get(t).map_or_else(|| j(t), |p| p.ai);
     let key = j(name);
     if q(raw, row + 8) != h(t) || ai_slot(raw, base, key).is_some() {
         return Err("Unexpected AI owner or duplicate key".into());
@@ -295,7 +295,7 @@ pub fn extend(
             }
             let mut head = read(
                 &p,
-                *ids.get(&j(&models[name])).ok_or("Missing handling donor")?,
+                *ids.get(&donors::handling_key(&models[name])).ok_or("Missing handling donor")?,
                 72,
             );
             let mut links = components(&p, &head);

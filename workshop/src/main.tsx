@@ -404,7 +404,9 @@ function Workshop(){
   async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,packageProgress(message))}
-    const warning=await invoke<string|null>("change_package",{root,name,action,progress,...change,wheelWidthPct:readWheelWidthPct()})
+    const {donor,tune,...other}=change??{}
+    const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
+      tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
     if(warning)setPluginWarning(warning)
     if(action==="prepare")return
     try{

@@ -1,4 +1,5 @@
 mod document;
+mod donors;
 mod handling;
 mod transport;
 mod identity;
@@ -33,6 +34,8 @@ const MASTER: &str = "lights_and_vehicleinfo.zmt";
 const REPORT: &str = "rvr-generated.txt";
 #[derive(serde::Deserialize)]
 struct Layout {
+    #[serde(skip)]
+    manual_only: bool,
     root: usize,
     used: usize,
     group: String,
@@ -94,7 +97,7 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("Expected root, library, name, action and reference folder".into());
     };
     let vi = Path::new(vi);
-    let layouts = layouts();
+    let layouts = donors::all();
     let mut plate = None;
     let mut tune = None;
     let mut args = extra.iter();
@@ -104,8 +107,8 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         match flag.as_str() {
             "--tune" if tune.is_none() => {
-                let values = serde_json::from_str(args.next().ok_or("Missing tune")?)?;
-                handling::tuning::validate(&values)?;
+                let values: handling::tuning::Settings = serde_json::from_str(args.next().ok_or("Missing tune")?)?;
+                handling::tuning::validate(&values.values)?;
                 tune = Some(values);
             }
             "--plate" if plate.is_none() => {

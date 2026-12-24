@@ -382,8 +382,13 @@ fn relocate(
             let hash = u(row, 0);
             let first = u16at(row, 8);
             let count = u16at(row, 10);
+            // A full home bank can spill into the next bank, wrapping at
+            // the end. Reject displaced entries if their home still has space.
+            let home = (hash as usize >> 7) & (banks - 1);
+            let overflow = group == (home + 1) % banks
+                && map[home * BANK..home * BANK + 16].iter().all(|&c| c < 128);
             if b[lane] != (hash & 127) as u8
-                || (hash as usize >> 7) & (banks - 1) != group
+                || (home != group && !overflow)
                 || count == 0
                 || first + count > points.len() / 16
                 || !seen.insert(hash)
@@ -733,6 +738,28 @@ mod tests {
             [0.125, 0.125, 1., 0.25, -0.125, 0.125, 1., 0.75]
         );
         Ok(())
+    }
+
+    #[test]
+    fn overflow_requires_a_full_home_bank() {
+        let mut points = vec![0; 17 * 16];
+        let mut map = vec![0; BANK * 2];
+        map[..16].fill(128);
+        for i in 0..17 {
+            let bank = if i == 16 { 0 } else { BANK };
+            let lane = i % 16;
+            map[bank + lane] = i as u8;
+            let start = bank + 16 + lane * 16;
+            put(&mut map, start, 128 + i as u32);
+            map[start + 8] = i as u8;
+            map[start + 10] = 1;
+        }
+        let check = |map: &mut Vec<u8>, points: &mut Vec<u8>| {
+            relocate(points, map, &Positions::new(), &Strips::new(), true)
+        };
+        assert_eq!(check(&mut map, &mut points).unwrap(), 0);
+        map[BANK] = 128;
+        assert!(check(&mut map, &mut points).is_err());
     }
 
     #[test]

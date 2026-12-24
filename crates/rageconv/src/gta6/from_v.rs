@@ -1449,8 +1449,8 @@ pub fn materials_and_geometry(
                 || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
         });
         let body_atlas = assets.is_some_and(|a| mapping::emissive_body_atlas(d5, index, a));
-        let black_trim = d5.shaders.get(index)
-            .and_then(|s| mapping::shared_black_trim(s, assets?)).is_some();
+        let shared_trim = d5.shaders.get(index)
+            .and_then(|s| mapping::shared_black_trim(s, assets?));
         let source = d5.shaders.get(index);
         let plate = source.is_some_and(|s| s.name.as_deref() == Some("vehicle_licenseplate"));
         let trim = source.filter(|s| crate::preview_style::secondary_mesh(s)).and_then(|s| {
@@ -1461,6 +1461,12 @@ pub fn materials_and_geometry(
             let tex = assets?.get(&diffuse)?;
             (!tex.mips.is_empty() && tex.depth <= 1).then_some((diffuse, paint))
         });
+        let finish = if trim.is_some() || plate || o.matte_trim.contains(&index) {
+            Some(mapping::TrimFinish::Textured)
+        } else {
+            shared_trim
+        };
+        let chrome = finish == Some(mapping::TrimFinish::Chrome);
         let mut plan = mapping::translate_with_streams(
             rec,
             &names,
@@ -1475,7 +1481,7 @@ pub fn materials_and_geometry(
             o.paint_layers.contains_key(&index) || d5.shaders.get(index).is_some_and(|s|
                 mapping::primary_paint_skin(s, assets, &decode_rgba_bytes).is_some()),
             body_atlas,
-            black_trim || trim.is_some() || plate || o.matte_trim.contains(&index),
+            finish,
         )?;
         let here = shaders.len() as i64;
         if chrome_candidate(&plan, assets)? {
@@ -1505,7 +1511,7 @@ pub fn materials_and_geometry(
             }
             white_modulation.insert(here);
         }
-        if !custom && black_trim && plan.target.as_deref() == Some("standard_vehicle") {
+        if !custom && shared_trim.is_some() && plan.target.as_deref() == Some("standard_vehicle") {
             let m = mat.as_mut().ok_or("Missing trim material")?;
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 crate::materials::finish::bind_black_trim(m, namespace, assets, finishes)?;
@@ -1677,7 +1683,7 @@ pub fn materials_and_geometry(
         if o.matte_trim.contains(&index) {
             extras.set("matte_trim", true);
         }
-        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets.filter(|_|!custom)) {
+        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets.filter(|_| !custom && !chrome)) {
             if let Some((diffuse, paint)) = trim.filter(|_| plan.target.as_deref() == Some("standard_vehicle")) {
                 crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, &diffuse, paint,
                     crate::materials::finish::ColourOp::Tint)?;
@@ -1768,13 +1774,15 @@ pub fn materials_and_geometry(
         {
             extras.set("missing_generic_glass", true);
         }
-        if two_lyr && plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
+        let chrome_base = plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
             a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
-        }) {
+        });
+        if two_lyr && (chrome || chrome_base) {
             mapping::_panel_defaults(&mut mat)?;
             extras.set("explicit_chrome", true);
-            report.add("approximation", "materials", format!("shader {here}: shared chrome swatch mapped to preset 11"));
+            let reason = if chrome { "reflective black trim" } else { "shared chrome swatch" };
+            report.add("approximation", "materials", format!("shader {here}: {reason} mapped to preset 11"));
         }
         shaders.push(Shader {
             name: mat.schema.name.clone(),

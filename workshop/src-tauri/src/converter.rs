@@ -18,10 +18,23 @@ pub(super) fn binary() -> PathBuf {
     }
 }
 
-pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str) -> Result<Command> {
+pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: Option<&super::TuneSettings>) -> Result<Command> {
     let game = super::references::game(dir).ok_or("Choose the GTA VI game folder in Settings.")?;
     let vi = dir.join("references/1.0.2.1");
-    super::references::extract(&game, &vi)?;
+    let donor = if !matches!(action, "prepare" | "rebuild" | "install") {
+        None
+    } else if let Some(edit) = tune {
+        edit.donor.clone()
+    } else {
+        // Plate-only edits and plain rebuilds reuse the persisted donor.
+        name.strip_suffix("_gta5").filter(|n| safe(n))
+            .and_then(|base| source(&dir.join("imports"), base).ok())
+            .map(|folder| folder.join("workshop-tune.json"))
+            .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() < 65536))
+            .and_then(|p| serde_json::from_slice::<super::TuneSettings>(&fs::read(p).ok()?).ok())
+            .and_then(|saved| saved.donor)
+    };
+    super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"))?;
     let mut cmd = Command::new(binary());
     cmd.current_dir(project())
         .env("RAGECONV_ROOT", project())
