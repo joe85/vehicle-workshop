@@ -451,6 +451,11 @@ fn stamp_with(src: &Path, tune: &Tune) -> Result<String> {
         hash.update(tuning::FILE.as_bytes());
         hash.update(serde_json::to_vec(tune)?);
     }
+    let width_scale = wheels::width_scale();
+    if (width_scale - 1.0).abs() > f64::EPSILON {
+        hash.update(b"wheel_width_scale");
+        hash.update(width_scale.to_bits().to_le_bytes());
+    }
     Ok(digest(&hash.finalize()))
 }
 // Publish settings on the import volume with the same rollback as the package.

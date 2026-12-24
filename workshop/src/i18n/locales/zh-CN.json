@@ -1,0 +1,614 @@
+{
+  "common": {
+    "cancel": "取消",
+    "close": "关闭",
+    "save": "保存",
+    "delete": "删除",
+    "install": "安装",
+    "uninstall": "卸载",
+    "confirmUninstall": "确认卸载",
+    "rebuild": "重新构建",
+    "rebuildAndReinstall": "重新构建并重装",
+    "dismiss": "关闭",
+    "done": "完成",
+    "continue": "继续",
+    "gotIt": "知道了",
+    "unknown": "未知",
+    "available": "可用",
+    "unavailable": "不可用"
+  },
+  "nav": {
+    "brand": "Vehicle Workshop",
+    "tagline": "VI 载具管理器",
+    "importVehicle": "导入载具",
+    "allVehicles": "全部载具",
+    "installedVehicles": "已安装载具",
+    "stockVehicles": "原版载具",
+    "settings": "设置",
+    "queue": "任务队列",
+    "backgroundTasks": "后台任务"
+  },
+  "import": {
+    "dropPrompt": "将 ZIP、7z、RAR 或载具文件拖放到此处",
+    "browseFiles": "浏览文件",
+    "supportedFormats": "支持 GTA V 附加 RPF 或散装 .yft、.ytd、.meta 载具文件。",
+    "heroTitle": "导入载具",
+    "readyToImport": "准备导入",
+    "heroCaption": "本地库 · 不修改游戏原文件",
+    "importsHeading": "已导入",
+    "dropSingleArchive": "每次请仅拖放一个 ZIP、7z 或 RAR 压缩包。",
+    "openingArchive": "正在打开压缩包",
+    "findingVehicles": "正在查找载具…",
+    "importingVehicles": "正在导入载具…",
+    "chooserTitle": "选择要导入的载具",
+    "chooserSummary": "已选择 {{selected}} / {{total}}",
+    "clearAll": "全部取消",
+    "selectAll": "全选",
+    "alreadyImported": "已导入",
+    "importButton": "导入"
+  },
+  "vehicle": {
+    "installedHeading": "已安装载具",
+    "allHeading": "全部载具",
+    "searchAll": "搜索全部载具",
+    "searchInstalled": "搜索已安装载具",
+    "searchPlaceholder": "搜索载具...",
+    "refreshFromDisk": "从磁盘刷新",
+    "refreshing": "正在刷新",
+    "viewAll": "查看全部",
+    "needGameFolder": "要安装载具，请前往“设置 → GTA VI 游戏文件”并选择你的 GTA VI 1.0.2.1 文件夹。",
+    "needViseFolder": "载具文件夹不可用。请在设置中选择 VISE 文件夹。",
+    "noMatching": "没有匹配的载具。",
+    "readingPackages": "正在读取资源包…",
+    "status": {
+      "missingFiles": "缺少文件",
+      "installed": "已安装",
+      "notInstalled": "未安装",
+      "imported": "已导入"
+    },
+    "previewCard": {
+      "rendering": "正在渲染预览…",
+      "queued": "预览排队中…",
+      "failed": "预览失败 · 打开重试",
+      "openToRender": "打开以渲染预览"
+    },
+    "tabsLabel": "载具视图",
+    "overview": "概览",
+    "tuneCar": "调校载具",
+    "selectViseInSettings": "请在设置中选择 VISE 载具文件夹。",
+    "editName": "编辑名称",
+    "displayName": "显示名称",
+    "resetName": "重置名称",
+    "renameFailed": "Workshop 无法在此设备上保存显示名称。",
+    "regeneratePreviews": "重新生成预览",
+    "removeFromVisePrompt": "从 VISE 中移除？资源包将保留以便重新安装。",
+    "uninstallSaveRisk": "如果你已在游戏中将此载具登记为个人载具，卸载它可能会损坏存档并导致无法加载。如已登记请取消。",
+    "waitingToInstall": "等待安装…",
+    "previewFailedRetry": "{{error}} 重新打开此载具以重试。",
+    "dimensionsTooltip": "可见模型的近似尺寸",
+    "dimensionsAircraft": "长度 {{length}} m · 翼展 {{width}} m · 高度 {{height}} m",
+    "dimensionsVehicle": "长度 {{length}} m · 宽度 {{width}} m · 高度 {{height}} m",
+    "filesHeader": {
+      "installed": "已安装文件",
+      "package": "已保存的资源包",
+      "source": "源文件"
+    },
+    "missingList": "缺少 {{files}}",
+    "dismissInstallNotice": "关闭安装提示",
+    "installConfirmError": "Workshop 无法确认安装状态，请刷新“已安装载具”。",
+    "tunedReinstalled": "{{title}} 已调校并重新安装",
+    "tunedReady": "{{title}} 已调校并准备就绪",
+    "rebuiltReinstalled": "{{title}} 已重新构建并重装 · 生成名称 {{name}}",
+    "installedSpawnAs": "{{title}} 已安装 · 生成名称 {{name}}",
+    "preparing": "正在准备载具",
+    "readyToInstall": "可安装",
+    "prepFailed": "准备失败",
+    "checkingFiles": "正在检查载具文件",
+    "busy": {
+      "rebuilding": "正在重新构建…",
+      "uninstalling": "正在卸载…",
+      "installing": "正在安装…",
+      "deleting": "正在删除…"
+    },
+    "packageNotice": {
+      "thisInstallation": "当前安装",
+      "thisPackage": "此已保存的资源包",
+      "unknownVersion": "{{subject}}可能来自旧版 Workshop，未记录其版本号。",
+      "newerVersion": "{{subject}}由更新版本的 Workshop (v{{version}}) 构建。",
+      "olderVersion": "{{subject}}由较旧版本的 Workshop (v{{version}}) 构建。",
+      "updateWorkshop": "请在重新构建此载具前更新 Workshop。",
+      "restoreMissing": "请在重新构建前恢复原始导入中缺失的文件。",
+      "importOriginal": "请导入原始载具压缩包以使用 Workshop {{version}} 重新构建。",
+      "useSavedAsIs": "安装时将直接使用已保存的资源包。",
+      "checkSettings": "请在设置中检查游戏和 VISE 文件夹以启用重新构建。",
+      "rebuildToFix": "重新构建并重装以应用 Workshop {{version}} 的转换修复。",
+      "installWillRebuild": "安装时将使用 Workshop {{version}} 从你的导入文件重新构建此载具。"
+    },
+    "rebuildDialog": {
+      "title": "重新构建 {{title}}？",
+      "description": "请先关闭游戏。Workshop 将重新转换原始导入文件并替换已安装的资源包。你的生成 ID 和图库将保持不变。",
+      "risk": "请备份存档。替换已登记的载具可能导致存档无法加载。如果你已登记或不确定，请取消。"
+    },
+    "replaceGalleryDialog": {
+      "title": "重新生成预览？",
+      "description": "Workshop 将替换 {{title}} 的全部四个图库视角，包括已保存的 Blender 渲染图。已安装的载具本身不会改变。",
+      "action": "重新生成"
+    },
+    "deleteDialog": {
+      "title": "删除 {{title}}？",
+      "riskPrefix": "你是否已在游戏中登记此载具？",
+      "riskBody": "删除已登记的载具可能会损坏存档并导致无法加载。如果你已登记或不确定，请选择取消。",
+      "uninstallPrefix": "Workshop 将从 VISE 中卸载 {{name}}。",
+      "description": "{{prefix}}这将永久删除导入的文件、预览图、转换后的资源包和保存的名称。你的原始压缩包不会被修改。",
+      "irreversible": "此操作无法撤销。",
+      "stoppingJobs": "正在停止载具任务…",
+      "removing": "正在移除载具…",
+      "confirm": "永久删除"
+    }
+  },
+  "queue": {
+    "title": "任务队列",
+    "summary": "{{running}} 个运行中 · {{waiting}} 个等待中",
+    "noTasks": "没有后台任务",
+    "inProgress": "进行中",
+    "waiting": "等待中",
+    "kind": {
+      "Preview": "预览",
+      "Preparation": "准备"
+    },
+    "rendering": "正在渲染预览…",
+    "preparing": "正在准备载具…",
+    "queued": "排队中",
+    "emptyTitle": "队列为空",
+    "emptyDescription": "导入载具后，预览渲染和载具准备任务将显示在此处。"
+  },
+  "stock": {
+    "title": "原版载具",
+    "allCategories": "全部分类",
+    "categoryAria": "载具分类",
+    "searchAria": "搜索原版载具",
+    "searchPlaceholder": "搜索载具...",
+    "chooseGameFolder": "选择游戏文件夹",
+    "noMatch": "没有匹配的原版载具。",
+    "photoUnavailable": "图片不可用",
+    "noPhoto": "暂无原版图片",
+    "manufacturer": "制造商",
+    "category": "分类",
+    "spawnName": "生成名称",
+    "categories": {
+      "Boats": "船只",
+      "Coupes & Sedans": "轿跑车与轿车",
+      "Emergency & Military": "紧急与军用载具",
+      "Helicopters": "直升机",
+      "Industrial & Utility": "工业与工程载具",
+      "Motorcycles & Bicycles": "摩托车与自行车",
+      "Muscle": "肌肉车",
+      "Off-Road": "越野车",
+      "Planes": "飞机",
+      "SUVs & Pickups": "SUV 与皮卡",
+      "Sports": "跑车",
+      "Sports Classics": "经典跑车",
+      "Super": "超级跑车",
+      "Trailers & Trains": "拖车与火车",
+      "Vans & Buses": "厢型车与巴士"
+    }
+  },
+  "settings": {
+    "title": "设置",
+    "language": {
+      "title": "语言",
+      "description": "选择 Vehicle Workshop 的界面显示语言。",
+      "selectAria": "界面显示语言"
+    },
+    "runner": {
+      "title": "运行器与 VISE",
+      "detected": "已检测到 VISE",
+      "unavailable": "VISE 不可用",
+      "needed": "需要运行器文件夹",
+      "openSetup": "打开配置向导",
+      "vfsUnavailable": "VISE 或 vise-vfs 不可用",
+      "unverified": "已检测到 VISE，但 Workshop 无法验证其版本。请使用官方 VISE 安装程序更新此副本。",
+      "downloading": "正在下载并校验 VISE…",
+      "checking": "正在检查 VISE 更新…",
+      "available": "VISE v{{version}} 可用。",
+      "upToDate": "VISE 已是最新版本。",
+      "checkFailed": "无法检查 VISE 更新。",
+      "waitQueue": "请等待任务队列完成后再升级。",
+      "closeGame": "升级前请关闭 GTA VI。当前菜单选择将被保留。",
+      "checkButton": "检查 VISE 更新",
+      "upgradeButton": "升级到 v{{version}}",
+      "upgrading": "正在升级 VISE…"
+    },
+    "gameFiles": {
+      "title": "GTA VI 游戏文件",
+      "description": "Workshop 会从 GTA VI 1.0.2.1 读取本地登记数据。",
+      "choose": "选择游戏文件夹",
+      "choosing": "正在选择游戏"
+    },
+    "conversion": {
+      "title": "转换",
+      "status": "VISE 打包 {{packaging}} · 图库渲染 {{previews}}"
+    },
+    "renderer": {
+      "title": "预览渲染器",
+      "description": "应用于新生成的预览。可在载具图库中使用“重新生成预览”刷新现有图片。",
+      "cycles": "Cycles",
+      "cyclesDesc": "光线追踪照明、反射与阴影",
+      "rust": "Rust",
+      "rustDesc": "光照更简单的轻量级预览",
+      "useGpu": "可用时使用兼容的 GPU",
+      "gpuAuto": "自动回退到 CPU",
+      "gpuCpuOnly": "仅使用 CPU",
+      "saveFailed": "Workshop 无法保存你的渲染器偏好设置。"
+    },
+    "galleryPreview": {
+      "title": "图库预览视角",
+      "description": "选择载具卡片和打开图库时默认显示的视角。",
+      "saveFailed": "Workshop 无法保存图库偏好设置。"
+    },
+    "motion": {
+      "animatePreviews": "启用载具预览动画"
+    },
+    "wheelWidth": {
+      "title": "轮毂宽度",
+      "description": "在准备、安装或重新构建载具时，按该百分比（50%–150%）缩放由碰撞体计算的轮毂宽度。",
+      "ariaLabel": "轮毂宽度百分比",
+      "reset": "重置为 100%",
+      "saveFailed": "Workshop 无法保存你的轮毂宽度偏好设置。"
+    },
+    "viseFolder": {
+      "title": "VISE 载具文件夹",
+      "usingManual": "正在使用所选的运行器文件夹。",
+      "usingLauncher": "正在使用你的启动器设置。",
+      "customActive": "已启用自定义文件夹。启动器载具文件夹为 {{path}}",
+      "checkRunner": "请检查运行器文件夹，并确保在 VISE 中已安装并启用 vise-vfs。",
+      "chooseFolder": "选择文件夹",
+      "choosingFolder": "正在选择文件夹",
+      "useLauncher": "使用常规启动器",
+      "detectingLauncher": "正在检测启动器"
+    },
+    "collection": {
+      "title": "安装预构建合集",
+      "description": "请关闭游戏。选择一个包含载具和登记数据的受信任 Workshop mods 文件夹。需要空的 VISE stream 文件夹。",
+      "action": "安装合集",
+      "installing": "正在安装合集...",
+      "verifyError": "请检查“已安装载具”以确认此合集。",
+      "installedResult": "已安装 {{count}} 辆载具。{{suffix}}",
+      "startNormally": "可正常启动游戏。",
+      "successToast": "已安装 {{count}} 辆载具"
+    },
+    "library": {
+      "title": "导入库",
+      "description": "解压后的源文件和预览图会与游戏文件分开存放。"
+    },
+    "notices": {
+      "summary": "原版图片读取器 · 第三方声明"
+    }
+  },
+  "rebuildAll": {
+    "title": "调试",
+    "blockedFolders": "请检查 VISE 和游戏文件夹以启用重新构建。",
+    "blockedQueue": "请等待任务队列完成后再重新构建。",
+    "blockedEmpty": "尚未安装任何 Workshop 载具。",
+    "description": "从原始导入重新构建每辆已安装的载具，包括当前版本的载具。未安装的载具将保持未安装状态。",
+    "action": "重新构建并重装所有载具",
+    "checkingVehicles": "正在检查已安装载具…",
+    "foldersError": "请检查 VISE 和游戏文件夹。",
+    "rebuilding": "正在重新构建载具…",
+    "summary": "已重装 {{installed}} · 失败 {{failed}} · 跳过 {{skipped}} · 剩余 {{remaining}}",
+    "statusStopped": "已停止重新构建",
+    "statusComplete": "重新构建完成",
+    "statusRunning": "正在重新构建载具",
+    "statusConfirm_one": "重新构建 {{count}} 辆已安装载具？",
+    "statusConfirm_other": "重新构建 {{count}} 辆已安装载具？",
+    "statusNone": "没有可重新构建的载具",
+    "failedHeading": "失败",
+    "progress": "第 {{current}} / {{total}} 辆 · ",
+    "progressAria": "已处理的载具",
+    "checkingFiles": "正在检查载具文件…",
+    "confirmDescription": "请先关闭游戏。Workshop 将逐个替换这些安装。将重新运行供体选择，生成 ID 和图库保持不变。",
+    "vehiclesToRebuild": "待重新构建的载具 ({{count}})",
+    "saveRisk": "请备份存档。替换已登记的载具可能导致存档无法加载。如果你登记过其中任何载具或不确定，请取消。",
+    "skippedCount": "已跳过 ({{count}})",
+    "stopping": "将在当前载具完成后停止…",
+    "stopAfterCurrent": "在当前载具后停止",
+    "plan": {
+      "newerVersion": "由更新版本的 Workshop 构建",
+      "missingImport": "原始导入文件缺失或不完整",
+      "checkFolders": "请先检查 VISE 和游戏文件夹再继续。",
+      "filesChanged": "安装或源文件已更改，请检查载具后重试。",
+      "verifyFailed": "无法验证安装。{{error}}",
+      "checkInstalled": "请检查“已安装载具”后重试。",
+      "confirmFailed": "Workshop 无法确认安装状态。",
+      "scanFailed": "Workshop 无法检查安装状态。{{error}}"
+    }
+  },
+  "updates": {
+    "title": "更新",
+    "checking": "正在检查更新…",
+    "checkShort": "正在检查…",
+    "error": "无法检查更新",
+    "available": "有可用更新：v{{version}}",
+    "latest": "当前已是最新版本",
+    "prompt": "在 GitHub 上检查是否有新版 Vehicle Workshop。",
+    "installedVersion": "当前版本：",
+    "lastChecked": "上次检查：{{time}}",
+    "never": "从未",
+    "today": "今天",
+    "checkButton": "检查更新",
+    "waitQueue": "请等待任务队列完成后再安装。",
+    "dialogTitle": "安装更新",
+    "whatsNew": "更新内容",
+    "noNotes": "未提供发布说明。",
+    "updating": "正在更新 Workshop…",
+    "downloading": "正在下载并验证更新…",
+    "waitTasks": "请等待当前任务完成后再更新。",
+    "restartNote": "Vehicle Workshop 将重启以完成更新。继续前请备份你的游戏存档。",
+    "updatingShort": "正在更新…"
+  },
+  "about": {
+    "ariaLabel": "关于 Vehicle Workshop {{version}}",
+    "ariaLabelUpdate": "关于 Vehicle Workshop {{version}}，有可用更新",
+    "title": "关于 Vehicle Workshop",
+    "titleUpdate": "关于 Vehicle Workshop — 有可用更新",
+    "closeAria": "关闭关于",
+    "version": "版本 {{version}}",
+    "workshopUpdates": "Workshop 更新",
+    "viewUpdates": "查看更新",
+    "tryAgain": "重试",
+    "thanks": "感谢使用 Vehicle Workshop！如果遇到任何问题，欢迎反馈。"
+  },
+  "gallery": {
+    "views": {
+      "quarter": "前 3/4 视角",
+      "front": "正面",
+      "side": "侧面",
+      "rear": "后 3/4 视角"
+    },
+    "prevView": "上一个视角",
+    "nextView": "下一个视角",
+    "openFull": "查看原图",
+    "showView": "显示{{label}}",
+    "fullGallery": "全分辨率图库",
+    "fit": "适应窗口",
+    "actual": "100%",
+    "closeFull": "关闭原图"
+  },
+  "tune": {
+    "groups": {
+      "Powertrain": "动力总成",
+      "Transmission": "变速箱",
+      "Grip": "抓地力",
+      "Brakes": "制动",
+      "Body": "车身"
+    },
+    "fields": {
+      "fDriveBiasFront": {
+        "label": "前轮驱动分配",
+        "help": "分配到前轮的驱动扭矩比例。0 为后驱，1 为前驱。"
+      },
+      "fEngineTorqueMultiplier": {
+        "label": "引擎扭矩",
+        "help": "缩放供体的扭矩曲线。数值越大牵引力越强，但可能突破轮胎抓地极限。"
+      },
+      "fEngineInertia": {
+        "label": "引擎惯性",
+        "help": "惯性越大，引擎转速攀升与回落越慢。"
+      },
+      "fInitialDragCoeff": {
+        "label": "空气阻力",
+        "help": "更大的风阻会限制高速下的加速能力。"
+      },
+      "fSteeringLock": {
+        "label": "最大转向角 (°)",
+        "help": "最大转向角度。角度越大，转弯半径越小。"
+      },
+      "fTractionBiasFront": {
+        "label": "前轮抓地力分配",
+        "help": "数值升高会将抓地力平衡向前轮移动。"
+      },
+      "fLowSpeedTractionLossMult": {
+        "label": "低速打滑率",
+        "help": "增大数值会使起步时更容易出现轮胎空转。"
+      },
+      "fBrakeForce": {
+        "label": "制动力",
+        "help": "制动力越大刹车越猛，直到轮胎失去抓地力。"
+      },
+      "fBrakeBiasFront": {
+        "label": "前轮制动力分配",
+        "help": "前轮分担的制动力比例。前后均衡为 0.5。"
+      },
+      "fHandBrakeForce": {
+        "label": "手刹制动力",
+        "help": "控制手刹使车轮减速的力度。"
+      },
+      "fMass": {
+        "label": "整备质量 (kg)",
+        "help": "改变车辆重量与碰撞时的动量。"
+      },
+      "vecCentreOfMassOffset.x": {
+        "label": "重心偏移 · 横向 (m)",
+        "help": "左右移动车辆重心。正值为向右偏移。"
+      },
+      "vecCentreOfMassOffset.y": {
+        "label": "重心偏移 · 纵向 (m)",
+        "help": "正值会将重心向前轴移动。"
+      },
+      "vecCentreOfMassOffset.z": {
+        "label": "重心偏移 · 高度 (m)",
+        "help": "较低的数值可减少侧翻倾向。"
+      },
+      "vecInertiaMultiplier.x": {
+        "label": "俯仰惯性",
+        "help": "抵抗制动和加速时车身俯仰的惯性。"
+      },
+      "vecInertiaMultiplier.y": {
+        "label": "侧倾惯性",
+        "help": "抵抗绕车身纵轴侧倾旋转的惯性。"
+      },
+      "vecInertiaMultiplier.z": {
+        "label": "偏航惯性",
+        "help": "数值越大，车辆入弯转向的响应越沉稳。"
+      },
+      "fOilVolume": {
+        "label": "机油容量 (L)",
+        "help": "车辆引擎中的机油容量。"
+      }
+    },
+    "readingHandling": "正在读取操控数据…",
+    "pendingChange_one": "{{count}} 项待应用更改",
+    "pendingChange_other": "{{count}} 项待应用更改",
+    "installedRisk": "请先关闭游戏。这将替换已安装的载具。请备份存档，如果你已在游戏中登记此载具或不确定，请取消。",
+    "uninstalledNote": "Workshop 将为下次安装重新构建资源包，载具将保持未安装状态。",
+    "resetToOriginal": "重置为初始值",
+    "resetFieldAria": "重置{{label}}",
+    "driveSplit": "前 {{front}}% · 后 {{rear}}%",
+    "sliderAria": "{{label}}滑块",
+    "enterRange": "请输入 {{min}} 到 {{max}}",
+    "donor": "供体",
+    "imported": "导入",
+    "tuned": "已调校",
+    "handlingSource": "操控来源 · {{donor}}",
+    "importedValues": "{{handling}} · {{count}} 项导入数值",
+    "noHandlingMeta": "未找到匹配的 handling.meta，将基于供体参数开始。",
+    "donorLabel": "供体 · ",
+    "gta6SettingsNote": "扭矩与引擎惯性使用 GTA VI 设置，悬挂设置来自供体。",
+    "skippedFields": "已跳过字段 ({{count}})",
+    "checkToResume": "请检查“{{problem}}”以恢复性能估算。",
+    "originalSetup": "原始配置",
+    "savedSetup": "已保存配置",
+    "donorSetup": "供体 · {{donor}}",
+    "rebuilding": "正在重新构建…",
+    "backToEdits": "返回编辑",
+    "applyAndReinstall": "应用并重装",
+    "applyAndRebuild": "应用并重新构建",
+    "resetAll": "全部重置",
+    "checkProblem": "检查{{problem}}",
+    "pendingCount": "{{count}} 项待应用",
+    "reviewChanges": "查看更改"
+  },
+  "transmission": {
+    "reverse": "倒挡",
+    "gear": "{{num}} 挡",
+    "forwardGears": "前进挡位数",
+    "resetToDonor": "重置为供体",
+    "summary": "{{donor}} · {{count}} 个前进挡。齿比越大，该挡位牵引力越强但极速越低。",
+    "colGear": "挡位",
+    "colRatio": "齿比",
+    "colRedline": "红线极速",
+    "added": "新增",
+    "resetGearAria": "重置{{gear}}",
+    "donorRatioTitle": "供体齿比 {{ratio}}",
+    "footerNote": "每个挡位下方显示供体齿比。前进挡齿比必须从低挡到高挡依次递减。红线极速为估算值。",
+    "errors": {
+      "enterNumber": "请输入数字。",
+      "reverseRange": "倒挡齿比必须在 −10 到 −0.1 之间。",
+      "forwardRange": "前进挡齿比请使用 0.1 到 10。",
+      "mustDecrease": "{{gear}}必须小于{{prev}} 挡。"
+    }
+  },
+  "performance": {
+    "fullThrottleRun": "全油门加速测试",
+    "gear": "挡位",
+    "ofGears": "共 {{count}} 挡",
+    "to1km": "1 公里用时 {{seconds}} 秒",
+    "incomplete1km": "未完成 1 公里",
+    "shifts": "换挡 {{count}} 次",
+    "stop": "停止",
+    "replay": "重放",
+    "speedOverDistance": "速度-距离曲线",
+    "wheelForceVsDrag": "轮上驱动力 vs 阻力",
+    "byGear": "按挡位",
+    "speedGraphAria": "速度 (km/h) 与距离 (m) 的关系曲线",
+    "forceGraphAria": "各车速下的单位质量轮上驱动力与阻力",
+    "yourTune": "当前调校",
+    "dragRolling": "风阻 + 滚阻",
+    "shift": "换挡点",
+    "topSpeedLabel": "极速",
+    "dragRaceTitle": "直线加速赛 · ¼ 英里",
+    "finished": "已完成",
+    "standingStart": "静止起步",
+    "race": "开赛",
+    "racing": "比赛中…",
+    "incomplete": "未完成",
+    "tie": "平局",
+    "ahead": "领先 {{seconds}} 秒",
+    "behind": "落后 {{seconds}} 秒",
+    "original": "原始",
+    "topSpeed": "最高车速",
+    "gearSub": "{{num}} 挡",
+    "noLaunch": "无法起步",
+    "sprint": "0–100 km/h",
+    "shiftCount_one": "换挡 {{count}} 次",
+    "shiftCount_other": "换挡 {{count}} 次",
+    "notReached": "未达到",
+    "quarterMile": "¼ 英里加速",
+    "trapSpeed": "尾速 {{speed}} km/h",
+    "lapEstimate": "单圈估算",
+    "testCircuit": "2 公里测试赛道",
+    "title": "性能估算",
+    "howItWorks": "计算说明",
+    "howItWorksBody": "这些对比基于简化物理仿真，实际 GTA VI 中的车速与成绩可能有所不同。每辆车使用各自的前进挡齿比；我们根据供体的最高挡和变速箱速度估算换挡车速，并在你编辑时保持主减速比不变。仿真假定红线转速为 7,000 rpm、换挡耗时 0.24 秒且使用干地轮胎。模型将扭矩视为峰值 N·m，按阻力系数缩放空气阻力，并根据驱动分配、重心转移和低速打滑率估算起步抓地力。飞驰圈采用四条 375 米直道和四个 125 米弯道及简化制动模型。转向、车身旋转惯量、抓地力分配、手刹和机油设置会保存到载具中，但不参与仿真。直线加速赛距离为四分之一英里（1,320 英尺），全油门加速继续测至 1 公里，两者均设有 120 秒上限。",
+    "loadingComparison": "正在加载对比数据…",
+    "compareAgainst": "对比对象"
+  },
+  "dialogs": {
+    "limit": {
+      "collectionTitle": "合集超过 {{limit}} 辆载具上限",
+      "reachedTitle": "已达到 {{limit}} 辆载具上限",
+      "reachedStrong": "安装完成，所有槽位已满。",
+      "blockedStrong": "未安装任何载具。",
+      "collectionAdvice": "请选择不超过 {{limit}} 辆载具的合集。",
+      "reachedAdvice": "安装其他载具前请先卸载一辆载具。你仍可以继续导入、预览和重新构建载具。"
+    },
+    "saveWarning": {
+      "title": "保护你的游戏存档",
+      "strong": "切勿在 GTA VI 中将 Workshop 载具登记为个人载具。",
+      "riskBody": "删除或卸载已登记的载具可能会损坏存档并导致无法加载。",
+      "futureBody": "未来的 Workshop 更新也可能对存档造成影响。使用或更新 Workshop 前请备份你的存档。",
+      "acknowledge": "我已了解"
+    },
+    "welcome": {
+      "title": "欢迎使用 Vehicle Workshop",
+      "subtitle": "准备好将你的载具带入 GTA VI。",
+      "checking": "正在检查你的安装环境…",
+      "runnerName": "VODKA、VIctory Suspect 或 Darner",
+      "selected": "已选择",
+      "detected": "已检测到",
+      "folderNeeded": "需要指定文件夹",
+      "locatePrompt": "请选择包含 vodka.exe、victory-suspect.exe 或 darner.exe 的安装文件夹。",
+      "choosingFolder": "正在选择文件夹…",
+      "changeFolder": "更改文件夹",
+      "locateRunner": "定位运行器",
+      "detecting": "正在检测…",
+      "useLauncher": "使用启动器设置",
+      "manualNote": "Workshop 将使用此文件夹。请在你的启动器中选择相同的运行器。",
+      "viseName": "VISE",
+      "setupNeeded": "需要配置",
+      "streamingStrong": "载具流式加载必需",
+      "streamingBody": "请在 VISE 中启用 vise-vfs 并在游玩时保持启用。否则 GTA VI 将无法加载你安装的载具。",
+      "foundPlugin": "Workshop 已找到 VISE 流式加载插件。",
+      "customFolder": "当前正在使用自定义载具文件夹，可在设置中查看。",
+      "closeGamePlugins": "安装或更新插件前请先关闭游戏。",
+      "browserLabel": "Workshop 菜单",
+      "vtolLabel": "VTOL 切换",
+      "stateInstalled": "已安装",
+      "stateDifferent": "版本不同",
+      "stateNotInstalled": "未安装",
+      "browserDesc": "在 VISE 菜单中浏览载具并使用“在车内生成”。",
+      "vtolDesc": "按 E 键或长按 L3 0.65 秒切换飞行模式。Workshop 会在安装支持的飞行器时自动安装此插件。",
+      "updateAction": "更新",
+      "installAction": "安装",
+      "updatingPlugin": "正在更新插件…",
+      "installingPlugin": "正在安装插件…",
+      "installVisePrompt": "请关闭游戏。Workshop 将从 GitHub 下载最新的稳定版 VISE、进行校验，并在上方文件夹中运行带 VISE 菜单的安装程序，同时安装 VTOL 切换插件。",
+      "installingVise": "正在安装 VISE…",
+      "installViseButton": "下载并安装 VISE",
+      "checkingShort": "正在检查…",
+      "checkAgain": "重新检查",
+      "openWorkshop": "打开 Workshop",
+      "skipForNow": "暂时跳过"
+    }
+  }
+}

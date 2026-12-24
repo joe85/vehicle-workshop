@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MAX_FILES: usize = 4096;
@@ -487,6 +487,81 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
     job.finish()
 }
 
+fn is_archive(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "zip" | "7z" | "rar"
+    )
+}
+
+fn collect_path(
+    path: &Path,
+    label: &str,
+    depth: usize,
+    walked: &mut usize,
+    job: &mut Import,
+) -> Result<()> {
+    if depth > 16 {
+        return Err("Folder nesting is too deep.".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_file() {
+        *walked += 1;
+        if *walked > MAX_FILES * 4 {
+            return Err("Too many files selected.".into());
+        }
+        let lower = label.to_ascii_lowercase();
+        if !asset(&lower) && !lower.ends_with(".rpf") && !lower.ends_with(".ymap") {
+            return Ok(());
+        }
+        let mut file = fs::File::open(path).map_err(err)?;
+        return job.entry(label, meta.len(), &mut file);
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or("Invalid file name.")?;
+            let child = if label.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{label}/{name}")
+            };
+            collect_path(&entry.path(), &child, depth + 1, walked, job)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_paths(paths: &[PathBuf]) -> Result<Catalog> {
+    if paths.is_empty() {
+        return Err("No files selected.".into());
+    }
+    if paths.len() == 1 && paths[0].is_file() && is_archive(&paths[0]) {
+        return inspect(&paths[0]);
+    }
+    if paths.iter().any(|p| p.is_file() && is_archive(p)) {
+        return Err("Drop one ZIP, 7z or RAR archive at a time.".into());
+    }
+    let mut job = Import::default();
+    let mut walked = 0;
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid file name.")?;
+        collect_path(path, name, 0, &mut walked, &mut job)?;
+    }
+    job.finish()
+}
+
 #[cfg(test)]
 pub(super) fn extract(path: &Path, library: &Path) -> Result<String> {
     let catalog = inspect(path)?;
@@ -678,5 +753,40 @@ mod tests {
             .rpf(&encrypted, 0)
             .unwrap_err()
             .contains("unencrypted"));
+    }
+
+    #[test]
+    fn imports_loose_files_and_folders_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let yft = dir.path().join("car.yft");
+        let hi = dir.path().join("car_hi.yft");
+        let ytd = dir.path().join("car.ytd");
+        let meta = dir.path().join("vehicles.meta");
+        let extra = dir.path().join("readme.txt");
+        fs::write(&yft, b"yft").unwrap();
+        fs::write(&hi, b"hi").unwrap();
+        fs::write(&ytd, b"ytd").unwrap();
+        fs::write(&meta, b"meta").unwrap();
+        fs::write(&extra, b"ignore").unwrap();
+
+        let catalog = inspect_paths(&[yft, hi, ytd, meta, extra]).unwrap();
+        assert_eq!(catalog.names(), vec!["car"]);
+        let lib = tempfile::tempdir().unwrap();
+        assert_eq!(catalog.publish(lib.path(), vec!["car".into()]).unwrap(), vec!["car"]);
+        assert!(lib.path().join("car/car.yft").exists());
+        assert!(lib.path().join("car/car_hi.yft").exists());
+        assert!(lib.path().join("car/car.ytd").exists());
+        assert!(lib.path().join("car/vehicles.meta").exists());
+        assert!(!lib.path().join("car/readme.txt").exists());
+    }
+
+    #[test]
+    fn rejects_multiple_archives_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        fs::write(&a, b"").unwrap();
+        fs::write(&b, b"").unwrap();
+        assert!(inspect_paths(&[a, b]).is_err());
     }
 }

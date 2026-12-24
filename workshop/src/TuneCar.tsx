@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { ChevronRight, LoaderCircle, RotateCcw } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { Performance } from "./Performance"
 import { stockGears, type Transmission } from "./simulation"
 import { TransmissionEditor, savedRatios, transmissionEdits } from "./Transmission"
@@ -12,26 +13,45 @@ type Profile = {transmission:Transmission; donor:string; handling:string|null; s
 type Props = {name:string; visible:boolean; installed:boolean; busy:boolean; stage:string; opponents:{name:string;title:string}[]; apply:(tune:Tune, report:(s:string)=>void)=>void}
 
 const groups = ["Powertrain","Transmission","Grip","Brakes","Body"] as const
+type FieldKey =
+  | "fDriveBiasFront"
+  | "fEngineTorqueMultiplier"
+  | "fEngineInertia"
+  | "fInitialDragCoeff"
+  | "fSteeringLock"
+  | "fTractionBiasFront"
+  | "fLowSpeedTractionLossMult"
+  | "fBrakeForce"
+  | "fBrakeBiasFront"
+  | "fHandBrakeForce"
+  | "fMass"
+  | "vecCentreOfMassOffset.x"
+  | "vecCentreOfMassOffset.y"
+  | "vecCentreOfMassOffset.z"
+  | "vecInertiaMultiplier.x"
+  | "vecInertiaMultiplier.y"
+  | "vecInertiaMultiplier.z"
+  | "fOilVolume"
 // Slider ranges favor ordinary cars. The number input accepts the full converter range.
-const labels:Record<string,[typeof groups[number],string,string,number,number?]> = {
-  fDriveBiasFront:["Powertrain","Front drive bias","Share of drive torque sent to the front wheels. Use 0 for rear drive or 1 for front drive.",.01],
-  fEngineTorqueMultiplier:["Powertrain","Engine torque","Scales the donor’s torque curve. Higher values give more pull and can overwhelm grip.",1,1200],
-  fEngineInertia:["Powertrain","Engine inertia","Higher inertia makes the engine slower to gain and lose revs.",.005,1],
-  fInitialDragCoeff:["Powertrain","Air resistance","More drag limits acceleration at higher speeds.",.1,25],
-  fSteeringLock:["Grip","Steering lock (°)","Maximum steering angle. Higher angles allow tighter turns.",.5],
-  fTractionBiasFront:["Grip","Front traction bias","Shifts the grip balance toward the front as the value rises.",.005],
-  fLowSpeedTractionLossMult:["Grip","Low-speed grip loss","Increase for easier wheelspin when pulling away.",.05,4],
-  fBrakeForce:["Brakes","Brake force","Higher force slows the car harder until the tires lose grip.",.01,3],
-  fBrakeBiasFront:["Brakes","Front brake bias","Fraction of braking applied at the front. An even split is 0.5.",.005],
-  fHandBrakeForce:["Brakes","Handbrake force","Controls how strongly the handbrake slows the wheels.",.01,3],
-  fMass:["Body","Mass (kg)","Changes vehicle weight and momentum during collisions.",1,5000],
-  "vecCentreOfMassOffset.x":["Body","Center of mass · lateral (m)","Moves weight across the car. Positive is right.",.005],
-  "vecCentreOfMassOffset.y":["Body","Center of mass · longitudinal (m)","Positive values move weight toward the front axle.",.005],
-  "vecCentreOfMassOffset.z":["Body","Center of mass · height (m)","Lower values reduce the tendency to tip.",.005],
-  "vecInertiaMultiplier.x":["Body","Pitch inertia","Resistance to pitching under braking and acceleration.",.01,4],
-  "vecInertiaMultiplier.y":["Body","Roll inertia","Resistance to rotating around the length of the car.",.01,4],
-  "vecInertiaMultiplier.z":["Body","Yaw inertia","Higher values slow the car’s rotation into turns.",.01,4],
-  fOilVolume:["Body","Oil volume (L)","Amount of engine oil in the vehicle.",.1,20],
+const fieldMeta:Record<string,[typeof groups[number],number,number?]> = {
+  fDriveBiasFront:["Powertrain",.01],
+  fEngineTorqueMultiplier:["Powertrain",1,1200],
+  fEngineInertia:["Powertrain",.005,1],
+  fInitialDragCoeff:["Powertrain",.1,25],
+  fSteeringLock:["Grip",.5],
+  fTractionBiasFront:["Grip",.005],
+  fLowSpeedTractionLossMult:["Grip",.05,4],
+  fBrakeForce:["Brakes",.01,3],
+  fBrakeBiasFront:["Brakes",.005],
+  fHandBrakeForce:["Brakes",.01,3],
+  fMass:["Body",1,5000],
+  "vecCentreOfMassOffset.x":["Body",.005],
+  "vecCentreOfMassOffset.y":["Body",.005],
+  "vecCentreOfMassOffset.z":["Body",.005],
+  "vecInertiaMultiplier.x":["Body",.01,4],
+  "vecInertiaMultiplier.y":["Body",.01,4],
+  "vecInertiaMultiplier.z":["Body",.01,4],
+  fOilVolume:["Body",.1,20],
 }
 const fmt=(n:number)=>String(Number(n.toFixed(5)))
 const initial=(f:Field)=>f.source??Number(fmt(f.donor[0]))
@@ -42,6 +62,10 @@ function original(p:Profile):Tune{
 }
 
 export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Props){
+  const { t } = useTranslation()
+  const fieldLabel=(key:string)=>t(`tune.fields.${key as FieldKey}.label`)
+  const fieldHelp=(key:string)=>t(`tune.fields.${key as FieldKey}.help`)
+  const groupLabel=(g:typeof groups[number])=>t(`tune.groups.${g}`)
   const [against,setAgainst]=useState("original")
   const [opponent,setOpponent]=useState<Tune>()
   const [comparisonError,setComparisonError]=useState("")
@@ -86,7 +110,7 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
   Object.assign(edits,gearbox?.edits)
   const count=changed.length+(gearbox?.changes.length??0)
   const bad=fields.find(invalid)
-  const problem=bad?labels[bad.key][1]:gearbox?.error?"Transmission":undefined
+  const problem=bad?fieldLabel(bad.key):gearbox?.error?groupLabel("Transmission"):undefined
   const bias=fields.find(f=>f.key==="fDriveBiasFront")
   const front=bias&&!invalid(bias)?Number(value(bias))*100:null
   function edit(key:string,v?:string){
@@ -101,77 +125,79 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
   const rival=against==="original"?base:against==="saved"?{...base,...profile?.overrides}:
     against==="donor"?{...base,...Object.fromEntries(fields.map(f=>[f.key,f.donor[0]]))}:opponent
   return <div className="tune">
-    {!profile&&!error&&<div className="tuneLoading"><LoaderCircle className="spin"/>Reading handling data…</div>}
+    {!profile&&!error&&<div className="tuneLoading"><LoaderCircle className="spin"/>{t("tune.readingHandling")}</div>}
     {profile&&<>
       <div className="tuneBody">
         <div className="tuneControls">
       {!review&&<div className="tuneNav">
-        {groups.map(g=><button key={g} aria-pressed={group===g} onClick={()=>go(g)}>{g}
-          {(g==="Transmission"?!!gearbox?.changes.length:changed.some(f=>labels[f.key][0]===g))&&<i/>}</button>)}
+        {groups.map(g=><button key={g} aria-pressed={group===g} onClick={()=>go(g)}>{groupLabel(g)}
+          {(g==="Transmission"?!!gearbox?.changes.length:changed.some(f=>fieldMeta[f.key][0]===g))&&<i/>}</button>)}
       </div>}
         <div className="tuneList" key={review?"review":group}>
           {review?<div className="tuneReview">
-            <h3>{count} pending {count===1?"change":"changes"}</h3>
-            {changed.map(f=><button key={f.key} disabled={busy} onClick={()=>go(labels[f.key][0])}>
-              {labels[f.key][1]}<span>{profile.overrides[f.key]??baseline(f)} → <b>{edits[f.key]??baseline(f)}</b></span>
+            <h3>{t("tune.pendingChange", { count })}</h3>
+            {changed.map(f=><button key={f.key} disabled={busy} onClick={()=>go(fieldMeta[f.key][0])}>
+              {fieldLabel(f.key)}<span>{profile.overrides[f.key]??baseline(f)} → <b>{edits[f.key]??baseline(f)}</b></span>
             </button>)}
             {gearbox?.changes.map(c=><button key={c.label} disabled={busy} onClick={()=>go("Transmission")}>
               {c.label}<span>{c.from} → <b>{c.to}</b></span>
             </button>)}
-            {installed?<p className="saveRisk">Close the game first. This replaces the installed car. Back up your saves and cancel if you registered this car in-game or are unsure.</p>:
-              <p>Workshop will rebuild the package for your next install. The car will stay uninstalled.</p>}
+            {installed?<p className="saveRisk">{t("tune.installedRisk")}</p>:
+              <p>{t("tune.uninstalledNote")}</p>}
           </div>:group==="Transmission"?<TransmissionEditor box={profile.transmission} donor={profile.donor}
-            ratios={ratios} setRatios={values=>{setRatioDraft(values);setError("")}}/>:fields.filter(f=>labels[f.key][0]===group).map(f=>{
-            const [,label,help,step,limit]=labels[f.key]
+            ratios={ratios} setRatios={values=>{setRatioDraft(values);setError("")}}/>:fields.filter(f=>fieldMeta[f.key][0]===group).map(f=>{
+            const [,step,limit]=fieldMeta[f.key]
+            const label=fieldLabel(f.key)
+            const help=fieldHelp(f.key)
             const max=Math.min(f.max,Math.max(limit??f.max,initial(f),invalid(f)?0:Number(value(f))))
             return <div key={f.key} className="tuneField">
               <div className="tuneRow">
                 <label htmlFor={f.key}>{label}<small>{f.key}</small></label>
                 <input type="number" id={f.key} min={f.min} max={f.max} step="any" aria-invalid={invalid(f)}
                   value={value(f)} onChange={e=>edit(f.key,e.target.value)}/>
-                <button title="Reset to original" aria-label={"Reset "+label} disabled={draft[f.key]===undefined}
+                <button title={t("tune.resetToOriginal")} aria-label={t("tune.resetFieldAria", { label })} disabled={draft[f.key]===undefined}
                   onClick={()=>edit(f.key)}><RotateCcw size={16}/></button>
               </div>
               <p>{help}</p>
               {f===bias&&front!==null&&<div className="driveSplit">
                 <span>{front===100?"FWD":front===0?"RWD":"AWD"}</span>
-                <span>{fmt(front)}% front · {fmt(100-front)}% rear</span>
+                <span>{t("tune.driveSplit", { front: fmt(front), rear: fmt(100-front) })}</span>
               </div>}
-              <input aria-label={label+" slider"} type="range" step={step} min={f.min} max={max}
+              <input aria-label={t("tune.sliderAria", { label })} type="range" step={step} min={f.min} max={max}
                 value={invalid(f)?initial(f):Number(value(f))} onChange={e=>edit(f.key,e.target.value)}/>
               <div className="tuneScale"><span>{f.min}</span>
-                {invalid(f)?<b>Enter {f.min} to {f.max}</b>:<span>{f.source===null?"Donor":"Imported"} · {baseline(f)}{override(f)&&<b> · Tuned</b>}</span>}
+                {invalid(f)?<b>{t("tune.enterRange", { min: f.min, max: f.max })}</b>:<span>{f.source===null?t("tune.donor"):t("tune.imported")} · {baseline(f)}{override(f)&&<b> · {t("tune.tuned")}</b>}</span>}
                 <span>{fmt(max)}</span>
               </div>
             </div>
           })}
         <details className="tuneSummary">
-          <summary>Handling source · {profile.donor}</summary>
-          <p>{profile.handling?profile.handling+" · "+fields.filter(f=>f.source!==null).length+" imported values":"No matching handling.meta. Starting from the donor."}</p>
-          <p>Donor · <b>{profile.donor}</b></p>
-          <p>Torque and engine inertia use GTA VI settings. Suspension settings come from the donor.</p>
-          {!!profile.skipped.length&&<details><summary>Skipped fields ({profile.skipped.length})</summary>
+          <summary>{t("tune.handlingSource", { donor: profile.donor })}</summary>
+          <p>{profile.handling?t("tune.importedValues", { handling: profile.handling, count: fields.filter(f=>f.source!==null).length }):t("tune.noHandlingMeta")}</p>
+          <p>{t("tune.donorLabel")}<b>{profile.donor}</b></p>
+          <p>{t("tune.gta6SettingsNote")}</p>
+          {!!profile.skipped.length&&<details><summary>{t("tune.skippedFields", { count: profile.skipped.length })}</summary>
             {profile.skipped.map((key,i)=><small key={i}>{key}</small>)}</details>}
         </details>
         </div>
         </div>
-        {visible&&(problem?<div className="dynMessage">Check {problem} to resume estimates.</div>:
+        {visible&&(problem?<div className="dynMessage">{t("tune.checkToResume", { problem })}</div>:
           <Performance setup={{...base,...edits}} rival={rival??base} against={against}
             choose={id=>{setOpponent(undefined);setComparisonError("");setAgainst(id)}}
-            opponents={[{name:"original",title:"Original setup"},{name:"saved",title:"Saved setup"},
-              {name:"donor",title:"Donor · "+profile.donor},...opponents]}
+            opponents={[{name:"original",title:t("tune.originalSetup")},{name:"saved",title:t("tune.savedSetup")},
+              {name:"donor",title:t("tune.donorSetup", { donor: profile.donor })},...opponents]}
             loading={!rival} error={comparisonError}/>)}
       </div>
     </>}
     {error&&<div role="alert" className="tuneError">{error}</div>}
     {profile&&<div className="tuneActions">
-      {busy?<><LoaderCircle className="spin" size={17}/>{stage||"Rebuilding…"}</>:review?<>
-        <button onClick={()=>setReview(false)}>Back to edits</button>
-        <button className="tuneApply" onClick={()=>apply(edits,setError)}>{installed?"Apply and reinstall":"Apply and rebuild"}</button>
+      {busy?<><LoaderCircle className="spin" size={17}/>{stage||t("tune.rebuilding")}</>:review?<>
+        <button onClick={()=>setReview(false)}>{t("tune.backToEdits")}</button>
+        <button className="tuneApply" onClick={()=>apply(edits,setError)}>{installed?t("tune.applyAndReinstall"):t("tune.applyAndRebuild")}</button>
       </>:<>
-        <button onClick={()=>{setDraft({});setRatioDraft(profile.transmission.ratios.map(fmt));setError("")}} disabled={!Object.keys(draft).length&&!gearbox?.modified}><RotateCcw size={15}/>Reset all</button>
-        {problem?<button onClick={()=>go(bad?labels[bad.key][0]:"Transmission")}>Check {problem}</button>:<span>{count} pending</span>}
-        <button className="tuneApply" disabled={!!problem||!count} onClick={()=>setReview(true)}>Review changes<ChevronRight size={17}/></button>
+        <button onClick={()=>{setDraft({});setRatioDraft(profile.transmission.ratios.map(fmt));setError("")}} disabled={!Object.keys(draft).length&&!gearbox?.modified}><RotateCcw size={15}/>{t("tune.resetAll")}</button>
+        {problem?<button onClick={()=>go(bad?fieldMeta[bad.key][0]:"Transmission")}>{t("tune.checkProblem", { problem })}</button>:<span>{t("tune.pendingCount", { count })}</span>}
+        <button className="tuneApply" disabled={!!problem||!count} onClick={()=>setReview(true)}>{t("tune.reviewChanges")}<ChevronRight size={17}/></button>
       </>}
     </div>}
   </div>}

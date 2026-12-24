@@ -1,0 +1,614 @@
+{
+  "common": {
+    "cancel": "Cancel",
+    "close": "Close",
+    "save": "Save",
+    "delete": "Delete",
+    "install": "Install",
+    "uninstall": "Uninstall",
+    "confirmUninstall": "Confirm uninstall",
+    "rebuild": "Rebuild",
+    "rebuildAndReinstall": "Rebuild and reinstall",
+    "dismiss": "Dismiss",
+    "done": "Done",
+    "continue": "Continue",
+    "gotIt": "Got it",
+    "unknown": "Unknown",
+    "available": "available",
+    "unavailable": "unavailable"
+  },
+  "nav": {
+    "brand": "Vehicle Workshop",
+    "tagline": "VI Vehicle Manager",
+    "importVehicle": "Import vehicle",
+    "allVehicles": "All Vehicles",
+    "installedVehicles": "Installed vehicles",
+    "stockVehicles": "Stock Vehicles",
+    "settings": "Settings",
+    "queue": "Queue",
+    "backgroundTasks": "Background tasks"
+  },
+  "import": {
+    "dropPrompt": "Drop a ZIP, 7z, RAR or vehicle files here",
+    "browseFiles": "Browse files",
+    "supportedFormats": "GTA V add-on RPF or loose .yft, .ytd and .meta files.",
+    "heroTitle": "Import A Vehicle",
+    "readyToImport": "READY TO IMPORT",
+    "heroCaption": "Local library · No game files changed",
+    "importsHeading": "Imports",
+    "dropSingleArchive": "Drop one ZIP, 7z or RAR archive at a time.",
+    "openingArchive": "Opening archive",
+    "findingVehicles": "Finding vehicles…",
+    "importingVehicles": "Importing vehicles…",
+    "chooserTitle": "Choose vehicles to import",
+    "chooserSummary": "{{selected}} of {{total}} selected",
+    "clearAll": "Clear all",
+    "selectAll": "Select all",
+    "alreadyImported": "Already imported",
+    "importButton": "Import"
+  },
+  "vehicle": {
+    "installedHeading": "Installed vehicles",
+    "allHeading": "All Vehicles",
+    "searchAll": "Search all vehicles",
+    "searchInstalled": "Search installed vehicles",
+    "searchPlaceholder": "Search vehicles...",
+    "refreshFromDisk": "Refresh from disk",
+    "refreshing": "Refreshing",
+    "viewAll": "View all",
+    "needGameFolder": "To install vehicles, go to Settings → GTA VI game files and choose your GTA VI 1.0.2.1 folder.",
+    "needViseFolder": "Vehicles folder unavailable. Choose the VISE folder in Settings.",
+    "noMatching": "No matching vehicles.",
+    "readingPackages": "Reading packages…",
+    "status": {
+      "missingFiles": "Missing files",
+      "installed": "Installed",
+      "notInstalled": "Not installed",
+      "imported": "Imported"
+    },
+    "previewCard": {
+      "rendering": "Rendering previews…",
+      "queued": "Preview queued…",
+      "failed": "Preview failed · Open to retry",
+      "openToRender": "Open to render previews"
+    },
+    "tabsLabel": "Vehicle view",
+    "overview": "Overview",
+    "tuneCar": "Tune car",
+    "selectViseInSettings": "Select a VISE vehicles folder in Settings.",
+    "editName": "Edit name",
+    "displayName": "Display name",
+    "resetName": "Reset name",
+    "renameFailed": "Workshop could not save the display name on this device.",
+    "regeneratePreviews": "Regenerate previews",
+    "removeFromVisePrompt": "Remove from VISE? The package will be saved for reinstall.",
+    "uninstallSaveRisk": "If you registered this vehicle in-game, uninstalling it can corrupt your save and prevent it from loading. Cancel if it’s registered.",
+    "waitingToInstall": "Waiting to install…",
+    "previewFailedRetry": "{{error}} Reopen this vehicle to retry.",
+    "dimensionsTooltip": "Approximate dimensions of the visible model",
+    "dimensionsAircraft": "Length {{length}} m · Span {{width}} m · Height {{height}} m",
+    "dimensionsVehicle": "Length {{length}} m · Width {{width}} m · Height {{height}} m",
+    "filesHeader": {
+      "installed": "Installed files",
+      "package": "Saved package",
+      "source": "Source files"
+    },
+    "missingList": "Missing {{files}}",
+    "dismissInstallNotice": "Dismiss installation notice",
+    "installConfirmError": "Workshop couldn't confirm the installation. Refresh Installed vehicles.",
+    "tunedReinstalled": "{{title}} tuned and reinstalled",
+    "tunedReady": "{{title}} tuned and ready to install",
+    "rebuiltReinstalled": "{{title}} rebuilt and reinstalled · Spawn as {{name}}",
+    "installedSpawnAs": "{{title}} installed · Spawn as {{name}}",
+    "preparing": "Preparing vehicle",
+    "readyToInstall": "Ready to install",
+    "prepFailed": "Preparation failed",
+    "checkingFiles": "Checking vehicle files",
+    "busy": {
+      "rebuilding": "Rebuilding…",
+      "uninstalling": "Uninstalling…",
+      "installing": "Installing…",
+      "deleting": "Deleting…"
+    },
+    "packageNotice": {
+      "thisInstallation": "This installation",
+      "thisPackage": "This saved package",
+      "unknownVersion": "{{subject}} may be from an older version of Workshop. Its version wasn’t recorded.",
+      "newerVersion": "{{subject}} was made with a newer version of Workshop (v{{version}}).",
+      "olderVersion": "{{subject}} was made with an older version of Workshop (v{{version}}).",
+      "updateWorkshop": "Update Workshop before rebuilding this vehicle.",
+      "restoreMissing": "Restore the missing files in your original import before rebuilding.",
+      "importOriginal": "Import the original vehicle archive to rebuild it with Workshop {{version}}.",
+      "useSavedAsIs": " Install will use the saved package as it is.",
+      "checkSettings": "Check the game and VISE folders in Settings to enable rebuilding.",
+      "rebuildToFix": "Rebuild and reinstall to apply the conversion fixes in Workshop {{version}}.",
+      "installWillRebuild": "Install will rebuild this vehicle from your import using Workshop {{version}}."
+    },
+    "rebuildDialog": {
+      "title": "Rebuild {{title}}?",
+      "description": "Close the game first. Workshop will convert the original import again and replace the installed package. Your spawn ID and gallery will stay the same.",
+      "risk": "Back up your saves. Replacing a registered vehicle can prevent a save from loading. Cancel if you registered it or you’re unsure."
+    },
+    "replaceGalleryDialog": {
+      "title": "Regenerate previews?",
+      "description": "Workshop will replace all four gallery views for {{title}}. This includes any saved Blender renders. Your installed vehicle will stay unchanged.",
+      "action": "Regenerate"
+    },
+    "deleteDialog": {
+      "title": "Delete {{title}}?",
+      "riskPrefix": "Did you register this vehicle in-game?",
+      "riskBody": "Deleting a registered vehicle can corrupt your save and prevent it from loading. Choose Cancel if you registered it or you’re unsure.",
+      "uninstallPrefix": "Workshop will uninstall {{name}} from VISE. ",
+      "description": "{{prefix}}This permanently removes the imported files, previews, converted package and saved name. Your original archive will stay untouched.",
+      "irreversible": "This cannot be undone.",
+      "stoppingJobs": "Stopping vehicle jobs…",
+      "removing": "Removing vehicle…",
+      "confirm": "Delete permanently"
+    }
+  },
+  "queue": {
+    "title": "Queue",
+    "summary": "{{running}} running · {{waiting}} waiting",
+    "noTasks": "No background tasks",
+    "inProgress": "In progress",
+    "waiting": "Waiting",
+    "kind": {
+      "Preview": "Preview",
+      "Preparation": "Preparation"
+    },
+    "rendering": "Rendering previews…",
+    "preparing": "Preparing vehicle…",
+    "queued": "Queued",
+    "emptyTitle": "Queue is empty",
+    "emptyDescription": "Preview renders and vehicle preparation will appear here when you import a vehicle."
+  },
+  "stock": {
+    "title": "Stock Vehicles",
+    "allCategories": "All categories",
+    "categoryAria": "Vehicle category",
+    "searchAria": "Search stock vehicles",
+    "searchPlaceholder": "Search vehicles...",
+    "chooseGameFolder": "Choose game folder",
+    "noMatch": "No stock vehicles match your search.",
+    "photoUnavailable": "Photo unavailable",
+    "noPhoto": "No stock photo",
+    "manufacturer": "Manufacturer",
+    "category": "Category",
+    "spawnName": "Spawn name",
+    "categories": {
+      "Boats": "Boats",
+      "Coupes & Sedans": "Coupes & Sedans",
+      "Emergency & Military": "Emergency & Military",
+      "Helicopters": "Helicopters",
+      "Industrial & Utility": "Industrial & Utility",
+      "Motorcycles & Bicycles": "Motorcycles & Bicycles",
+      "Muscle": "Muscle",
+      "Off-Road": "Off-Road",
+      "Planes": "Planes",
+      "SUVs & Pickups": "SUVs & Pickups",
+      "Sports": "Sports",
+      "Sports Classics": "Sports Classics",
+      "Super": "Super",
+      "Trailers & Trains": "Trailers & Trains",
+      "Vans & Buses": "Vans & Buses"
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "language": {
+      "title": "Language",
+      "description": "Choose the display language for Vehicle Workshop.",
+      "selectAria": "Display language"
+    },
+    "runner": {
+      "title": "Runner and VISE",
+      "detected": "VISE detected",
+      "unavailable": "VISE unavailable",
+      "needed": "Runner folder needed",
+      "openSetup": "Open setup",
+      "vfsUnavailable": "VISE or vise-vfs unavailable",
+      "unverified": "VISE detected. Workshop couldn’t verify its version. Use the official VISE installer to update this copy.",
+      "downloading": "Downloading and verifying VISE…",
+      "checking": "Checking for VISE updates…",
+      "available": "VISE v{{version}} is available.",
+      "upToDate": "VISE is up to date.",
+      "checkFailed": "Couldn’t check for VISE updates.",
+      "waitQueue": "Wait for the queue to finish before upgrading.",
+      "closeGame": "Close GTA VI before upgrading. Your current menu selection will be kept.",
+      "checkButton": "Check for VISE updates",
+      "upgradeButton": "Upgrade to v{{version}}",
+      "upgrading": "Upgrading VISE…"
+    },
+    "gameFiles": {
+      "title": "GTA VI game files",
+      "description": "Workshop reads local registration data from GTA VI 1.0.2.1.",
+      "choose": "Choose game folder",
+      "choosing": "Choosing game"
+    },
+    "conversion": {
+      "title": "Conversion",
+      "status": "VISE packaging {{packaging}} · Gallery rendering {{previews}}"
+    },
+    "renderer": {
+      "title": "Preview renderer",
+      "description": "Applies to new previews. Use Regenerate previews in a vehicle’s gallery to refresh existing images.",
+      "cycles": "Cycles",
+      "cyclesDesc": "Ray-traced lighting, reflections and shadows",
+      "rust": "Rust",
+      "rustDesc": "Lightweight previews with simpler lighting",
+      "useGpu": "Use a compatible GPU when available",
+      "gpuAuto": "Falls back to CPU automatically",
+      "gpuCpuOnly": "CPU only",
+      "saveFailed": "Workshop could not save your renderer preference."
+    },
+    "galleryPreview": {
+      "title": "Gallery Preview",
+      "description": "Choose the view shown on vehicle cards and when you open a gallery.",
+      "saveFailed": "Workshop could not save the gallery preference."
+    },
+    "motion": {
+      "animatePreviews": "Animate vehicle previews"
+    },
+    "wheelWidth": {
+      "title": "Wheel width",
+      "description": "Scales the collider-derived wheel width (50%–150%) when preparing, installing, or rebuilding vehicles.",
+      "ariaLabel": "Wheel width percentage",
+      "reset": "Reset to 100%",
+      "saveFailed": "Workshop could not save your wheel width preference."
+    },
+    "viseFolder": {
+      "title": "VISE vehicles folder",
+      "usingManual": "Using the selected runner folder.",
+      "usingLauncher": "Using your launcher settings.",
+      "customActive": "Custom folder active. Launcher vehicles folder is {{path}}",
+      "checkRunner": "Check the runner folder and make sure vise-vfs is installed and enabled in VISE.",
+      "chooseFolder": "Choose folder",
+      "choosingFolder": "Choosing folder",
+      "useLauncher": "Use regular launcher",
+      "detectingLauncher": "Detecting launcher"
+    },
+    "collection": {
+      "title": "Install a prepared collection",
+      "description": "Close the game. Choose a trusted Workshop mods folder with vehicles and registration. Requires an empty VISE stream folder.",
+      "action": "Install collection",
+      "installing": "Installing collection...",
+      "verifyError": "Check Installed vehicles to confirm this collection.",
+      "installedResult": "Installed {{count}} vehicles.{{suffix}}",
+      "startNormally": " Start the game normally.",
+      "successToast": "{{count}} vehicles installed"
+    },
+    "library": {
+      "title": "Import library",
+      "description": "Extracted source files and previews stay separate from your game."
+    },
+    "notices": {
+      "summary": "Stock photo reader · Third-party notices"
+    }
+  },
+  "rebuildAll": {
+    "title": "Debug",
+    "blockedFolders": "Check the VISE and game folders to enable rebuilding.",
+    "blockedQueue": "Wait for the queue to finish before rebuilding.",
+    "blockedEmpty": "No Workshop vehicles are installed.",
+    "description": "Rebuild every installed vehicle from its original import, including vehicles already on this version. Uninstalled vehicles stay uninstalled.",
+    "action": "Rebuild and reinstall all vehicles",
+    "checkingVehicles": "Checking installed vehicles…",
+    "foldersError": "Check the VISE and game folders.",
+    "rebuilding": "Rebuilding vehicles…",
+    "summary": "{{installed}} reinstalled · {{failed}} failed · {{skipped}} skipped · {{remaining}} remaining",
+    "statusStopped": "Rebuild stopped",
+    "statusComplete": "Rebuild complete",
+    "statusRunning": "Rebuilding vehicles",
+    "statusConfirm_one": "Rebuild {{count}} installed vehicle?",
+    "statusConfirm_other": "Rebuild {{count}} installed vehicles?",
+    "statusNone": "No vehicles ready to rebuild",
+    "failedHeading": "Failed",
+    "progress": "Vehicle {{current}} of {{total}} · ",
+    "progressAria": "Vehicles processed",
+    "checkingFiles": "Checking vehicle files…",
+    "confirmDescription": "Close the game first. Workshop will replace these installations one at a time. Donor selection runs again. Spawn IDs and galleries stay the same.",
+    "vehiclesToRebuild": "Vehicles to rebuild ({{count}})",
+    "saveRisk": "Back up your saves. Replacing a registered vehicle can prevent a save from loading. Cancel if you registered any of these vehicles or you’re unsure.",
+    "skippedCount": "Skipped ({{count}})",
+    "stopping": "Stopping after this vehicle…",
+    "stopAfterCurrent": "Stop after current vehicle",
+    "plan": {
+      "newerVersion": "Built with a newer Workshop version",
+      "missingImport": "Original import missing or incomplete",
+      "checkFolders": "Check the VISE and game folders before continuing.",
+      "filesChanged": "Installation or source files changed. Check the vehicle before retrying.",
+      "verifyFailed": "Couldn’t verify the installation. {{error}}",
+      "checkInstalled": "Check Installed vehicles before retrying.",
+      "confirmFailed": "Workshop couldn’t confirm the installation.",
+      "scanFailed": "Workshop couldn’t check the installations. {{error}}"
+    }
+  },
+  "updates": {
+    "title": "Updates",
+    "checking": "Checking for updates…",
+    "checkShort": "Checking…",
+    "error": "Couldn’t check for updates",
+    "available": "Update available: v{{version}}",
+    "latest": "You’re on the latest version",
+    "prompt": "Check GitHub for a newer version of Vehicle Workshop.",
+    "installedVersion": "Installed version:",
+    "lastChecked": "Last checked: {{time}}",
+    "never": "Never",
+    "today": "Today",
+    "checkButton": "Check For Updates",
+    "waitQueue": "Wait for the queue to finish before installing.",
+    "dialogTitle": "Install update",
+    "whatsNew": "What’s new",
+    "noNotes": "No release notes were provided.",
+    "updating": "Updating Workshop…",
+    "downloading": "Downloading and verifying the update…",
+    "waitTasks": "Wait for current tasks to finish before updating.",
+    "restartNote": "Vehicle Workshop will restart to complete the update. Back up your game saves before continuing.",
+    "updatingShort": "Updating…"
+  },
+  "about": {
+    "ariaLabel": "About Vehicle Workshop {{version}}",
+    "ariaLabelUpdate": "About Vehicle Workshop {{version}}, update available",
+    "title": "About Vehicle Workshop",
+    "titleUpdate": "About Vehicle Workshop — update available",
+    "closeAria": "Close About",
+    "version": "Version {{version}}",
+    "workshopUpdates": "Workshop updates",
+    "viewUpdates": "View updates",
+    "tryAgain": "Try again",
+    "thanks": "Thanks for using Vehicle Workshop! If you run into any issues, please let me know."
+  },
+  "gallery": {
+    "views": {
+      "quarter": "Front ¾",
+      "front": "Front",
+      "side": "Side",
+      "rear": "Rear ¾"
+    },
+    "prevView": "Previous view",
+    "nextView": "Next view",
+    "openFull": "Open full resolution",
+    "showView": "Show {{label}}",
+    "fullGallery": "Full resolution gallery",
+    "fit": "Fit",
+    "actual": "100%",
+    "closeFull": "Close full resolution"
+  },
+  "tune": {
+    "groups": {
+      "Powertrain": "Powertrain",
+      "Transmission": "Transmission",
+      "Grip": "Grip",
+      "Brakes": "Brakes",
+      "Body": "Body"
+    },
+    "fields": {
+      "fDriveBiasFront": {
+        "label": "Front drive bias",
+        "help": "Share of drive torque sent to the front wheels. Use 0 for rear drive or 1 for front drive."
+      },
+      "fEngineTorqueMultiplier": {
+        "label": "Engine torque",
+        "help": "Scales the donor’s torque curve. Higher values give more pull and can overwhelm grip."
+      },
+      "fEngineInertia": {
+        "label": "Engine inertia",
+        "help": "Higher inertia makes the engine slower to gain and lose revs."
+      },
+      "fInitialDragCoeff": {
+        "label": "Air resistance",
+        "help": "More drag limits acceleration at higher speeds."
+      },
+      "fSteeringLock": {
+        "label": "Steering lock (°)",
+        "help": "Maximum steering angle. Higher angles allow tighter turns."
+      },
+      "fTractionBiasFront": {
+        "label": "Front traction bias",
+        "help": "Shifts the grip balance toward the front as the value rises."
+      },
+      "fLowSpeedTractionLossMult": {
+        "label": "Low-speed grip loss",
+        "help": "Increase for easier wheelspin when pulling away."
+      },
+      "fBrakeForce": {
+        "label": "Brake force",
+        "help": "Higher force slows the car harder until the tires lose grip."
+      },
+      "fBrakeBiasFront": {
+        "label": "Front brake bias",
+        "help": "Fraction of braking applied at the front. An even split is 0.5."
+      },
+      "fHandBrakeForce": {
+        "label": "Handbrake force",
+        "help": "Controls how strongly the handbrake slows the wheels."
+      },
+      "fMass": {
+        "label": "Mass (kg)",
+        "help": "Changes vehicle weight and momentum during collisions."
+      },
+      "vecCentreOfMassOffset.x": {
+        "label": "Center of mass · lateral (m)",
+        "help": "Moves weight across the car. Positive is right."
+      },
+      "vecCentreOfMassOffset.y": {
+        "label": "Center of mass · longitudinal (m)",
+        "help": "Positive values move weight toward the front axle."
+      },
+      "vecCentreOfMassOffset.z": {
+        "label": "Center of mass · height (m)",
+        "help": "Lower values reduce the tendency to tip."
+      },
+      "vecInertiaMultiplier.x": {
+        "label": "Pitch inertia",
+        "help": "Resistance to pitching under braking and acceleration."
+      },
+      "vecInertiaMultiplier.y": {
+        "label": "Roll inertia",
+        "help": "Resistance to rotating around the length of the car."
+      },
+      "vecInertiaMultiplier.z": {
+        "label": "Yaw inertia",
+        "help": "Higher values slow the car’s rotation into turns."
+      },
+      "fOilVolume": {
+        "label": "Oil volume (L)",
+        "help": "Amount of engine oil in the vehicle."
+      }
+    },
+    "readingHandling": "Reading handling data…",
+    "pendingChange_one": "{{count}} pending change",
+    "pendingChange_other": "{{count}} pending changes",
+    "installedRisk": "Close the game first. This replaces the installed car. Back up your saves and cancel if you registered this car in-game or are unsure.",
+    "uninstalledNote": "Workshop will rebuild the package for your next install. The car will stay uninstalled.",
+    "resetToOriginal": "Reset to original",
+    "resetFieldAria": "Reset {{label}}",
+    "driveSplit": "{{front}}% front · {{rear}}% rear",
+    "sliderAria": "{{label}} slider",
+    "enterRange": "Enter {{min}} to {{max}}",
+    "donor": "Donor",
+    "imported": "Imported",
+    "tuned": "Tuned",
+    "handlingSource": "Handling source · {{donor}}",
+    "importedValues": "{{handling}} · {{count}} imported values",
+    "noHandlingMeta": "No matching handling.meta. Starting from the donor.",
+    "donorLabel": "Donor · ",
+    "gta6SettingsNote": "Torque and engine inertia use GTA VI settings. Suspension settings come from the donor.",
+    "skippedFields": "Skipped fields ({{count}})",
+    "checkToResume": "Check {{problem}} to resume estimates.",
+    "originalSetup": "Original setup",
+    "savedSetup": "Saved setup",
+    "donorSetup": "Donor · {{donor}}",
+    "rebuilding": "Rebuilding…",
+    "backToEdits": "Back to edits",
+    "applyAndReinstall": "Apply and reinstall",
+    "applyAndRebuild": "Apply and rebuild",
+    "resetAll": "Reset all",
+    "checkProblem": "Check {{problem}}",
+    "pendingCount": "{{count}} pending",
+    "reviewChanges": "Review changes"
+  },
+  "transmission": {
+    "reverse": "Reverse",
+    "gear": "Gear {{num}}",
+    "forwardGears": "Forward gears",
+    "resetToDonor": "Reset to donor",
+    "summary": "{{donor}} · {{count}} forward gears. Higher ratios give more pull and lower speed in that gear.",
+    "colGear": "Gear",
+    "colRatio": "Ratio",
+    "colRedline": "At redline",
+    "added": "Added",
+    "resetGearAria": "Reset {{gear}}",
+    "donorRatioTitle": "Donor ratio {{ratio}}",
+    "footerNote": "Donor ratios appear under each gear. Forward ratios must decrease from first to last. Redline speeds are estimates.",
+    "errors": {
+      "enterNumber": "Enter a number.",
+      "reverseRange": "Reverse must be between −10 and −0.1.",
+      "forwardRange": "Use 0.1 to 10 for forward ratios.",
+      "mustDecrease": "{{gear}} must be lower than gear {{prev}}."
+    }
+  },
+  "performance": {
+    "fullThrottleRun": "Full-throttle run",
+    "gear": "Gear",
+    "ofGears": "of {{count}}",
+    "to1km": "{{seconds}} s to 1 km",
+    "incomplete1km": "1 km incomplete",
+    "shifts": "{{count}} shifts",
+    "stop": "Stop",
+    "replay": "Replay",
+    "speedOverDistance": "Speed over distance",
+    "wheelForceVsDrag": "Wheel force vs. drag",
+    "byGear": "By gear",
+    "speedGraphAria": "Speed in km/h against distance in meters",
+    "forceGraphAria": "Wheel force per kilogram and resistance by road speed",
+    "yourTune": "Your tune",
+    "dragRolling": "Drag + rolling",
+    "shift": "Shift",
+    "topSpeedLabel": "Top speed",
+    "dragRaceTitle": "Drag race · ¼ mile",
+    "finished": "Finished",
+    "standingStart": "Standing start",
+    "race": "Race",
+    "racing": "Racing…",
+    "incomplete": "Incomplete",
+    "tie": "Tie",
+    "ahead": "Ahead {{seconds}} s",
+    "behind": "Behind {{seconds}} s",
+    "original": "Original",
+    "topSpeed": "Top speed",
+    "gearSub": "Gear {{num}}",
+    "noLaunch": "No launch",
+    "sprint": "0–100 km/h",
+    "shiftCount_one": "{{count}} shift",
+    "shiftCount_other": "{{count}} shifts",
+    "notReached": "Not reached",
+    "quarterMile": "Quarter mile",
+    "trapSpeed": "Trap {{speed}} km/h",
+    "lapEstimate": "Lap estimate",
+    "testCircuit": "2 km test circuit",
+    "title": "Performance estimates",
+    "howItWorks": "How it works",
+    "howItWorksBody": "These comparisons use a simplified simulation. Actual GTA VI speeds and times can differ. Each car uses its own forward ratios. We estimate shift speeds from the donor's top gear and gearbox speed, holding final drive constant as you edit. We assume a 7,000 rpm redline, 0.24 s shifts and dry tires. The model treats torque as peak N·m, scales air resistance with drag, and estimates launch grip from drive split, weight transfer and low-speed grip loss. The flying lap uses four 375 m straights and four 125 m bends with simplified braking. Steering, rotational body inertia, traction bias, handbrake and oil settings are saved to the car but aren't simulated. The drag race covers a quarter mile (1,320 ft). The full-throttle run continues to 1 km. Both have a 120 s limit.",
+    "loadingComparison": "Loading comparison…",
+    "compareAgainst": "Compare against"
+  },
+  "dialogs": {
+    "limit": {
+      "collectionTitle": "Collection exceeds the {{limit}}-vehicle limit",
+      "reachedTitle": "{{limit}}-vehicle limit reached",
+      "reachedStrong": "Installation complete. All slots are in use.",
+      "blockedStrong": "Nothing was installed.",
+      "collectionAdvice": "Choose a collection with {{limit}} vehicles or fewer.",
+      "reachedAdvice": "Uninstall a vehicle before installing another. You can still import, preview and rebuild vehicles."
+    },
+    "saveWarning": {
+      "title": "Protect your game save",
+      "strong": "Do not register Workshop vehicles as your own in GTA VI.",
+      "riskBody": "Deleting or uninstalling a registered vehicle can corrupt your save and prevent it from loading.",
+      "futureBody": "Future Workshop updates could also cause problems with your save. Back up your saves before using or updating Workshop.",
+      "acknowledge": "I understand"
+    },
+    "welcome": {
+      "title": "Welcome to Vehicle Workshop",
+      "subtitle": "Get ready to bring your vehicles into GTA VI.",
+      "checking": "Checking your installation…",
+      "runnerName": "VODKA, VIctory Suspect or Darner",
+      "selected": "Selected",
+      "detected": "Detected",
+      "folderNeeded": "Folder needed",
+      "locatePrompt": "Choose the installation folder containing vodka.exe, victory-suspect.exe or darner.exe.",
+      "choosingFolder": "Choosing folder…",
+      "changeFolder": "Change folder",
+      "locateRunner": "Locate runner",
+      "detecting": "Detecting…",
+      "useLauncher": "Use launcher settings",
+      "manualNote": "Workshop will use this folder. Select the same runner in your launcher.",
+      "viseName": "VISE",
+      "setupNeeded": "Setup needed",
+      "streamingStrong": "Required for vehicle streaming",
+      "streamingBody": "Enable vise-vfs in VISE and keep it enabled when you play. Without it, GTA VI won't load your installed vehicles.",
+      "foundPlugin": "Workshop found the VISE streaming plugin.",
+      "customFolder": "A custom vehicles folder is active. Review it in Settings.",
+      "closeGamePlugins": "Close the game before installing or updating plugins.",
+      "browserLabel": "Workshop menu",
+      "vtolLabel": "VTOL switch",
+      "stateInstalled": "Installed",
+      "stateDifferent": "Different version",
+      "stateNotInstalled": "Not installed",
+      "browserDesc": "Browse vehicles and use Spawn inside from the VISE menu.",
+      "vtolDesc": "Switch flight modes with E or hold L3 for 0.65 seconds. Workshop installs this plugin automatically with supported aircraft.",
+      "updateAction": "Update",
+      "installAction": "Install",
+      "updatingPlugin": "Updating plugin…",
+      "installingPlugin": "Installing plugin…",
+      "installVisePrompt": "Close the game. Workshop will download the latest stable VISE release from GitHub, verify it and run its installer with the VISE menu in the folder above. Workshop will also install the VTOL switch.",
+      "installingVise": "Installing VISE…",
+      "installViseButton": "Download & install VISE",
+      "checkingShort": "Checking…",
+      "checkAgain": "Check again",
+      "openWorkshop": "Open Workshop",
+      "skipForNow": "Skip for now"
+    }
+  }
+}
