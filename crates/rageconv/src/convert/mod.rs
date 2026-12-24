@@ -7,6 +7,7 @@ pub mod gunship;
 pub mod lamp_glass;
 pub mod lamps;
 pub mod pipeline;
+pub mod plates;
 pub mod signals;
 pub mod tangents;
 pub mod tank;

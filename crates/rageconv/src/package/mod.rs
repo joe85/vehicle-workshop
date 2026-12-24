@@ -3,6 +3,7 @@ mod handling;
 mod transport;
 mod identity;
 mod install;
+pub(crate) mod plate;
 mod lights;
 mod vehicle;
 mod wheels;
@@ -76,6 +77,16 @@ fn register(
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [action, path] = args {
+        if action == "plate-support" {
+            let source = Path::new(path);
+            install::plain(source)?;
+            let base = source.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
+            let files = vehicle::body_sources(source, base)?;
+            println!("{}", rageconv::convert::pipeline::supports_plate(&files)?);
+            return Ok(());
+        }
+    }
     if args.first().is_some_and(|s| s == "isolate-identity") {
         return identity::run(&args[1..]);
     }
@@ -84,16 +95,29 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let vi = Path::new(vi);
     let layouts = layouts();
-    let tune = match extra {
-        [] => None,
-        [flag, values] if flag == "--tune" && matches!(action.as_str(), "prepare" | "rebuild") => {
-            let tune = serde_json::from_str(values)?;
-            handling::tuning::validate(&tune)?;
-            Some(tune)
+    let mut plate = None;
+    let mut tune = None;
+    let mut args = extra.iter();
+    while let Some(flag) = args.next() {
+        if !matches!(action.as_str(), "prepare" | "rebuild") {
+            return Err("Unexpected customization for this operation".into());
         }
-        _ => return Err("Invalid tuning arguments".into()),
-    };
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref())
+        match flag.as_str() {
+            "--tune" if tune.is_none() => {
+                let values = serde_json::from_str(args.next().ok_or("Missing tune")?)?;
+                handling::tuning::validate(&values)?;
+                tune = Some(values);
+            }
+            "--plate" if plate.is_none() => {
+                let path = args.next().ok_or("Missing plate path")?;
+                let design = plate::load(Path::new(path))?.ok_or("Missing plate design")?;
+                plate = Some(plate::Change::Apply(design));
+            }
+            "--restore-plates" if plate.is_none() => plate = Some(plate::Change::Restore),
+            _ => return Err("Invalid customization arguments".into()),
+        }
+    }
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref())
 }
 #[cfg(test)]
 mod tests {

@@ -393,6 +393,18 @@ pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
     identity::check(&doc, d, name)?;
     Ok(doc.data)
 }
+pub(super) fn body_sources(source: &Path, base: &str) -> Result<Vec<String>> {
+    let mut files = vec![];
+    for suffix in ["", "_hi", "_mid"] {
+        let path = source.join(format!("{base}{suffix}.yft"));
+        if path.try_exists()? {
+            install::plain(&path)?;
+            files.push(path.display().to_string());
+        }
+    }
+    Ok(files)
+}
+
 pub fn build(
     vi: &Path,
     source: &Path,
@@ -400,17 +412,12 @@ pub fn build(
     tmp: &Path,
     layouts: &BTreeMap<String, Layout>,
     tune: &handling::tuning::Tune,
+    plate: Option<&plate::Plate>,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
         .ok_or("Expected imported model")?;
-    let mut args = Vec::new();
-    for s in ["", "_hi", "_mid"] {
-        let f = source.join(format!("{base}{s}.yft"));
-        if f.is_file() {
-            args.push(f.display().to_string())
-        }
-    }
+    let mut args = body_sources(source, base)?;
     let mut textures: Vec<_> = fs::read_dir(source)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "ytd"))
@@ -436,6 +443,7 @@ pub fn build(
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
+    options.plate = plate.map(|p| p.texture(name)).transpose()?;
     options.recover_physics = d.group.starts_with("cars_");
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
@@ -491,12 +499,32 @@ pub fn build(
         if rig.get_or_insert_with(|| own.clone()) != &own {
             return Err(format!("{stem} has other joints than {name}").into());
         }
-        write(
-            format!("{stem}.zft"),
-            loose(98, data.virtual_(), &data.physical()),
-        )?;
-        delta += &format!("uniq u64 {:016x}\n", h(&stem));
+        let gpu = data.physical();
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
+        if plate.is_some() {
+            let mounts = report["plate_mounts"].as_array().filter(|a|a.len()==2).ok_or("Missing plate joint audit")?;
+            if !report["plate_triangles"].is_array() {return Err("Missing plate geometry audit".into())}
+            for (native, replacement) in rageconv::convert::plates::MOUNTS.iter().zip(mounts) {
+                if let Some(alias) = replacement.as_str() {
+                    let bones = rig.as_ref().unwrap();
+                    if bones.iter().any(|(n,t,_)| n == native || *t == bone_tag(native)) ||
+                        !bones.iter().any(|(n,t,_)| n == alias && *t == bone_tag(alias)) {
+                        return Err(format!("Invalid plate joint lookup in {stem}: {native}").into());
+                    }
+                }
+            }
+        }
+        if report["plate_triangles"].as_array().is_some_and(|slots| slots.iter().any(|v|v.as_u64().unwrap_or(0)>0)) {
+            if let Some(plate) = &options.plate {
+                // Verify the serialized GPU pages as well as the converter's material binding.
+                let tiled = rageconv::textures::embed::tile_texture(plate)?;
+                if memchr::memmem::find(&gpu, &tiled).is_none() {
+                    return Err("Converted vehicle is missing the applied plate pixels".into());
+                }
+            }
+        }
+        write(format!("{stem}.zft"), loose(98, data.virtual_(), &gpu))?;
+        delta += &format!("uniq u64 {:016x}\n", h(&stem));
         if !report["glowing_lamps"].is_null() {
             lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
         }
@@ -525,6 +553,11 @@ pub fn build(
             .filter(|r| r["subsystem"] == "materials" || r["subsystem"] == "gta6.from_v" && r["severity"] == "unsupported")
             .collect();
         audit[&stem] = json!({"materials":rows, "notes":notes});
+        if plate.is_some() {
+            for key in ["plate_triangles","plate_mounts","plate_patches","embedded_textures","lods"] {
+                audit[&stem][key] = report[key].clone();
+            }
+        }
         sockets.push(report["pilot_sockets"].clone())
     }
     fs::write(folder.join("rvr-materials.json"), serde_json::to_vec_pretty(&audit)?)?;

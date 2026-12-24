@@ -40,7 +40,7 @@ dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:
 .tuneRow input[aria-invalid=true]{border-color:#ff977f}
 .tuneRow button{color:var(--amber);padding:5px}
 .tune p{font-size:13px;color:#c1c1cb;line-height:1.45;margin:7px 0}
-.tune input[type=range]{display:block;width:100%;margin:10px 0 5px;cursor:pointer;accent-color:var(--amber)}
+.tuneControls input[type=range]{display:block;width:100%;margin:10px 0 5px;cursor:pointer;accent-color:var(--amber)}
 .tuneScale,.driveSplit{justify-content:space-between;gap:6px;font-size:12px;color:#b4b4bf;font-variant-numeric:tabular-nums}
 .driveSplit{color:var(--amber);font-weight:600}
 .tune b{color:var(--amber);font-weight:600;background:none;margin:0;padding:0}
@@ -123,3 +123,14 @@ dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:
  .vehicleDetails>.vehicleTitle{min-height:64px;padding-block:7px}
  .labPhoto{width:94px}
  .vehicleDetails>.close{top:13px} .tuneActions{min-height:48px;padding-block:6px}  .dyn{--gap:9px}  .dynStats>div,.dynPanel{padding:9px 11px}  .dynStats strong{font-size:21px}  .dynStats small{margin-bottom:0}  @media(min-width:1131px){.dynPanels{flex-basis:419px;grid-template-rows:repeat(2,minmax(205px,1fr))}} }
+
+.tuneSections{gap:6px;padding:0 14px;background:#141416}
+.tuneSections button{flex:0 0 auto;padding:11px 22px;font-size:15px;gap:9px;border-bottom-width:3px}
+.tuneSections i{right:8px;top:12px;height:5px;width:5px}
+.tune .designActions button:nth-child(2):not(.tuneApply){margin-left:0;color:#ddd}
+.reviewPlate,.plateRestore{display:grid;place-items:center;min-width:0;flex:1;background:radial-gradient(ellipse,#36373e,#141416);padding:24px}
+.reviewPlate{container-type:size}
+.reviewPlate img{width:min(90%,160cqh);border-radius:5% / 10%;filter:drop-shadow(0 8px 8px #000a)}
+.tuneReview span{min-width:0;overflow-wrap:anywhere}
+.tuneReview button:has(small){text-align:right}
+@media(max-height:740px){.tuneSections button{padding-block:7px}}

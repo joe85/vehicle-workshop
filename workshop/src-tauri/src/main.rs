@@ -297,18 +297,50 @@ async fn car_tuning(app: tauri::AppHandle, name: String) -> Result<serde_json::V
     tauri::async_runtime::spawn_blocking(move || {
         let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
         converter::source(&dir.join("imports"), base)?;
-        let mut cmd = converter::package(&vehicles_root(&dir), &dir, &name, "tuning")?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let output = cmd.output().map_err(err)?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        serde_json::from_slice(&output.stdout).map_err(err)
+        command_json(converter::package(&vehicles_root(&dir), &dir, &name, "tuning")?)
     }).await.map_err(err)?
+}
+
+fn command_json<T: serde::de::DeserializeOwned>(mut cmd: std::process::Command) -> Result<T> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd.output().map_err(err)?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&output.stdout).map_err(err)
+}
+
+#[tauri::command]
+async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).env("RAGECONV_ROOT", project())
+            .args(["workshop", "plate-support"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
+fn car_plate(app: tauri::AppHandle, name: String) -> Result<Option<serde_json::Value>> {
+    let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+    let path = converter::source(&data(&app)?.join("imports"), base)?.join("workshop-plate.json");
+    if !path.try_exists().map_err(err)? {
+        return Ok(None);
+    }
+    let meta = fs::symlink_metadata(&path).map_err(err)?;
+    if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+        return Err("Invalid plate file".into());
+    }
+    let mut design: serde_json::Value = serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+    design.as_object_mut().ok_or("Invalid plate")?.remove("texture");
+    Ok(Some(design))
 }
 
 #[tauri::command]
@@ -316,6 +348,8 @@ async fn change_package(
     app: tauri::AppHandle,
     name: String,
     action: String,
+    plate: Option<serde_json::Value>,
+    restore_plates: Option<bool>,
     tune: Option<std::collections::BTreeMap<String, f64>>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
@@ -348,6 +382,24 @@ async fn change_package(
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        if restore_plates == Some(true) {
+            if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected plate removal for this operation".into());
+            }
+            cmd.arg("--restore-plates");
+        }
+        // Keep image data off the Windows command line and alive through child.wait().
+        let _plate_file = if let Some(plate) = plate {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected plate for this operation".into());
+            }
+            let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(file.as_file_mut(), &plate).map_err(err)?;
+            cmd.arg("--plate").arg(file.path());
+            Some(file)
+        } else {
+            None
+        };
         if let Some(tune) = tune {
             if !matches!(action.as_str(), "prepare" | "rebuild") {
                 return Err("Unexpected tune for this operation".into());
@@ -584,6 +636,8 @@ fn main() {
             inspect_archive,
             import_selected,
             car_tuning,
+            car_plate,
+            car_plate_support,
             change_package,
             jobs::cancel_vehicle_jobs,
             gallery_image
