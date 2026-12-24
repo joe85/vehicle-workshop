@@ -12,8 +12,8 @@ const SET: u32 = 0xf5e9d7df;
 const COMPONENT: u32 = 0x77f2b89e;
 pub(super) const MOUNT: u32 = 0x6191ddc2;
 pub(super) const BODY_LINK: u32 = 0xabfa1e31;
-const SELECTOR: u32 = 0x51aab7c1;
-const OPTIONS: u32 = 0x63368d27;
+pub(super) const SELECTOR: u32 = 0x51aab7c1;
+pub(super) const OPTIONS: u32 = 0x63368d27;
 const FEATURES: [u32; 4] = [SET, MOUNT, BODY_LINK, SELECTOR];
 
 pub(super) fn mount_components<'a>(d: &'a Doc, r: &'a [u8]) -> impl Iterator<Item = u32> + 'a {
@@ -217,7 +217,9 @@ impl<'a> Graph<'a> {
         if !leaks.is_empty() {
             return Err(format!("{name} (donor {template}): {}", leaks.join("; ")).into());
         }
-        if !body || !counts.contains_key("configurations") || !counts.contains_key("profiles") {
+        let profiles = counts.get("profiles").copied().unwrap_or(0);
+        if !body || profiles == 0 || (!counts.contains_key("configurations")
+            && !family::profile_only(self.d, template, profiles)) {
             return Err(format!("{name}: incomplete published configuration").into());
         }
         counts.insert("unresolved_ids", external.len());

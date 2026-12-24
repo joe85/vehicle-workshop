@@ -27,7 +27,7 @@ function photo(key:string){
   return request
 }
 
-function Picture({car,ready}:{car:Model;ready:boolean}){
+export function Picture({car,ready,compact=false}:{car:Model;ready:boolean;compact?:boolean}){
   const { t } = useTranslation()
   const frame=useRef<HTMLSpanElement>(null)
   const [url,setUrl]=useState("")
@@ -57,7 +57,7 @@ function Picture({car,ready}:{car:Model;ready:boolean}){
   },[ready,car.key])
   return <span className="stockPicture" ref={frame}>
     {url?<img src={url} alt={car.title}/>:!car.key||failed||!ready?
-      <><CarFront size={40} strokeWidth={1.2}/>{car.key?t("stock.photoUnavailable"):t("stock.noPhoto")}</>:
+      compact?<CarFront size={26} strokeWidth={1.4}/>:<><CarFront size={40} strokeWidth={1.2}/>{car.key?t("stock.photoUnavailable"):t("stock.noPhoto")}</>:
       <LoaderCircle className="spin" size={26}/>}
   </span>
 }

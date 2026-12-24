@@ -297,7 +297,7 @@ async fn car_tuning(app: tauri::AppHandle, name: String) -> Result<serde_json::V
     tauri::async_runtime::spawn_blocking(move || {
         let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
         converter::source(&dir.join("imports"), base)?;
-        command_json(converter::package(&vehicles_root(&dir), &dir, &name, "tuning")?)
+        command_json(converter::package(&vehicles_root(&dir), &dir, &name, "tuning", None)?)
     }).await.map_err(err)?
 }
 
@@ -343,6 +343,14 @@ fn car_plate(app: tauri::AppHandle, name: String) -> Result<Option<serde_json::V
     Ok(Some(design))
 }
 
+#[derive(serde::Deserialize, Serialize)]
+struct TuneSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    donor: Option<String>,
+    #[serde(flatten)]
+    values: std::collections::BTreeMap<String, f64>,
+}
+
 #[tauri::command]
 async fn change_package(
     app: tauri::AppHandle,
@@ -350,7 +358,7 @@ async fn change_package(
     action: String,
     plate: Option<serde_json::Value>,
     restore_plates: Option<bool>,
-    tune: Option<std::collections::BTreeMap<String, f64>>,
+    tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
@@ -387,7 +395,7 @@ async fn change_package(
             launcher::initialize(&root).map_err(err)?;
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
-        let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        let mut cmd = converter::package(&root, &dir, &name, &action, tune.as_ref())?;
         if restore_plates == Some(true) {
             if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
                 return Err("Unexpected plate removal for this operation".into());
@@ -715,7 +723,7 @@ mod tests {
             assert!(preview(&library.join(&name).join(format!("preview/{view}-card.png"))).is_some());
         }
         for action in ["prepare", "install", "uninstall", "install", "delete"] {
-            let output = converter::package(&root, app, &model, action).unwrap()
+            let output = converter::package(&root, app, &model, action, None).unwrap()
                 .env("PATH", r"C:\Windows\System32").output().unwrap();
             assert!(output.status.success(), "{action}: {}", String::from_utf8_lossy(&output.stderr));
             assert_eq!(root.join(&model).join("addon").join(format!("{model}_hi.zft")).is_file(), action=="install");

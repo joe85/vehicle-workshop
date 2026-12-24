@@ -129,7 +129,8 @@ impl Doc {
         self.rows(MODEL, 1152).find(|(_, r)| {
             let (i, a) = loc(q(r, 8));
             let b = &self.blocks[i].1[a..];
-            b.starts_with(name.as_bytes()) && b.get(name.len()) == Some(&0)
+            b.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name.as_bytes()))
+                && b.get(name.len()) == Some(&0)
         })
     }
     // Zero-based bits in the 1.0.2.1 model Flags field. Edit only the

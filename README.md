@@ -85,6 +85,12 @@ Workshop starts with a stock GTA VI car called the **donor**. It then reads the 
 
 Expand **Handling source** to see the donor, how many values came from the import and which fields Workshop skipped. GTA V gear counts, clutch settings, drive force and top speed do not transfer directly. Your edits take priority over both sources. Edited sliders show **Tuned**.
 
+### Choose a different donor
+
+In **Tune car**, expand **Handling source** and click the pencil beside **Donor**. The recommended car stays at the top as you search by make, model, category or spawn name. Select a vehicle and review the changes before applying them. Choose the recommended car again to restore automatic selection.
+
+The picker offers 193 stock profiles for GTA VI 1.0.2.1. Workshop reads the selected vehicle’s resources from your local game files. A donor change can affect lights, seating, suspension and wheels as well as handling. Vehicles with more than four wheels keep their stock wheel dimensions. For the closest fit, start with a donor that has a similar body and wheel layout. Workshop checks the registration files, but unusual combinations still need testing in game.
+
 | Tab | What you can adjust |
 | --- | --- |
 | Powertrain | Front drive bias, engine torque, engine inertia and air resistance |

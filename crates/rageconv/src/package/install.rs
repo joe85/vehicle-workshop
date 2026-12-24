@@ -1,7 +1,7 @@
 //! Publish a complete fleet and its catalog together. Stage each rename on
 //! the destination volume and undo completed moves on any publication error.
 use super::*;
-use handling::tuning::{self, Tune};
+use handling::tuning::{self, Settings};
 use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
 #[path = "../../../../shared/vehicle_limit.rs"]
@@ -233,7 +233,8 @@ fn generate(
             report["records"][n]["family_handling"] = json!("flight");
         }
         // Mirrored entries require their paired layout and animation overrides.
-        let car = layouts[t].group.starts_with("cars_");
+        let car = layouts[t].group.starts_with("cars_")
+            || (option("manual_car", "true") && donors::CARS.contains_key(t));
         let mut custom_layout = false;
         if option("aircraft_entries", "right_left") {
             let key = transport::register_layout(&mut d, n, t)?;
@@ -427,7 +428,7 @@ fn stamp(src: &Path) -> Result<String> {
     stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref())
 }
 
-fn stamp_with(src: &Path, tune: &Tune, design: Option<&plate::Plate>) -> Result<String> {
+fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
@@ -464,7 +465,7 @@ fn stamp_with(src: &Path, tune: &Tune, design: Option<&plate::Plate>) -> Result<
 }
 // Publish settings on the import volume with the same rollback as the package.
 // A failed conversion can leave a prepared cache, but its stamp won't match.
-fn stage_tune(src: &Path, temp: &Path, tune: &Tune, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+fn stage_tune(src: &Path, temp: &Path, tune: &Settings, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     let file = src.join(tuning::FILE);
     if file.try_exists()? {
         plain(&file)?;
@@ -498,7 +499,7 @@ fn prepare(
     cache: &Path,
     layouts: &BTreeMap<String, Layout>,
     force: bool,
-    edits: Option<&Tune>,
+    edits: Option<&Settings>,
     design: Option<&plate::Change>,
 ) -> Result<PathBuf> {
     plain(src)?;
@@ -558,7 +559,7 @@ pub fn change(
     action: &str,
     vi: &Path,
     layouts: &BTreeMap<String, Layout>,
-    edits: Option<&Tune>,
+    edits: Option<&Settings>,
     design: Option<&plate::Change>,
 ) -> Result<()> {
     let base = name
@@ -847,7 +848,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Tune::new(), Some(&first))?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first))?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -857,7 +858,7 @@ mod tests {
         assert_ne!(other_key, applied);
         assert_eq!(stamp(&src)?, applied);
         let mut moves = vec![];
-        let tune = Tune::from([("fDriveBiasFront".into(), 0.7)]);
+        let tune = Settings { donor: Some("elegy".into()), values: BTreeMap::from([("fDriveBiasFront".into(), 0.7)]) };
         stage_tune(&src, tmp.path(), &tune, &mut moves)?;
         stage_plate(&src, tmp.path(), Some(&design("XYZ")?), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));
@@ -873,19 +874,39 @@ mod tests {
     }
 
     #[test]
+    fn donor_only_edit_survives_reload_and_reset_restores_automatic_selection() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let automatic = stamp(&src)?;
+        let choice = Settings { donor: Some("banshee".into()), ..Default::default() };
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &choice, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(tuning::load(&src)?, choice);
+        assert_ne!(stamp(&src)?, automatic);
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(stamp(&src)?, automatic);
+        assert!(!src.join(tuning::FILE).exists());
+        Ok(())
+    }
+
+    #[test]
     fn tuning_invalidates_cache_and_rolls_back_with_failed_publish() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let src = tmp.path().join("source");
         fs::create_dir(&src)?;
         let original = stamp(&src)?;
-        let first = Tune::from([("fDriveBiasFront".into(), 0.7)]);
+        let first = Settings { donor: Some("elegy".into()), values: BTreeMap::from([("fDriveBiasFront".into(), 0.7)]) };
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
         assert_eq!(stamp(&src)?, stamp_with(&src, &first, None)?);
         let mut moves = vec![];
-        stage_tune(&src, tmp.path(), &Tune::new(), &mut moves)?;
+        stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));
         assert!(publish(&moves).is_err());
         assert_eq!(tuning::load(&src)?, first);

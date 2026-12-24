@@ -133,6 +133,52 @@ fn only_paired_tail_and_brake_lamps_need_a_donor_with_rear_lamps() {
     assert!(!["brakelight_m", "indicator_lr", "headlight_l", "reversinglight_l"].iter().any(|n| rear_lamp(n)));
 }
 
+// Retain weathered donors in the registry for existing packages only.
+fn weathered(name: &str) -> bool {
+    matches!(name, "blista2" | "asterope2")
+}
+
+pub(super) fn car_donor(vi: &Path, layouts: &BTreeMap<String, Layout>, name: &str) -> bool {
+    !weathered(name)
+        && donors::CARS.contains_key(name)
+        && layouts.get(name).is_some_and(|d| d.manual_only || handling::ai_path(vi, name).is_file())
+}
+
+fn resolve_donor(
+    vi: &Path, layouts: &BTreeMap<String, Layout>, recommended: String, choice: Option<&str>,
+) -> Result<String> {
+    let Some(name) = choice else { return Ok(recommended) };
+    if !layouts.get(&recommended).is_some_and(|d| d.group.starts_with("cars_"))
+        || !car_donor(vi, layouts, &recommended) || !car_donor(vi, layouts, name) {
+        return Err("Unsupported car donor".into());
+    }
+    Ok(name.to_owned())
+}
+
+#[test]
+fn only_tunable_cars_can_exchange_donors() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let vi = root.path();
+    let layouts = donors::all();
+    fs::create_dir_all(vi.join("native/metadata"))?;
+    for name in ["banshee", "elegy", "blista2", "asterope2", "rhino"] {
+        fs::write(handling::ai_path(vi, name), [])?;
+    }
+    let resolve = |from: &str, to| resolve_donor(vi, &layouts, from.into(), to);
+    assert_eq!(resolve("rhino", None)?, "rhino");
+    assert_eq!(resolve("banshee", Some("elegy"))?, "elegy");
+    // A manual override may use any validated ground profile, even when
+    // it would not qualify as the automatic recommendation.
+    assert_eq!(resolve("banshee", Some("jugular"))?, "jugular");
+    assert_eq!(resolve("banshee", Some("rhino"))?, "rhino");
+    assert!(resolve("rhino", Some("banshee")).is_err());
+    for invalid in ["blista2", "asterope2", "lazer", "unknown", "bison"] {
+        assert!(resolve("banshee", Some(invalid)).is_err());
+        assert!(resolve(invalid, Some("banshee")).is_err());
+    }
+    Ok(())
+}
+
 pub(super) const PLANE: u32 = 1;
 
 #[derive(Default)]
@@ -247,9 +293,7 @@ pub(super) fn select(
     let rear_lamps = names.iter().any(|n| rear_lamp(n));
     let mut best = None;
     for (n, d) in layouts {
-        // These donors can spawn with a weathered finish. Keep their layouts
-        // available for existing packages only.
-        if matches!(n.as_str(), "blista2" | "asterope2")
+        if d.manual_only || weathered(n)
             || n == "216cstreamer"
             || (n == "rhino") != tank
             || (n == "apc") != (amphib && !tank)
@@ -419,7 +463,7 @@ pub fn build(
     name: &str,
     tmp: &Path,
     layouts: &BTreeMap<String, Layout>,
-    tune: &handling::tuning::Tune,
+    settings: &handling::tuning::Settings,
     plate: Option<&plate::Plate>,
 ) -> Result<PathBuf> {
     let base = name
@@ -438,21 +482,30 @@ pub fn build(
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
     let (t, id, Fit { plane, source_layout, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
+    let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
+    let tune = &settings.values;
     let d = &layouts[&t];
-    if !tune.is_empty() && !d.group.starts_with("cars_") {
+    let car = settings.donor.is_some() || d.group.starts_with("cars_");
+    if settings.donor.is_some() && !handling::ai_path(vi, &t).is_file() {
+        return Err(format!("Missing stock donor resources for {t}").into());
+    }
+    if !tune.is_empty() && !car {
         return Err("Only imported cars can be tuned".into());
     }
     let dir = vi.join("native").join(&d.group);
-    let (rig, movers) = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
-        .into_iter().find(|path| path.is_file())
-        .map(|path| -> Result<_> { native_rig(&fs::read(path)?) })
-        .transpose()?.unwrap_or_default();
+    let body = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
+        .into_iter().find(|path| path.is_file());
+    let (rig, movers) = match body {
+        Some(path) => native_rig(&fs::read(path)?)?,
+        None if settings.donor.is_some() => return Err(format!("Missing stock rig for {t}").into()),
+        None => Default::default(),
+    };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
-    options.recover_physics = d.group.starts_with("cars_");
+    options.recover_physics = car;
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);
@@ -545,7 +598,7 @@ pub fn build(
             if !report["lamp_strips"].is_null() {
                 lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
             }
-            if !wheels::CUSTOM_WHEELS && d.group.starts_with("cars_") {
+            if !wheels::CUSTOM_WHEELS && car {
                 axles = wheels::dimensions(&report);
             }
         }
@@ -595,7 +648,7 @@ pub fn build(
     if plane {
         handling::flight(source, &folder, &id)?;
     } else if !marine && d.group != "flyers" {
-        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, d.group.starts_with("cars_"), tune)? {
+        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, car, tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
         }
@@ -621,7 +674,8 @@ pub fn build(
     if !source_layout.is_empty() && source_layout.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         ini += &format!("source_layout = {source_layout}\n");
     }
-    if right_hand_drive && d.group.starts_with("cars_") {
+    if settings.donor.is_some() { ini.push_str("manual_car = true\n"); }
+    if right_hand_drive && car {
         ini.push_str("front_entries = right_left\n");
     }
     if options.aircraft_entries.is_some_and(|p| p.pilot_right) {

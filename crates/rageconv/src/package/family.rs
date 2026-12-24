@@ -1,6 +1,6 @@
 //! Copy the native component family while filtering optional donor body panels.
 use super::*;
-use super::family_graph::{mount_components, BODY_LINK, MOUNT};
+use super::family_graph::{mount_components, BODY_LINK, MOUNT, OPTIONS, SELECTOR};
 
 type Ids = HashMap<u32, u32>;
 
@@ -191,13 +191,17 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
     let (t, m) = (h(template), h(name));
     let profiles = 0x51019114;
     let parents: HashSet<_> = d.rows(profiles, 144).map(|(_, r)| u(r, 16)).collect();
+    // A stock model can publish a bare group before its configured group.
+    let configured: HashSet<_> = d.rows(0xfc1c7000, 240)
+        .filter(|(_, r)| q(r, 24) == t).map(|(_, r)| u(r, 12)).collect();
     let (gb, group) = d
         .rows(0x78814510, 208)
-        .find(|(_, r)| {
+        .filter(|(_, r)| {
             q(r, 24) == t
                 && parents.contains(&u(r, 8))
                 && (template != "dinghy" || u(r, 8) == 0x9188c58f)
         })
+        .min_by_key(|(_, r)| !configured.contains(&u(r, 8)))
         .ok_or("Missing component group")?;
     let mut group = group.to_vec();
     let parent = u(&group, 8);
@@ -258,10 +262,23 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
         .filter(|(_, r)| catalog.contains(&u(r, 8)))
         .flat_map(|(_, r)| d.ids(r, 32))
         .filter(|&id| id != body).collect();
-    let omit: HashSet<_> = d.rows(MOUNT, 40)
+    let mut omit: HashSet<_> = d.rows(MOUNT, 40)
         .filter(|(_, r)| features.contains(&u(r, 8))
             && mount_components(d, r).any(|id| removed.contains(&id)))
         .map(|(_, r)| u(r, 8)).collect();
+    // A body selector can also reach removed stock drawables indirectly,
+    // through an option set. Leave the original selector and parts untouched.
+    let removed_parts: HashSet<_> = d.rows(0xcaef606, 72)
+        .filter(|(_, r)| u(r, 8) != old && catalog.contains(&u(r, 8))
+            && d.ids(r, 32).iter().any(|k| removed.contains(k)))
+        .map(|(_, r)| u(r, 8)).collect();
+    let removed_options: HashSet<_> = d.rows(OPTIONS, 72)
+        .filter(|(_, r)| d.ids(r, 32).iter().any(|k| removed_parts.contains(k)))
+        .map(|(_, r)| u(r, 8)).collect();
+    omit.extend(d.rows(SELECTOR, 24)
+        .filter(|(_, r)| features.contains(&u(r, 8))
+            && (removed_parts.contains(&u(r, 20)) || removed_options.contains(&u(r, 20))))
+        .map(|(_, r)| u(r, 8)));
     let body_links: Vec<_> = d.rows(BODY_LINK, 32)
         .filter(|(_, r)| features.contains(&u(r, 8)) && u(r, 24) == body)
         .map(|(block, r)| (block, r.to_vec())).collect();
@@ -360,6 +377,17 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
     Ok(())
 }
 
+// Some special vehicles have only profiles. Require the single, unambiguous
+// stock family and its complete profile count before accepting no variants.
+pub(super) fn profile_only(d: &Doc, template: &str, count: usize) -> bool {
+    let mut groups = d.rows(0x78814510, 208).filter(|(_, r)| q(r, 24) == h(template));
+    let Some((_, row)) = groups.next() else { return false };
+    let parent = u(row, 8);
+    count > 0 && groups.next().is_none()
+        && !d.rows(0xfc1c7000, 240).any(|(_, r)| u(r, 12) == parent || q(r, 24) == h(template))
+        && d.rows(0x51019114, 144).filter(|(_, r)| u(r, 16) == parent).count() == count
+}
+
 /// Check links by following the final keys, independently of the clone's ID map.
 pub fn verify_private(d: &Doc, template: &str, name: &str) -> Result<()> {
     let model = d.model(name).ok_or("Missing private model")?.1;
@@ -417,7 +445,8 @@ pub fn verify_links(d: &Doc, template: &str, name: &str) -> Result<()> {
             }
             count += 1;
         }
-        if count == 0 {
+        if count == 0 && !(ty == 0xfc1c7000 && profile_only(d, template,
+            d.rows(0x51019114, 144).filter(|(_, r)| u(r, 16) == parent).count())) {
             return Err(format!("{name}: missing family records {ty:08x}").into());
         }
     }

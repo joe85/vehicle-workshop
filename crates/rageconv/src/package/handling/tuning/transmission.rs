@@ -126,7 +126,7 @@ mod tests {
         let other = "second_test_gta5";
         let settings = tune(&[-3.4, 3.4, 1.44, 1.1, 0.86, 0.69]);
         fs::write(dir.join(FILE), serde_json::to_vec(&settings)?)?;
-        let saved = load(dir)?;
+        let saved = load(dir)?.values;
         assert!(create(&vi, dir, dir, donor, name, "", true, &saved)?.is_some());
         let models = BTreeMap::from([
             (name.to_owned(), donor.to_owned()),
