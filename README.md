@@ -59,6 +59,18 @@ Open **All Vehicles** and select a vehicle to see its gallery. Close the game, t
 
 **Uninstall** keeps the converted package for later. **Delete** permanently removes the imported copy, previews, package and saved name. Your original archive stays intact. If you registered the vehicle in-game, **cancel either action**.
 
+### Wheels
+
+Workshop converts the car's own rims and puts a stock GTA VI tire around them. Rims keep the light and dark parts of their textures, but not their hue, so a bronze rim comes out gray. Rims that take the vehicle's wheel color still do. A car keeps the donor's wheels if its rims can't be separated from its tires, or if its front and rear wheels differ in size.
+
+If a car's own wheels look wrong, you can keep the donor's wheels for that car. Save a text file named `workshop-wheels.json` in its import folder, `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>`, with this line:
+
+```json
+{"wheels": "stock"}
+```
+
+Then rebuild the car. Remove the file and rebuild to go back to its own wheels. Deleting the import also deletes this choice.
+
 ## Tune a car
 
 Open **All Vehicles**, select an imported car and choose **Tune car** next to **Overview**. You can tune a car before its first install or change one you’ve already installed. Workshop needs the original import to rebuild the car.
