@@ -24,10 +24,10 @@
 
 ## Getting started
 
-You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA** or **VIctory Suspect**. Workshop can install VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **VIctory Suspect** or **Darner**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
-2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe` or `victory-suspect.exe`. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
+2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `victory-suspect.exe` or `darner.exe`. Darner is not auto-detected, so select it manually. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
 3. If VISE is missing, close the game, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
@@ -112,7 +112,7 @@ You can spawn by name without installing the Workshop extension. Launch the game
 
 ### Spawn with the optional Workshop menu
 
-**One-time setup** requires VISE 0.9.1 with the VISE menu. If you have an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first.
+**One-time setup** requires VISE with the VISE menu. **Settings → Runner and VISE** checks for updates when you open Settings. Close GTA VI and choose **Upgrade** to install a newer stable release. Workshop verifies the Windows runner bundle against GitHub’s SHA-256 digest and keeps your menu selection. If Workshop can’t identify your installation, use the [official VISE installer](https://github.com/letilav0/VISE/releases/latest).
 
 1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
 2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
@@ -142,7 +142,7 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - What went wrong
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
-- Your runner and version (VODKA or VIctory Suspect)
+- Your runner and version (VODKA, VIctory Suspect or Darner)
 
 ## Submit a pull request
 

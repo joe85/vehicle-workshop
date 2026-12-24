@@ -977,6 +977,31 @@ fn read_shader_legacy(ctx: &mut Ctx, h: Dict, embedded: &HashSet<String>) -> RRe
 
 // ------------------------------------------------------------------------------------------------ skeleton
 
+// The matrix conversion assumes a unit quaternion. Small export errors can
+// otherwise look like shear when a duplicate parent is folded into a child.
+// Leave invalid rotations outside the validator's unit tolerance alone.
+fn bone_rotation(mut q: Vec<f64>) -> NdArray {
+    let length = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let drift = (length - 1.0).abs();
+    if drift > f32::EPSILON as f64 && drift <= 1e-3 {
+        for component in &mut q {
+            *component /= length;
+        }
+    }
+    f32_array(&q)
+}
+
+#[test]
+fn bone_rotation_corrects_export_drift_only() {
+    let q = bone_rotation(vec![0.0, 0.707, 0.707, 0.0]);
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    assert_eq!(q.to_f32(), vec![0.0, half, half, 0.0]);
+    for w in [0.0, 0.9, 1.0, 1.1] {
+        let raw = vec![0.0, 0.0, 0.0, w];
+        assert_eq!(bone_rotation(raw.clone()), f32_array(&raw));
+    }
+}
+
 pub fn read_skeleton(ctx: &mut Ctx, ptr: u64) -> RResult<Skeleton> {
     if let Some(s) = ctx.cache.skeleton.get(&ptr) {
         return Ok(s.clone());
@@ -1077,7 +1102,7 @@ pub fn read_skeleton(ctx: &mut Ctx, ptr: u64) -> RResult<Skeleton> {
             tag: b.i("tag"),
             parent: b.i("parent"),
             translation: f32_array(&b.list_f("translation")),
-            rotation: f32_array(&b.list_f("rotation")),
+            rotation: bone_rotation(b.list_f("rotation")),
             scale: f32_array(&b.list_f("scale")),
             flags: b.i("flags"),
             inverse_bind: ib,

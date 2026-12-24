@@ -9,7 +9,7 @@ import { useTranslation } from "react-i18next"
 import { supportedLanguages, type SupportedLanguage } from "./i18n"
 import { TuneCar, type Tune } from "./TuneCar"
 import { Stock, stockCategories, stockCategoryLabel } from "./Stock"
-import { Updates, useUpdates, installedVersion } from "./Updates"
+import { Updates, ViseUpdates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
 import { RebuildAll } from "./RebuildAll"
 import "./style.css"
@@ -18,7 +18,7 @@ import { Gallery, views, type Angle } from "./Gallery"
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
-type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
 type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
@@ -714,10 +714,10 @@ function Workshop(){
       <h2>{t("settings.title")}</h2>
       <Updates updates={updates} busy={!!busy} queued={queue.length>0} run={run}/>
       <LanguageOptions/>
-      <article><h3>{t("settings.runner.title")}</h3><p>{data?.runner?data.launcher?t("settings.runner.detected"):t("settings.runner.unavailable"):t("settings.runner.needed")}</p>
-        <code>{data?.runner}</code>
-        <button className="outline" disabled={!!busy} onClick={()=>{setSetupError("");welcome.current?.showModal()}}>{t("settings.runner.openSetup")}</button>
-      </article>
+      <ViseUpdates key={JSON.stringify([data?.runner,data?.launcher,data?.vise_version])}
+        folder={data?.runner} detected={!!data?.launcher} current={data?.vise_version}
+        busy={!!busy} queued={queue.length>0} run={run} refresh={refresh}
+        openSetup={()=>{setSetupError("");welcome.current?.showModal()}}/>
       <article><h3>{t("settings.gameFiles.title")}</h3><p>{t("settings.gameFiles.description")}</p>
         <button className="outline" disabled={!!busy} onClick={()=>run(t("settings.gameFiles.choosing"),async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>{t("settings.gameFiles.choose")}</button></article>
       <article><h3>{t("settings.conversion.title")}</h3><p>{t("settings.conversion.status", { packaging: data?.packaging?t("common.available"):t("common.unavailable"), previews: data?.previews?t("common.available"):t("common.unavailable") })}</p></article>
@@ -935,7 +935,7 @@ function Workshop(){
         </div>
         {data.manual&&<p>{t("dialogs.welcome.manualNote")}</p>}
         {data.runner&&<>
-          <div className="setupLine"><strong>{t("dialogs.welcome.viseName")}</strong><span>{data.launcher?t("dialogs.welcome.detected"):t("dialogs.welcome.setupNeeded")}</span></div>
+          <div className="setupLine"><strong>{t("dialogs.welcome.viseName")}</strong><span>{data.launcher?data.vise_version?"v"+data.vise_version:t("dialogs.welcome.detected"):t("dialogs.welcome.setupNeeded")}</span></div>
           <p><strong>{t("dialogs.welcome.streamingStrong")}</strong> · {t("dialogs.welcome.streamingBody")}</p>
           {data.launcher?<><p>{data.root===data.launcher?t("dialogs.welcome.foundPlugin"):t("dialogs.welcome.customFolder")}</p>
             <p>{t("dialogs.welcome.closeGamePlugins")}</p>

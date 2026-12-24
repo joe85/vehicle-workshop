@@ -79,6 +79,7 @@ struct Dashboard {
     limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
+    vise_version: Option<String>,
     browser: setup::PluginState,
     vtol: setup::PluginState,
     manual: bool,
@@ -110,7 +111,7 @@ fn safe(s: &str) -> bool {
         && !s.starts_with('.')
         && !s.ends_with('.')
         && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || b"_-+.".contains(&c))
         && !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         && !(stem.len() == 4
             && (stem.starts_with("com") || stem.starts_with("lpt"))
@@ -278,6 +279,7 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         launcher: setup::target(&dir),
         browser: setup::Plugin::Browser.state(runner.as_deref()),
         vtol: setup::Plugin::Vtol.state(runner.as_deref()),
+        vise_version: runner.as_deref().and_then(setup::vise_version),
         runner,
         manual: dir.join("runner-path.txt").is_file(),
         packaging: converter::binary().is_file() && references::game(&dir).is_some(),
@@ -594,6 +596,7 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
+            setup::check_vise_update,
             setup::install_plugin,
             open_repository,
             updates::check_update,
@@ -620,6 +623,15 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn safe_accepts_plus_and_rejects_unsafe_names() {
+        assert!(safe("blista2+hi.ytd"));
+        assert!(safe("blista.ytd"));
+        assert!(!safe("../x.ytd"));
+        assert!(!safe("a/b.ytd"));
+        assert!(!safe("CON"));
+        assert!(!safe(".hidden"));
+    }
     #[test]
     #[ignore = "requires a local vehicle archive and empty test library"]
     fn import_fixture() {

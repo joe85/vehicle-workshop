@@ -260,6 +260,11 @@ fn generate(
             }
         }
         if car {
+            let fixed = option("roof", "fixed");
+            d.set_car_flags(n, fixed)?;
+            if fixed {
+                report["records"][n]["roof"] = json!("fixed");
+            }
             if let Some(axles) = wheels::from_manifest(&ini)? {
                 wheels::fit_axles(&mut d, n, axles, None)?;
                 report["records"][n]["wheel_axles"] = json!(axles);
@@ -267,10 +272,6 @@ fn generate(
         }
         if !lamps.is_empty() {
             report["records"][n]["lamp_positions"] = json!(lamps);
-        }
-        if layouts[t].group.starts_with("cars_") && option("roof", "fixed") {
-            d.set_fixed_roof(n)?;
-            report["records"][n]["roof"] = json!("fixed");
         }
     }
     if aircraft || !rhd.is_empty() {
