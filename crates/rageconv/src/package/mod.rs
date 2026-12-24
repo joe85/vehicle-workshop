@@ -69,10 +69,10 @@ fn register(
     d: &Layout,
     private: bool,
     private_family: bool,
-    lamps: &lights::Positions,
+    lamps: &lights::Lamps,
 ) -> Result<()> {
     doc.insert(t, name, private)?;
-    family::clone(doc, t, name, private_family)?;
+    family::clone(doc, t, name, private_family, lamps)?;
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
@@ -125,7 +125,7 @@ mod tests {
             let layout = &layouts[t];
             incremental.insert(t, name, false)?;
             incremental.flush();
-            family::clone(&mut incremental, t, name, false)?;
+            family::clone(&mut incremental, t, name, false, &Default::default())?;
             incremental.registry(
                 layout,
                 name,

@@ -200,7 +200,7 @@ pub static SKELETON: LazyLock<Schema> = LazyLock::new(|| {
         (0x00, "vtable", "u64"), (0x08, "unk_08", "u64"), (0x10, "unk_10", "u32"), (0x14, "unk_14", "u32"),
         (0x18, "tag_capacity", "u32"), (0x1C, "tag_count", "u32"), (0x20, "tag_map", "ptr"), (0x28, "bones", "ptr"),
         (0x30, "inverse_binds", "ptr"), (0x38, "local_transforms", "ptr"), (0x40, "parents", "ptr"),
-        (0x48, "name_tree", "ptr"), (0x50, "unk_50", "optr"), (0x58, "unk_58", "optr"),
+        (0x48, "name_tree", "ptr"), (0x50, "lamp_areas", "optr"), (0x58, "unk_58", "optr"),
         (0x60, "signatures", "u32x3"), (0x6C, "bone_count", "u16"), (0x6E, "bone_count2", "u16"),
         (0x70, "unk_70", "u16x2"), (0x74, "unk_74", "u32"), (0x78, "unk_78", "u64"),
     ])

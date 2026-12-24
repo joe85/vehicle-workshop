@@ -2,13 +2,18 @@
 pub mod allocator;
 pub mod bvh;
 mod damage;
+mod front_lenses;
 pub mod from_v;
 pub mod graph;
 pub mod lamp_lenses;
+mod lamp_reflector;
+mod lens_cut;
+mod lens_glass;
 pub mod layout;
 pub mod panel_returns;
 pub mod reader;
 mod recovery;
+pub(crate) use recovery::island_indices;
 pub mod schemas;
 pub mod synth;
 pub mod unique_materials;

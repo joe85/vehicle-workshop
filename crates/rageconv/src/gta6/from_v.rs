@@ -402,6 +402,9 @@ use crate::ir::{
 };
 use crate::materials::mapping::{self, MaterialPlan};
 use crate::materials::registry::ShaderRegistry;
+use crate::skeleton::derive::{derive_with_lights, DerivationPlan};
+use crate::skeleton::shared::SharedRig;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Options of `prepare_from_gta5` (Python keyword arguments).
@@ -417,6 +420,8 @@ pub struct PrepareOptions {
     pub group_draw_buckets: bool,
     pub no_panel_bounds: bool,
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
+    /// Joints of all detail files. Without them the file gets joints of its own.
+    pub shared_rig: Option<SharedRig>,
     pub lods: Option<Vec<usize>>,
     pub lod_distances: Option<Vec<f64>>,
     pub prune_shaders: bool,
@@ -782,10 +787,55 @@ pub struct SkeletonStage {
     /// translated VI bones (ir form with extras gta6 attach_hash/mirror)
     pub bones: Vec<crate::ir::Bone>,
     pub skeleton: Skeleton,
+    /// V bones with the names that they have in the VI skeleton
+    pub source_bones: Vec<crate::ir::Bone>,
     /// `tsk.bone_remap`: V bone index -> VI bone index
     pub remap: Vec<i64>,
     pub joint_limits: Value,
     pub derived_bones: Value,
+}
+
+/// A GTA V body with repaired physics and wipers, and its own joints.
+struct Rigged<'a> {
+    body: Cow<'a, Fragment>,
+    wipers: Option<Drawable>,
+    skeleton: Skeleton,
+    plan: DerivationPlan,
+}
+
+impl<'a> Rigged<'a> {
+    fn new(source: &'a Fragment, report: &mut ConversionReport, o: &PrepareOptions) -> Result<Self, String> {
+        let mut body = Cow::Borrowed(source);
+        if let Some(quartered) = super::window_collision::quarter_windows(source) {
+            report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
+            body = Cow::Owned(quartered);
+        }
+        let native = o.derived_bones == "native";
+        let recover = o.recover_physics && !o.tank;
+        if recover {
+            if let Some(recovered) = super::recovery::recover(&body, report) {
+                body = Cow::Owned(recovered);
+            }
+        }
+        let wipers = if recover && native { super::wipers::prepare(&body.drawable, report) } else { None };
+        let drawable = wipers.as_ref().unwrap_or(&body.drawable);
+        let own = drawable.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
+        let cabin = o.cabin_light.map(|lamp| lamp.position());
+        let (mut skeleton, plan) =
+            derive_with_lights(own, &o.derived_bones, Some(drawable), Some(&mut *report), cabin, o.high_beams)?;
+        super::window_collision::align_movers(&mut skeleton, &o.window_movers, report)?;
+        if o.tank && native {
+            skeleton = crate::convert::tank::gunner_markers(&skeleton)?;
+        }
+        Ok(Self { body, wipers, skeleton, plan })
+    }
+}
+
+/// The joints that `prepare_from_gta5` gives this body.
+pub fn own_rig(source: &Fragment, o: &PrepareOptions) -> Result<SharedRig, String> {
+    let Rigged { body, wipers, skeleton, .. } = Rigged::new(source, &mut ConversionReport::default(), o)?;
+    let limits = wipers.as_ref().unwrap_or(&body.drawable).extras.get("joints").cloned();
+    Ok(SharedRig { skeleton, limits })
 }
 
 /// Materials and geometry of `prepare_from_gta5` (between the skeleton and physics stages).
@@ -805,30 +855,30 @@ pub(crate) fn prepare_level(
     body_rig: &mut Option<crate::skeleton::translate::TranslatedSkeleton>,
 ) -> Result<Fragment, String> {
     use crate::convert::tank;
-    use crate::skeleton::{derive::derive_with_lights, translate::translate_skeleton};
-    let quartered = super::window_collision::quarter_windows(&g5.fragment);
-    if quartered.is_some() {
-        report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
-    }
-    let original = quartered.as_ref().unwrap_or(&g5.fragment);
-    let recovered = if o.recover_physics && !o.tank {
-        super::recovery::recover(original, report)
-    } else { None };
-    let src0 = recovered.as_ref().unwrap_or(original);
-    let wipers = if o.recover_physics && !o.tank && o.derived_bones == "native" {
-        super::wipers::prepare(&src0.drawable, report)
-    } else { None };
+    use crate::skeleton::translate::translate_skeleton;
+    let Rigged { body, wipers, skeleton: mut sk5, plan: dplan } = Rigged::new(&g5.fragment, report, o)?;
+    let src0 = body.as_ref();
     let d5 = wipers.as_ref().unwrap_or(&src0.drawable);
     let reg = ShaderRegistry::load()?;
     // ---- skeleton
-    let sk_in = d5.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
-    let (mut sk5, dplan) = derive_with_lights(sk_in, &o.derived_bones, Some(d5), Some(&mut *report),
-        o.cabin_light.map(|lamp| lamp.position()), o.high_beams)?;
-    super::window_collision::align_movers(&mut sk5, &o.window_movers, report)?;
-    if o.tank && o.derived_bones == "native" {
-        sk5 = tank::gunner_markers(&sk5)?;
+    let mut source_bones = d5.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?.bones.clone();
+    let mut limits = d5.extras.get("joints");
+    // V bone index -> index in the joint list of the car
+    let mut places: Vec<usize> = (0..sk5.bones.len()).collect();
+    if let Some(shared) = &o.shared_rig {
+        let mut rig = shared.clone();
+        places = rig.add(&sk5.bones)?;
+        if rig.skeleton.bones.len() != shared.skeleton.bones.len() {
+            return Err("The joint list of the car misses joints of this file".into());
+        }
+        sk5 = rig.skeleton;
+        limits = shared.limits.as_ref();
+        for (bone, &place) in source_bones.iter_mut().zip(&places) {
+            bone.name.clone_from(&sk5.bones[place].name);
+        }
     }
-    let mut tsk = translate_skeleton(&sk5, d5.extras.get("joints"), Some(&mut *report))?;
+    let mut tsk = translate_skeleton(&sk5, limits, Some(&mut *report))?;
+    tsk.bone_remap = places.iter().map(|&place| tsk.bone_remap[place]).collect();
     if let Some(plan) = o.aircraft_entries {
         crate::convert::entry::bind_aircraft_entries(&mut tsk,plan)?;
         report.add("approximation", SUB, "Bound canopy roles to authored aircraft entry sides using paired native animations");
@@ -899,12 +949,13 @@ pub(crate) fn prepare_level(
     for (source, target) in &dplan.caliper_meshes {
         if let Some(index) = bones.iter().position(|b| b.name == *target) {
             remap[*source] = index as i64;
-            report.add("info", SUB, format!("Bound {} geometry to {target}", sk_in.bones[*source].name));
+            report.add("info", SUB, format!("Bound {} geometry to {target}", source_bones[*source].name));
         }
     }
     let stage = SkeletonStage {
         bones,
         skeleton: sk.clone(),
+        source_bones,
         remap,
         joint_limits: Value::List(tsk.joint_limits.iter().map(|j| j.to_value()).collect()),
         derived_bones: dplan.as_dict(),
@@ -1742,7 +1793,7 @@ pub fn materials_and_geometry(
         }
     }
     let mut lens_variants: Variants = vec![];
-    let mut emitters = lamp_lenses::RearEmitters::default();
+    let mut emitters = lamp_lenses::RearEmitters::new(o.texture_assets.as_ref());
     let mut lamp_emitter_variants: Variants = Vec::new();
     let cabin = match o.cabin_light {
         Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
@@ -1762,6 +1813,7 @@ pub fn materials_and_geometry(
                 .any(|p| n.starts_with(p))
                 || n.starts_with("wiper_")
                 || n.starts_with("headlight_hi_")
+                || lamp_lenses::is_lamp_joint(&n)
                 || n == "steeringwheel"
                 || n == "bonnet"
                 || n == "boot"
@@ -1801,13 +1853,15 @@ pub fn materials_and_geometry(
             isolate.push(i as i64);
         }
     }
-    let v5_bones = &d5
-        .skeleton
-        .as_ref()
-        .ok_or("'NoneType' object has no attribute 'bones'")?
-        .bones;
+    let v5_bones = &skel.source_bones;
     let mut rear_lenses = if o.derived_bones == "native" {
-        lamp_lenses::RearLenses::new(d5, v5_bones, bones)
+        let glass = super::lens_glass::LensGlass::new(assets, o.finish_namespace.as_deref());
+        lamp_lenses::RearLenses::new(d5, v5_bones, bones, glass)
+    } else {
+        Default::default()
+    };
+    let mut front_lenses = if o.derived_bones == "native" {
+        super::front_lenses::FrontLenses::new(d5, v5_bones, assets)?
     } else {
         Default::default()
     };
@@ -1929,7 +1983,16 @@ pub fn materials_and_geometry(
                                     format!("Promoted vehicle_lightsemissive shader {si} to bucket 0 native lamp emitter"),
                                 );
                             }
+                            let mut parts = vec![];
                             for (part, glass) in rear_lenses.bind(g3, v5_bones, &mut shaders, reg, report)? {
+                                if glass.is_some() {
+                                    parts.push((part, glass));
+                                } else {
+                                    let front = front_lenses.bind(part, v5_bones, &mut shaders, reg, report)?;
+                                    parts.extend(front.into_iter().map(|part| (part, None)));
+                                }
+                            }
+                            for (part, glass) in parts {
                                 for mut ng in geometry_body(
                                     part,
                                     gi,
@@ -1987,6 +2050,7 @@ pub fn materials_and_geometry(
             render_bucket_mask: 0,
         }));
     }
+    finishes.extend(rear_lenses.into_textures());
     Ok((shaders, lods, sel))
 }
 
@@ -2184,12 +2248,13 @@ fn geometry_body(
     if pieces.len() > 1 {
         report.add("info", "geometry", format!("{where_}: written as {} pieces, one is too large", pieces.len()));
     }
-    Ok(pieces.into_iter().map(|(g, t)| encoded_piece(g, t, remap, bmap.as_deref())).collect())
+    Ok(pieces.into_iter().map(|(g, t)| encoded_piece(g, t, shaders, remap, bmap.as_deref())).collect())
 }
 
 fn encoded_piece(
     g: Geometry,
     t: crate::convert::geometry::Translated,
+    shaders: &[Shader],
     remap: &[i64],
     bmap: Option<&[i64]>,
 ) -> Geometry {
@@ -2206,6 +2271,10 @@ fn encoded_piece(
     };
     let mut extras = Dict::new();
     extras.set("metrics", Value::Dict(t.metrics));
+    let lamps = lamp_lenses::glowing_faces(&g, shaders[si as usize].name.as_deref(), bmap.unwrap_or_default());
+    if !lamps.is_none() {
+        extras.set(crate::convert::lamps::GLOW_FACES, lamps);
+    }
     Geometry {
         vertices: g.vertices,
         indices: g.indices,

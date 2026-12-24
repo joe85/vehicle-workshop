@@ -3,6 +3,85 @@ use super::*;
 use super::family_graph::{mount_components, BODY_LINK, MOUNT};
 
 type Ids = HashMap<u32, u32>;
+
+/// Links a body to its lamp brightness.
+const LAMP_LINK: u32 = 0xda592d57;
+/// A list of light joints with their brightness.
+const LAMP_LEVELS: u32 = 0x17d70f63;
+const LAMP_LEVEL: u32 = 0xf142c048;
+
+/// The light types of a car with those that its own lamps need.
+fn light_types(mut ids: Vec<u32>, needed: &[lights::LightType]) -> Vec<u32> {
+    for t in needed {
+        let first = ids.iter().position(|id| t.family.contains(id));
+        match first {
+            Some(_) if t.any => {}
+            Some(i) => {
+                ids.retain(|id| !t.family.contains(id));
+                ids.insert(i, t.id);
+            }
+            None => ids.push(t.id),
+        }
+    }
+    ids
+}
+
+#[test]
+fn donors_get_the_light_types_of_the_lamps() {
+    let t = |id, any| lights::LightType { id, family: &[1, 2, 3], any };
+    assert_eq!(light_types(vec![9, 1, 3, 8], &[t(2, false)]), [9, 2, 8]);
+    assert_eq!(light_types(vec![9, 1, 8], &[t(2, true)]), [9, 1, 8]);
+    assert_eq!(light_types(vec![9, 8], &[t(2, true)]), [9, 8, 2]);
+}
+
+/// Gives the body `part` its own lamp levels and light types, because those of the donor suit the lamps of the donor.
+/// Returns the new rows.
+fn lamp_levels(d: &mut Doc, part: &mut [u8], name: &str, lamps: &lights::Lamps) -> Result<Vec<u64>> {
+    let lamps = lights::lighting(&lamps.glowing);
+    let mut features = d.ids(part, 48);
+    let found = d.rows(LAMP_LINK, 80).find(|(_, r)| features.contains(&u(r, 8))).map(|(i, r)| (i, r.to_vec()));
+    let Some((link_block, mut link)) = found.filter(|_| !lamps.levels.is_empty()) else {
+        return Ok(vec![]);
+    };
+    let donor = d.rows(LAMP_LEVELS, 32).find(|(_, r)| u(r, 8) == u(&link, 64)).map(|(i, r)| (i, r.to_vec()));
+    let Some((level_block, mut levels)) = donor else {
+        return Ok(vec![]);
+    };
+    let mut list: Vec<(u32, f32)> =
+        d.array(&levels, 16, 8).chunks_exact(8).map(|e| (u(e, 0), f32::from_bits(u(e, 4)))).collect();
+    for (lamp, level) in lamps.levels.iter().map(|&(name, level)| (j(name), level)) {
+        match list.iter_mut().find(|(k, _)| *k == lamp) {
+            Some((_, old)) => *old = level,
+            None => list.push((lamp, level)),
+        }
+    }
+    let (link_id, level_id) = (j(&format!("{name}_lamp_link")), j(&format!("{name}_lamp_levels")));
+    let used = |d: &Doc, id: u32| {
+        d.rows(LAMP_LINK, 80).any(|(_, r)| u(r, 8) == id) || d.rows(LAMP_LEVELS, 32).any(|(_, r)| u(r, 8) == id)
+    };
+    if used(d, link_id) || used(d, level_id) {
+        return Err(format!("{name}: lamp brightness key is taken").into());
+    }
+    let old = u(&link, 8);
+    d.replace(&mut levels, 16, LAMP_LEVEL, 8, 4, &pack(list.into_iter().flat_map(|(k, v)| [k, v.to_bits()])));
+    let types = d.ids(&link, 16);
+    let mut own = light_types(types.clone(), &lamps.types);
+    own.retain(|id| !lamps.unwanted.contains(id));
+    if own != types {
+        d.replace(&mut link, 16, 0x4a, 4, 4, &pack(own));
+    }
+    let known = d.ids(&link, 48);
+    let entries = lamps.blinking.map_or_else(|| known.clone(), |b| b.apply(known.clone()));
+    if entries != known {
+        d.replace(&mut link, 48, 0x4a, 4, 4, &pack(entries));
+    }
+    put(&mut levels, 8, level_id);
+    put(&mut link, 8, link_id);
+    put(&mut link, 64, level_id);
+    features.iter_mut().filter(|k| **k == old).for_each(|k| *k = link_id);
+    d.replace(part, 48, 0x4a, 4, 4, &pack(features));
+    Ok(vec![d.append(level_block, &levels, 16), d.append(link_block, &link, 16)])
+}
 fn remap(d: &mut Doc, row: &mut [u8], offsets: &[usize], map: &Ids) {
     for &o in offsets {
         let ids = d.ids(row, o);
@@ -98,7 +177,7 @@ fn handling(row: &mut [u8], offset: usize, keys: Option<(u32, u32)>) {
     }
 }
 
-pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) -> Result<()> {
+pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, lamps: &lights::Lamps) -> Result<()> {
     let keys = if private_handling {
         let old = u(d.model(template).ok_or("Missing donor model")?.1, 172);
         let new = u(d.model(name).ok_or("Missing imported model")?.1, 172);
@@ -238,6 +317,7 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
             .map(|k| feature_map.get(&k).copied().unwrap_or(k));
         d.replace(&mut part, 48, 0x4a, 4, 4, &pack(kept));
     }
+    refs.extend(lamp_levels(d, &mut part, name, lamps)?);
     put(&mut part, 8, new);
     d.replace(&mut part, 32, 0x4a, 4, 4, &map[&body].to_le_bytes());
     refs.push(d.append(pb, &part, 8));

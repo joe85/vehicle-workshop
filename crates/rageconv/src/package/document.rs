@@ -217,7 +217,7 @@ impl Doc {
         d: &Layout,
         name: &str,
         raw: &[u8],
-        lamps: &lights::Positions,
+        lamps: &lights::Lamps,
     ) -> Result<()> {
         let base = self.blocks.len() - 1;
         for (t, o, len, fix) in &d.blocks {
@@ -236,7 +236,7 @@ impl Doc {
             }
             self.blocks.push((*t, b))
         }
-        if !lamps.is_empty() {
+        if !lamps.positions.is_empty() {
             let road = d.group.starts_with("cars_") || matches!(d.group.as_str(), "trucks" | "motorbikes");
             lights::place(&mut self.blocks, base, lamps, road)?;
         }

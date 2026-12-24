@@ -1,5 +1,9 @@
 //! Port of rageconv/skeleton/.
 pub mod derive;
 pub mod la;
+mod lamp_light;
+mod plate_lamp;
+pub mod shared;
+mod shell;
 pub mod translate;
 pub mod vi_skeleton;

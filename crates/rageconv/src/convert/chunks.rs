@@ -285,7 +285,7 @@ fn union_box(a: &mut Dict, b: &Dict) {
 
 /// Moves the glass block's per-window geometry ids (raw bytes and the reader's parsed copy) to the
 /// joined positions of the first model. A fragment without a glass block is left as it is.
-fn remap_glass_geometries(extras: &mut Dict, map: &[usize]) -> Result<(), String> {
+pub(super) fn remap_glass_geometries(extras: &mut Dict, map: &[usize]) -> Result<(), String> {
     let Some(glass) = extras.get_mut(GLASS_KEY).and_then(Value::as_dict_mut) else {
         return Ok(());
     };

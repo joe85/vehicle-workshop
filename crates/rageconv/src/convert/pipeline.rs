@@ -1,5 +1,6 @@
 //! Port of rageconv/convert/pipeline.py: end-to-end GTA V -> GTA VI vehicle conversion and the `convert` CLI.
 use crate::ir::{ConversionReport, Fragment};
+use crate::skeleton::shared::SharedRig;
 use crate::value::{Dict, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -569,6 +570,8 @@ pub struct ConvertOptions {
     pub door_hinges: bool,
     pub recover_physics: bool,
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
+    /// Joints of all detail files of the car.
+    pub shared_rig: Option<SharedRig>,
     pub validate: bool,
     pub order: String,
     pub name: Option<String>,
@@ -591,6 +594,7 @@ impl Default for ConvertOptions {
             door_hinges: false,
             no_panel_bounds: false,
             window_movers: vec![],
+            shared_rig: None,
             cabin_light: None,
             high_beams: None,
             aircraft_entries: None,
@@ -612,6 +616,95 @@ impl Default for ConvertOptions {
 
 fn stem_of(p: &str) -> String {
     Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// Read a GTA V body and move its lamps to the joints that light them.
+fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
+    let mut g5 = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
+    for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
+        let Some(lod) = lod else { continue };
+        for (mi, model) in lod.models.iter_mut().enumerate() {
+            let skipped = omit_empty_batches(&mut model.geometries);
+            if skipped > 0 {
+                report.add("approximation", "geometry",
+                    format!("LOD {li} model {mi}: skipped {skipped} empty geometry batches (zero vertices and indices)"));
+            }
+        }
+    }
+    if crate::convert::extras::align_engine_frame(&mut g5.fragment).is_some() {
+        report.add("approximation", "geometry", "Rebased reversed engine pivot on the engine bay marker");
+    }
+    if crate::convert::extras::restore_paired_lights(&mut g5.fragment).is_some() {
+        report.add("approximation", "geometry", "Separated coincident rear lights into left and right emitters");
+    }
+    for part in crate::convert::extras::repair_mirrored_attachments(&mut g5.fragment) {
+        report.add("approximation", "geometry", format!("Restored mirrored attachment: {part}"));
+    }
+    for extra in crate::convert::extras::resolve_painted_extras(&mut g5.fragment, yft) {
+        report.add("approximation", "extras", format!("Omitted duplicate finish on coincident extra: {extra}"));
+    }
+    for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
+        report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
+    }
+    for j in crate::convert::chunks::join_chunked_geometries(&mut g5.fragment)? {
+        report.add("info", "geometry", format!(
+            "LOD {} model {}: joined exporter-split body geometries ({} -> {})", j.lod, j.model, j.before, j.after));
+    }
+    if o.derived_bones == "native" {
+        for (joint, n) in crate::convert::signals::place_signals(&mut g5.fragment)? {
+            report.add("info", "lights", format!("{n} signal or daytime lamp triangles moved to {joint}"));
+        }
+    }
+    for (joint, n) in crate::convert::lamps::bind_lamps_to_joints(&mut g5.fragment, o.derived_bones == "native")? {
+        report.add("info", "lights", format!("{n} lamp triangles moved to {joint}"));
+    }
+    let parted = crate::convert::lamp_glass::part_lamps_from_glass(&mut g5.fragment);
+    if parted > 0 {
+        report.add("approximation", "lights", format!("Moved {parted} lamp triangles off the glass they lie on"));
+    }
+    Ok(g5)
+}
+
+type Sockets = Option<Vec<(String, String)>>;
+
+/// Move the pilot sockets of an aircraft to the axes of the game's own.
+fn fit_sockets(g5: &mut crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions) -> Result<Sockets, String> {
+    if o.derived_bones != "native" {
+        return Ok(None);
+    }
+    crate::convert::gunship::fit_sockets(&mut g5.fragment, &crate::convert::gunship::pilot_slots(Path::new(yft)))
+}
+
+/// The options that decide the joints of a body.
+fn rig_options(yft: &str, o: &ConvertOptions) -> crate::gta6::from_v::PrepareOptions {
+    crate::gta6::from_v::PrepareOptions {
+        recover_physics: o.recover_physics,
+        window_movers: o.window_movers.clone(),
+        cabin_light: o.cabin_light,
+        high_beams: o.high_beams,
+        aircraft_entries: o.aircraft_entries,
+        derived_bones: o.derived_bones.clone(),
+        tank: crate::convert::tank::tank_source(Path::new(yft)),
+        shared_rig: o.shared_rig.clone(),
+        ..Default::default()
+    }
+}
+
+/// The joints of all detail files together. The finest file comes first and decides where they are.
+fn share_rig(sources: &[&str], o: &ConvertOptions) -> Result<SharedRig, String> {
+    let mut shared: Option<SharedRig> = None;
+    for yft in sources {
+        let mut g5 = load_body(yft, o, &mut ConversionReport::default())?;
+        fit_sockets(&mut g5, yft, o)?;
+        let own = crate::gta6::from_v::own_rig(&g5.fragment, &rig_options(yft, o))?;
+        match &mut shared {
+            Some(rig) => {
+                rig.add(&own.skeleton.bones)?;
+            }
+            None => shared = Some(own),
+        }
+    }
+    shared.ok_or_else(|| "no GTA V body sources".into())
 }
 
 /// Convert one GTA V body file into one GTA VI detail-level resource (`convert`).
@@ -768,37 +861,8 @@ fn convert_level(
         report.add("approximation", "levels", a.clone());
     }
     let t = Instant::now();
-    let mut g5 = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
+    let mut g5 = load_body(yft, o, &mut report)?;
     t_.push(("read_gta5".into(), t.elapsed().as_secs_f64()));
-    for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
-        let Some(lod) = lod else { continue };
-        for (mi, model) in lod.models.iter_mut().enumerate() {
-            let skipped = omit_empty_batches(&mut model.geometries);
-            if skipped > 0 {
-                report.add("approximation", "geometry",
-                    format!("LOD {li} model {mi}: skipped {skipped} empty geometry batches (zero vertices and indices)"));
-            }
-        }
-    }
-    if crate::convert::extras::align_engine_frame(&mut g5.fragment).is_some() {
-        report.add("approximation", "geometry", "Rebased reversed engine pivot on the engine bay marker");
-    }
-    if crate::convert::extras::restore_paired_lights(&mut g5.fragment).is_some() {
-        report.add("approximation", "geometry", "Separated coincident rear lights into left and right emitters");
-    }
-    for part in crate::convert::extras::repair_mirrored_attachments(&mut g5.fragment) {
-        report.add("approximation", "geometry", format!("Restored mirrored attachment: {part}"));
-    }
-    for extra in crate::convert::extras::resolve_painted_extras(&mut g5.fragment, yft) {
-        report.add("approximation", "extras", format!("Omitted duplicate finish on coincident extra: {extra}"));
-    }
-    for extra in crate::convert::extras::omit_grounded_extras(&mut g5.fragment, yft)? {
-        report.add("approximation", "extras", format!("Omitted script extra below both tyres: {extra}"));
-    }
-    for j in crate::convert::chunks::join_chunked_geometries(&mut g5.fragment)? {
-        report.add("info", "geometry", format!(
-            "LOD {} model {}: joined exporter-split body geometries ({} -> {})", j.lod, j.model, j.before, j.after));
-    }
     let t = Instant::now();
     let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
     // Match gallery precedence. A YTD overrides a same-named drawable texture.
@@ -900,12 +964,7 @@ fn convert_level(
         secondary = crate::preview_style::single_car_paint(folder, &model, true).map(|c| [c.0, c.1, c.2]);
     }
     let wheels = crate::convert::wheels::extract_wheels(&g5.fragment)?;
-    let sockets = if o.derived_bones == "native" {
-        crate::convert::gunship::fit_sockets(&mut g5.fragment, &crate::convert::gunship::pilot_slots(Path::new(yft)))?
-    } else {
-        None
-    };
-    let sockets: Option<Value> = sockets.filter(|s| !s.is_empty()).map(|s| {
+    let sockets: Option<Value> = fit_sockets(&mut g5, yft, o)?.filter(|s| !s.is_empty()).map(|s| {
         let repr = s.iter().map(|(k, v)| format!("'{k}': '{v}'")).collect::<Vec<_>>().join(", ");
         report.add("approximation", "weapons", format!("Pilot sockets mapped to Lazer axes: {{{repr}}}"));
         let mut d = Dict::new();
@@ -952,22 +1011,15 @@ fn convert_level(
             Default::default()
         },
         group_draw_buckets: o.group_draw_buckets,
-        recover_physics: o.recover_physics,
         door_hinges: o.door_hinges,
         no_panel_bounds: o.no_panel_bounds,
-        window_movers: o.window_movers.clone(),
-        cabin_light: o.cabin_light,
-        high_beams: o.high_beams,
-        aircraft_entries: o.aircraft_entries,
         lods: o.lods.clone(),
         lod_distances: o.lod_distances.clone(),
         prune_shaders: o.prune_shaders.unwrap_or(o.lods.is_some()),
-        derived_bones: o.derived_bones.clone(),
         lowest_detail: o.level.as_deref() == Some(""),
         available_textures: Some(lowercase_keys),
         secondary_color: secondary,
         texture_assets: Some(assets),
-        tank: crate::convert::tank::tank_source(Path::new(yft)),
         primary_color: primary,
         pearl: crate::preview_style::car_pearl(folder, &model),
         secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
@@ -979,6 +1031,7 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        ..rig_options(yft, o)
     };
     let mut frag = crate::gta6::from_v::prepare_level(&g5, &mut report, &popts, &mut levels.rig)?;
     for tx in std::mem::take(&mut frag.drawable.embedded_textures) {
@@ -1015,6 +1068,14 @@ fn convert_level(
         report.add("info", "metadata", format!("resource named {lvl} (add-on model {name})"));
         external = rename_texture_refs(&mut frag, &keys, &mut report);
     }
+    // The stock cars add up two detail levels, except in their finest file.
+    let glowing = crate::convert::lamps::glow_areas(&frag.drawable, if suffix == "_hi" { 1 } else { 2 });
+    let mut glowing_lamps = vec![];
+    if let Some(skeleton) = &mut frag.drawable.skeleton {
+        glowing_lamps.extend(glowing.iter().map(|g| Value::Str(skeleton.bones[g.0].name.to_ascii_lowercase())));
+        let row = |(bone, area): (usize, f32)| Value::List(vec![Value::Int(bone as i128), Value::Float(area as f64)]);
+        skeleton.extras.set("lamp_areas", Value::List(glowing.into_iter().map(row).collect()));
+    }
     let t = Instant::now();
     let mut syn = crate::gta6::synth::synthesize(&frag, &mut report)?;
     let embed_rep = crate::textures::embed::embed_textures(&mut syn.graph, &texs, true, Some(&mut report), &binding)?
@@ -1029,11 +1090,15 @@ fn convert_level(
         let lamps = frag.drawable.skeleton.as_ref()
             .map(|rig| crate::skeleton::derive::lamp_positions(&g5.fragment.drawable, rig))
             .transpose()?.unwrap_or_default();
+        if frag.drawable.skeleton.is_some() {
+            stats.set("lamp_strips", crate::skeleton::derive::lamp_strips(&g5.fragment.drawable, &lamps)?);
+        }
         stats.set("lamp_positions", lamps);
         if popts.front_entries != crate::convert::entry::FrontEntries::Standard && levels.rig.as_ref().is_some_and(crate::convert::entry::driver_on_right) {
             stats.set("right_hand_drive", Value::Bool(true));
         }
     }
+    stats.set("glowing_lamps", Value::List(glowing_lamps));
     stats.set("collision_audit", frag.extras.get("collision_audit").cloned().unwrap_or(Value::None));
     if let Some(assets) = &popts.texture_assets {
         stats.set("material_audit", crate::materials::audit::inspect(&frag.drawable, assets));
@@ -1168,6 +1233,14 @@ pub fn convert_levels(
     // plan_levels emits the highest-detail body first. Scope its joint
     // layout to this vehicle, even when the other levels use different YFTs.
     let plan = plan_levels(sources, keep_unmapped_lods, &mut |p| present_lods(p))?;
+    let mut files: Vec<&str> = vec![];
+    for sp in &plan {
+        if !files.contains(&sp.source.as_str()) {
+            files.push(&sp.source);
+        }
+    }
+    // Files that are built from the same source have the same joints.
+    let shared_rig = if files.len() > 1 { Some(share_rig(&files, base)?) } else { None };
     let mut levels = BodyLevels::default();
     let (high, mid) = (&plan[0], &plan[1]);
     if high.source != mid.source && level_suffix(&mid.source).is_empty()
@@ -1177,6 +1250,7 @@ pub fn convert_levels(
     }
     for mut sp in plan {
         let o = ConvertOptions {
+            shared_rig: shared_rig.clone(),
             level: Some(sp.level.clone()),
             lods: Some(sp.lods.clone()),
             lod_distances: Some(sp.distances.clone()),
@@ -1290,6 +1364,8 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
     d.set("pilot_sockets", g("pilot_sockets"));
     d.set("right_hand_drive", g("right_hand_drive"));
     d.set("lamp_positions", g("lamp_positions"));
+    d.set("lamp_strips", g("lamp_strips"));
+    d.set("glowing_lamps", g("glowing_lamps"));
     if let Some(Value::Dict(w)) = st.get("wheels") {
         for (k, v) in w.iter() {
             d.set(k.clone(), v.clone());
