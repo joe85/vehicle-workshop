@@ -356,28 +356,18 @@ pub(super) fn select(
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
     Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
 }
+/// The file with the car's own identity.
+///
+/// Like the stock ones, it holds neither the model entry nor the wheel entry. The game keeps both in lists that do not
+/// notice duplicates and removes entries by name when a file is unloaded. A second copy here would take away the one
+/// from the shared document while body parts still point to it, and the game crashes on the next spawn.
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
-    identity_with_fit(vi, d, t, name, &Default::default(), None)
-}
-fn identity_with_fit(
-    vi: &Path,
-    d: &Layout,
-    t: &str,
-    name: &str,
-    lamps: &lights::Positions,
-    axles: Option<wheels::Axles>,
-) -> Result<Vec<u8>> {
     let mut cpu = fs::read(vi.join(&d.identity))?;
     if q(&cpu, d.key) != h(t) {
         return Err("Wrong stock identity".into());
     }
     set(&mut cpu, d.key, h(name));
-    let mut doc = Doc::new(cpu, d.root, d.used)?;
-    doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)?;
-    if let Some(axles) = axles {
-        wheels::fit_axles(&mut doc, name, axles, None)?;
-    }
-    doc.flush();
+    let doc = Doc::new(cpu, d.root, d.used)?;
     identity::check(&doc, d, name)?;
     Ok(doc.data)
 }
@@ -521,7 +511,7 @@ pub fn build(
             serde_json::to_vec(&sockets[0])?,
         )?
     }
-    let cpu = identity_with_fit(vi, d, &t, name, &lamps, axles)?;
+    let cpu = identity(vi, d, &t, name)?;
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     let marine = d.group.starts_with("boats_");

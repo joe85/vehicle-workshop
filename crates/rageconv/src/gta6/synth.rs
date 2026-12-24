@@ -658,9 +658,11 @@ fn sibling_links(parents: &[i64]) -> (Vec<i64>, Vec<i64>) {
     (nxt, (0..n).map(|i| i as i64 + size[i]).collect())
 }
 
+/// Slots for the two keys of each bone: the table doubles once it is more than 3/4 full, as in the game's own vehicles.
+/// The game probes until it meets the key or an empty slot, so looking up a missing bone in a full table never returns.
 fn tag_capacity_for(n: usize) -> usize {
     let mut c = 32;
-    while c < 2 * n {
+    while 4 * 2 * n > 3 * c {
         c *= 2;
     }
     c

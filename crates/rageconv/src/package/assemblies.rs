@@ -451,24 +451,23 @@ fn generate(
                         )?)
                     }
                     let v = vertices(g, sample.radius, &reference)?;
-                    use rageconv::geometry::encode::{encode_geometry, EncodeOptions};
+                    use rageconv::geometry::encode::{encode_geometry, encode_in_pieces, EncodeOptions};
                     let fmt = vb::layout_from_value(&reference.formats)?;
-                    let encoded = encode_geometry(
-                        &v,
-                        &g.indices,
-                        &EncodeOptions {
-                            layout: Some(&fmt),
-                            palette_count: Some(15),
-                            ..Default::default()
-                        },
-                    )?;
-                    model.geometries.push(Geometry {
+                    let whole = Geometry {
                         vertices: v,
                         indices: g.indices.clone(),
                         shader_index: ids[&id],
-                        encoded: Some(Box::new(encoded)),
                         ..Default::default()
-                    });
+                    };
+                    let options = EncodeOptions {
+                        layout: Some(&fmt),
+                        palette_count: Some(15),
+                        ..Default::default()
+                    };
+                    let mut encode = |g: &Geometry| encode_geometry(&g.vertices, &g.indices, &options);
+                    for (piece, encoded) in encode_in_pieces(whole, &mut encode, |e| e)? {
+                        model.geometries.push(Geometry { encoded: Some(Box::new(encoded)), ..piece });
+                    }
                 }
                 let distance = if suffix == "_hi" {
                     15.

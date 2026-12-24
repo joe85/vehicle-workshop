@@ -394,6 +394,7 @@ fn _dtype_used(_: DType) {}
 use crate::convert::geometry::{repair_surface, translate_geometry};
 use crate::gta6::lamp_lenses::{self, SplitLenses, Variants};
 use crate::gta6::panel_returns::{dash_backs, door_returns};
+use crate::gta6::unique_materials;
 use crate::gta6::vertex_requirements::{fill_missing, required_slots};
 use crate::hashes::name_hash;
 use crate::ir::{
@@ -933,6 +934,10 @@ pub(crate) fn prepare_level(
             let mut old: Vec<Option<Shader>> = shaders.into_iter().map(Some).collect();
             shaders = used.iter().map(|&i| old[i as usize].take().unwrap()).collect();
         }
+    }
+    let copies = unique_materials::unshare(&mut shaders, &mut lods);
+    if copies > 0 {
+        report.add("info", "materials", format!("{copies} material copies: no model uses a material twice"));
     }
     report.add(
         "info",
@@ -1925,7 +1930,7 @@ pub fn materials_and_geometry(
                                 );
                             }
                             for (part, glass) in rear_lenses.bind(g3, v5_bones, &mut shaders, reg, report)? {
-                                let mut ng = geometry_body(
+                                for mut ng in geometry_body(
                                     part,
                                     gi,
                                     d5,
@@ -1942,10 +1947,11 @@ pub fn materials_and_geometry(
                                     o.preserve_skin && m.skinned,
                                     o.available_textures.as_ref(),
                                     report,
-                                )?;
-                                ng.extras.set("source_geometry", source_geometry as i64);
-                                geos.push(ng);
-                                gi += 1;
+                                )? {
+                                    ng.extras.set("source_geometry", source_geometry as i64);
+                                    geos.push(ng);
+                                    gi += 1;
+                                }
                             }
                         }
                     }
@@ -2104,7 +2110,7 @@ fn geometry_body(
     preserve: bool,
     available: Option<&HashSet<String>>,
     report: &mut ConversionReport,
-) -> Result<Geometry, String> {
+) -> Result<Vec<Geometry>, String> {
     let mut g = g;
     let where_ = format!("geometry {gi}");
     let si = g.shader_index;
@@ -2159,23 +2165,37 @@ fn geometry_body(
     let need8 = sh_hash
         .map(|h| required_slots(h, None).unwrap_or_default().contains(&8))
         .unwrap_or(false);
-    let streams: Vec<i64> = if preserve || chrome_variants.iter().any(|&(_, v)| v == si) {
+    let mut streams: Vec<i64> = if bmap.is_none() {
+        vec![]
+    } else if preserve || chrome_variants.iter().any(|&(_, v)| v == si) {
         bmap.clone().unwrap_or_default()
     } else {
         stream_bones.to_vec()
     };
-    let t = translate_geometry(
-        &g,
-        nb,
-        report,
-        &where_,
-        bmap.as_deref(),
-        need8,
-        if bmap.is_some() { &streams } else { &[] },
-        isolate,
-    )?;
+    let mut encode = |g: &Geometry| {
+        let t = translate_geometry(g, nb, report, &where_, bmap.as_deref(), need8, &streams, isolate)?;
+        // Pieces keep joints per vertex when the whole does, or trim lying on the panel could flicker.
+        if t.enc.joint_stream() {
+            streams.clone_from(&t.used_bones);
+        }
+        Ok(t)
+    };
+    let pieces = crate::geometry::encode::encode_in_pieces(g, &mut encode, |t| &t.enc)?;
+    if pieces.len() > 1 {
+        report.add("info", "geometry", format!("{where_}: written as {} pieces, one is too large", pieces.len()));
+    }
+    Ok(pieces.into_iter().map(|(g, t)| encoded_piece(g, t, remap, bmap.as_deref())).collect())
+}
+
+fn encoded_piece(
+    g: Geometry,
+    t: crate::convert::geometry::Translated,
+    remap: &[i64],
+    bmap: Option<&[i64]>,
+) -> Geometry {
+    let si = g.shader_index;
     let pal: Vec<i64> = if bmap.is_some() {
-        t.used_bones.clone()
+        t.used_bones
     } else {
         let mut s: Vec<i64> = std::iter::once(0)
             .chain(g.bone_palette.iter().flatten().map(|&p| remap[p as usize]))
@@ -2186,7 +2206,7 @@ fn geometry_body(
     };
     let mut extras = Dict::new();
     extras.set("metrics", Value::Dict(t.metrics));
-    Ok(Geometry {
+    Geometry {
         vertices: g.vertices,
         indices: g.indices,
         shader_index: si,
@@ -2195,5 +2215,5 @@ fn geometry_body(
         aabb_max: None,
         encoded: Some(Box::new(t.enc)),
         extras,
-    })
+    }
 }

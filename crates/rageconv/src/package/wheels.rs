@@ -132,7 +132,7 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
 
 #[test]
 #[ignore = "requires WORKSHOP_REFERENCE_DIR, reads only stock metadata"]
-fn native_fit_round_trips_both_registries() -> Result<()> {
+fn native_fit_round_trips() -> Result<()> {
     let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
     let mut shared = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let sizes = [[0.312, 0.2332], [0.33, 0.24]];
@@ -144,41 +144,33 @@ fn native_fit_round_trips_both_registries() -> Result<()> {
         let name = format!("{t}_axle_test");
         let donor = shared.model(&t).unwrap().1.to_vec();
         shared.insert(&t, &name, false)?;
-        let mut local = Doc::new(
-            fs::read(vi.join(&layout.identity))?,
-            layout.root,
-            layout.used,
+        shared.registry(
+            &layout,
+            &name,
+            &fs::read(vi.join(&layout.registry))?,
+            &Default::default(),
         )?;
-        for doc in [&mut local, &mut shared] {
-            doc.registry(
-                &layout,
-                &name,
-                &fs::read(vi.join(&layout.registry))?,
-                &Default::default(),
-            )?;
-            fit_axles(doc, &name, sizes, None)?;
-            doc.flush();
-            let (_, r) = doc
-                .rows(0x6b510a2, 56)
-                .find(|(_, r)| q(r, 8) == h(&name))
-                .unwrap();
-            let rows = doc.array(r, 16, 28);
-            assert_eq!(rows.len(), 112);
-            for r in rows.chunks_exact(28) {
-                let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
-                assert_eq!(
-                    [8, 4].map(|k| f32::from_bits(u(r, k))),
-                    sizes[axle].map(|v| v as f32)
-                );
-            }
+        fit_axles(&mut shared, &name, sizes, None)?;
+        shared.flush();
+        let (_, r) = shared
+            .rows(0x6b510a2, 56)
+            .find(|(_, r)| q(r, 8) == h(&name))
+            .unwrap();
+        let rows = shared.array(r, 16, 28);
+        assert_eq!(rows.len(), 112);
+        for r in rows.chunks_exact(28) {
+            let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
+            assert_eq!(
+                [8, 4].map(|k| f32::from_bits(u(r, k))),
+                sizes[axle].map(|v| v as f32)
+            );
         }
         assert_eq!(shared.model(&t).unwrap().1, donor);
-        assert!(Doc::new(local.data, layout.root, 0)?.blocks == local.blocks);
         checked += 1;
     }
     assert!(Doc::new(shared.data, 68, 0)?.blocks == shared.blocks);
     assert!(checked > 0);
-    eprintln!("Checked {checked} pairs of native wheel registries");
+    eprintln!("Checked {checked} native wheel registries");
     Ok(())
 }
 
