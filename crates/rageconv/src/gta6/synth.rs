@@ -978,6 +978,10 @@ fn inv4(m: &[[f64; 4]; 4]) -> [[f64; 4]; 4] {
 }
 
 // ------------------------------------------------------------------------------------------- synthesiser
+// Match both encoded blocks byte for byte within one drawable. The level
+// planner can already have repeated a source mesh before we fill empty slots.
+type GeometryBlocks<'a> = std::collections::HashMap<(&'a [u8], &'a [u8]), (NodeId, NodeId)>;
+
 pub struct Gta6Synthesizer<'r> {
     pub report: &'r mut ir::ConversionReport,
     pub payload: bool,
@@ -1349,7 +1353,12 @@ impl<'r> Gta6Synthesizer<'r> {
     }
 
     // ------------------------------------------------------------------ geometry
-    fn geometry(&mut self, g: &ir::Geometry, palette_count: i128) -> Result<(NodeId, GeoInfo), String> {
+    fn geometry<'a>(
+        &mut self,
+        g: &'a ir::Geometry,
+        palette_count: i128,
+        gpu_blocks: &mut GeometryBlocks<'a>,
+    ) -> Result<(NodeId, GeoInfo), String> {
         if self.payload {
             return Err("payload=True (native GPU payload reuse) is not ported".into());
         }
@@ -1370,8 +1379,13 @@ impl<'r> Gta6Synthesizer<'r> {
         if vblock.len() % 4 != 0 || mblock.len() % 4 != 0 {
             return Err("GPU blocks must be whole words".into());
         }
-        let vdata = self.add(blob(vblock.clone(), "VertexBlock", 16, Part::Gpu, vec![]));
-        let mdata = self.add(blob(mblock.clone(), "MeshletBlock", 16, Part::Gpu, vec![]));
+        // Only the immutable payload is shared. Buffer views and draw records
+        // remain independent so the game can initialize each slot separately.
+        let (vdata, mdata) = *gpu_blocks.entry((vblock, mblock)).or_insert_with(|| {
+            let vertices = self.add(blob(vblock.clone(), "VertexBlock", 16, Part::Gpu, vec![]));
+            let meshlets = self.add(blob(mblock.clone(), "MeshletBlock", 16, Part::Gpu, vec![]));
+            (vertices, meshlets)
+        });
         let decl = S::VERTEX_DECL.decode_fv(&enc.declaration, 0)?;
         let dnode = self.add(Node::new(&S::VERTEX_DECL.name, Part::Cpu, Some(S::VERTEX_DECL.clone()),
                                        Body::Struct(decl), S::VERTEX_DECL.align));
@@ -1473,20 +1487,16 @@ impl<'r> Gta6Synthesizer<'r> {
         let mut masks = [0i128; 4];
         // Leave no empty LOD slot after a filled one. The 1.0.2.1 title draws the level it is handed
         // without an empty-check (game code +0x5575bae, crashing ~15-30 m from the vehicle), so fill
-        // each gap with a copy of the level before it. Wheel drawables only have high and medium slots.
+        // each gap from the preceding authored level. Wheels only have high and medium slots.
         let slots = if wheel.is_some() { 2 } else { 4 };
-        let mut padded: Vec<Option<crate::ir::Lod>> = d.lods.iter().take(4).cloned().collect();
-        padded.resize(4, None);
-        for i in 1..slots {
-            if padded[i].is_none() {
-                if let Some(mut c) = padded[i - 1].clone() {
-                    c.distance = 9998.0;
-                    padded[i] = Some(c);
-                }
+        let mut gpu_blocks = GeometryBlocks::new();
+        let mut source = None;
+        for li in 0..slots {
+            if let Some(lod) = d.lods.get(li).and_then(Option::as_ref) {
+                source = Some(lod);
+                dist[li] = lod.distance;
             }
-        }
-        for (li, lod) in padded.iter().enumerate() {
-            let Some(lod) = lod else {
+            let Some(lod) = source else {
                 lod_nodes.push(None);
                 continue;
             };
@@ -1499,7 +1509,7 @@ impl<'r> Gta6Synthesizer<'r> {
                 let mut geos = vec![];
                 let mut infos = vec![];
                 for g in &m.geometries {
-                    let (gn, info) = self.geometry(g, pal_count)?;
+                    let (gn, info) = self.geometry(g, pal_count, &mut gpu_blocks)?;
                     geos.push(gn);
                     all_boxes.push(info.bx);
                     infos.push(info);
@@ -1550,7 +1560,6 @@ impl<'r> Gta6Synthesizer<'r> {
                 ("model_count", FV::Int(mnodes.len() as i128)),
                 ("model_capacity", FV::Int(mnodes.len() as i128)),
             ]))));
-            dist[li] = lod.distance;
             if lod.render_bucket_mask != 0 {
                 masks[li] = lod.render_bucket_mask as i128;
             }
@@ -2747,6 +2756,61 @@ pub fn eigh3_vectors(c: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
         }
     }
     v
+}
+
+#[test]
+fn repeated_lods_share_gpu_blocks_but_keep_independent_draw_records() {
+    use crate::geometry::encode::encode_geometry;
+
+    let mut g = ir::Geometry {
+        vertices: ir::VertexData {
+            positions: NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 1.]),
+            ..Default::default()
+        },
+        indices: NdArray::from_u32(vec![1, 3], &[0, 1, 2]),
+        ..Default::default()
+    };
+    g.encoded = Some(Box::new(encode_geometry(&g.vertices, &g.indices, &Default::default()).unwrap()));
+    let level = |distance| ir::Lod {
+        models: vec![ir::Model { geometries: vec![g.clone()], ..Default::default() }],
+        distance,
+        ..Default::default()
+    };
+    let mut lower = level(60.);
+    let geo = &mut lower.models[0].geometries[0];
+    geo.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 2., 0., 0., 0., 1., 1.]);
+    geo.encoded = Some(Box::new(encode_geometry(&geo.vertices, &geo.indices, &Default::default()).unwrap()));
+    for (lods, wheel, expected) in [
+        (vec![Some(level(15.))], false, vec![0, 0, 0, 0]),
+        (vec![Some(level(15.)), Some(level(30.))], false, vec![0, 0, 0, 0]),
+        (vec![Some(level(15.)), None, Some(lower)], false, vec![0, 0, 2, 2]),
+        (vec![Some(level(15.))], true, vec![0, 0]),
+    ] {
+        let draw = ir::Drawable { lods, shaders: vec![Default::default()], ..Default::default() };
+        let mut report = ir::ConversionReport::default();
+        let mut synth = Gta6Synthesizer::new(&mut report, false);
+        let pm = wheel.then(|| synth.add(blob(vec![0; 32], "PageMap", 16, Part::Cpu, vec![])));
+        let root = synth.drawable(&draw, "test", false, pm).unwrap();
+        let node = synth.graph.node(root);
+        let slots = ["lod_high", "lod_med", "lod_low", "lod_vlow"];
+        for (i, &source) in expected.iter().enumerate() {
+            assert!(node.get(slots[i]).as_ref().is_some());
+            let distance = draw.lods.get(i).and_then(Option::as_ref).map_or(9998., |l| l.distance);
+            assert_eq!(node.get("lod_dist").list()[i].f64(), distance);
+            assert_eq!(node.get("render_mask").list()[i].int(), node.get("render_mask").list()[source].int());
+        }
+        for kind in ["VertexBufferObject", "BufferObject"] {
+            let blocks: Vec<_> = synth.graph.arena.iter().filter(|n| n.kind == kind)
+                .map(|n| n.get("data").as_ref().unwrap().target).collect();
+            assert_eq!(blocks.len(), expected.len());
+            for (i, &source) in expected.iter().enumerate() {
+                assert_eq!(blocks[i], blocks[source]);
+                if source > 0 {
+                    assert_ne!(blocks[i], blocks[0]);
+                }
+            }
+        }
+    }
 }
 
 #[test]
