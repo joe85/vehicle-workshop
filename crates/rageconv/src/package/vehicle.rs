@@ -540,7 +540,8 @@ pub fn build(
             if !report["lamp_strips"].is_null() {
                 lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
             }
-            if !wheels::CUSTOM_WHEELS && d.group.starts_with("cars_") {
+            // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
+            if d.group.starts_with("cars_") {
                 axles = wheels::dimensions(&report);
             }
         }
@@ -640,6 +641,7 @@ pub fn build(
     );
     fs::write(folder.join("rvr-package.ini"), ini)?;
     if wheels::CUSTOM_WHEELS
+        && wheels::choice(source)? == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
     {

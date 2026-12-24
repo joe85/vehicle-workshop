@@ -460,6 +460,9 @@ fn stamp_with(src: &Path, tune: &Tune, design: Option<&plate::Plate>) -> Result<
         hash.update(b"wheel_width_scale");
         hash.update(width_scale.to_bits().to_le_bytes());
     }
+    if wheels::choice(src)? == wheels::Wheels::Stock {
+        hash.update(wheels::CHOICE.as_bytes());
+    }
     Ok(digest(&hash.finalize()))
 }
 // Publish settings on the import volume with the same rollback as the package.

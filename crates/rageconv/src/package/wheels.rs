@@ -2,9 +2,58 @@
 use super::*;
 use rageconv::convert::wheels::{CYLINDER_SOURCE, DISC_SOURCE};
 
-// Temporary spawn-crash isolation. Keep generation, registration, and
-// reinstalling older packages on the same donor-wheel policy.
-pub(super) const CUSTOM_WHEELS: bool = false;
+// Generation, registration and reinstalling older packages follow the same policy.
+// `false` gives every vehicle its donor's wheels.
+pub(super) const CUSTOM_WHEELS: bool = true;
+
+/// Optional per-car choice beside the import, so that it survives rebuilding and tuning.
+pub(super) const CHOICE: &str = "workshop-wheels.json";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Wheels {
+    /// Convert the wheels of the car itself.
+    #[default]
+    Own,
+    /// Keep the donor's wheels, for a car whose own wheels convert badly.
+    Stock,
+}
+
+/// Reads `{"wheels": "stock"}` from the import folder.
+pub(super) fn choice(source: &Path) -> Result<Wheels> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        wheels: Wheels,
+    }
+    let path = source.join(CHOICE);
+    if !path.try_exists()? {
+        return Ok(Wheels::default());
+    }
+    install::plain(&path)?;
+    let file: File =
+        serde_json::from_slice(&fs::read(path)?).map_err(|e| format!("{CHOICE}: {e}"))?;
+    Ok(file.wheels)
+}
+
+#[test]
+fn a_car_can_keep_the_stock_wheels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    assert_eq!(choice(dir.path())?, Wheels::Own);
+    let write = |text: &str| fs::write(dir.path().join(CHOICE), text);
+    for (text, expected) in [
+        (r#"{"wheels": "stock"}"#, Wheels::Stock),
+        (r#"{"wheels": "own"}"#, Wheels::Own),
+    ] {
+        write(text)?;
+        assert_eq!(choice(dir.path())?, expected);
+    }
+    for typo in [r#"{"wheels": "stok"}"#, r#"{"wheel": "stock"}"#] {
+        write(typo)?;
+        assert!(choice(dir.path()).unwrap_err().to_string().contains(CHOICE));
+    }
+    Ok(())
+}
 
 #[derive(serde::Deserialize)]
 struct Graph {

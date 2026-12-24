@@ -1342,6 +1342,8 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         plan.bones.push(DerivedBone::new(name, parent, world, role, method, sources, conf, notes));
         true
     };
+    // The fork turns the front wheel of a motorcycle, and the swing arm carries the rear one.
+    let bike = lookup(&idx, "wheel_rf").is_none() && lookup(&idx, "forks_u").is_some();
     for c in CORNERS {
         let (wn, hn) = (format!("wheel_{c}"), format!("hub_{c}"));
         let wi = match lookup(&idx, &wn) {
@@ -1366,12 +1368,27 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
             Some(h) if bones[h].parent >= 0 => Some(bones[bones[h].parent as usize].name.clone()),
             _ => wparent.clone(),
         };
+        // The game moves wheel_*_drive with the suspension when it exists and falls back to wheel_* otherwise.
+        // Native rigs link the two through the suspension arms; here the wheel hangs from the drive bone.
+        let drive = format!("wheel_{c}_drive");
+        let mut frame = wparent.clone();
+        if let Some(wp) = &wparent {
+            let has_drive = add(&mut plan, &drive, wp, wheel_frame, "drive",
+                &format!("world = source {wn} world; parent = source parent of {wn} ({wp}; native: unsteered \
+                          suspension frame)"),
+                vec![wn.clone()], "VN position relation (native 12/12); rotation SI",
+                vec!["native drive bones carry the native camber angle (front 5.0 deg, rear ~1.4 deg); GTA V has no \
+                      camber data, so the wheel's own rotation is used".into()]);
+            if has_drive && mode == "native" && !bike {
+                frame = Some(drive.clone());
+            }
+        }
         let steered = STEERED.contains(&c);
         let turn = format!("wheel_turn_{c}");
         let mut has_turn = false;
         let mut bike_steered = false;
         if steered {
-            if c == "lf" && lookup(&idx, "wheel_rf").is_none() {
+            if bike && c == "lf" {
                 if let Some(fi) = lookup(&idx, "forks_u") {
                     let hb = lookup(&idx, "handlebars");
                     let (top, hb_under_forks) = match hb {
@@ -1401,19 +1418,22 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                 }
             }
             if !bike_steered {
-                if let Some(wp) = &wparent {
+                if let Some(wp) = &frame {
                     has_turn = add(&mut plan, &turn, wp, wheel_frame, "wheel_turn",
                         &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
                         vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
                         vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
                               that rig geometry has no GTA V source, so it is not reproduced".into()]);
-                    if has_turn && mode == "native" {
-                        plan.reparented.push((bones[wi].name.clone(), wp.clone(), turn.clone()));
-                        if let Some(h) = hi {
-                            plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), turn.clone()));
-                            hparent = Some(turn.clone());
-                        }
-                    }
+                }
+            }
+        }
+        if mode == "native" {
+            let carrier = if has_turn && !bike_steered { Some(turn.clone()) } else { frame.clone() };
+            if let Some(carrier) = carrier.filter(|p| Some(p) != wparent.as_ref()) {
+                plan.reparented.push((bones[wi].name.clone(), wparent.clone().unwrap_or_default(), carrier.clone()));
+                if let Some(h) = hi {
+                    plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), carrier.clone()));
+                    hparent = Some(carrier);
                 }
             }
         }
@@ -1422,7 +1442,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         } else if has_turn && !bike_steered && mode == "native" {
             Some(turn.clone())
         } else {
-            wparent.clone()
+            frame.clone()
         };
         let mut gnote = vec![];
         if let Some((_, g)) = geo.iter().find(|(k, _)| k == c) {
@@ -1445,14 +1465,6 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         add(&mut plan, &format!("brakedisc_{c}"), &disc_parent, hub_world, "brakedisc",
             &format!("world = source {hub_src} world; parent = {disc_parent} (native: brakedisc is the hub's child, identity)"),
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", hub_note.clone());
-        if let Some(wp) = &wparent {
-            add(&mut plan, &format!("wheel_{c}_drive"), wp, wheel_frame, "drive",
-                &format!("world = source {wn} world; parent = source parent of {wn} ({wp}; native: unsteered \
-                          suspension frame)"),
-                vec![wn.clone()], "VN position relation (native 12/12); rotation SI",
-                vec!["native drive bones carry the native camber angle (front 5.0 deg, rear ~1.4 deg); GTA V has no \
-                      camber data, so the wheel's own rotation is used".into()]);
-        }
     }
     if mode == "native" {
         for corner in CORNERS {
@@ -1673,7 +1685,7 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
     for (bn, old, new) in &plan.reparented {
         let i = lookup(&names, &bn.to_lowercase()).unwrap();
         let ni = lookup(&names, &new.to_lowercase()).unwrap();
-        let frame = if new.starts_with("wheel_turn_") {
+        let frame = if new.starts_with("wheel_turn_") || new.ends_with("_drive") {
             pivot_frame(&bones[i], worlds[i])?
         } else {
             if !bones[i].scl().iter().all(|&s| la::isclose(s, 1.0, 1e-6)) {
@@ -2087,6 +2099,37 @@ mod axle_tests {
                 for (a, b) in before[i].iter().flatten().zip(after[i].iter().flatten()) {
                     assert!((a - b).abs() < 1e-5);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn wheels_hang_from_the_joint_that_the_suspension_moves() {
+        let bone = |name: &str, parent, t: [f32; 3]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton { bones: vec![bone("chassis", -1, [0.; 3])], ..Default::default() };
+        for (c, y) in CORNERS.into_iter().zip([1.3, 1.3, -1.2, -1.2]) {
+            rig.bones.push(bone(&format!("wheel_{c}"), 0, [0.78, y, 0.18]));
+            rig.bones.push(bone(&format!("hub_{c}"), 0, [0.78, y, 0.18]));
+        }
+        let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let parent = |name: &str| {
+            let b = out.bones.iter().find(|b| b.name == name).unwrap();
+            out.bones[b.parent as usize].name.clone()
+        };
+        for c in CORNERS {
+            let drive = format!("wheel_{c}_drive");
+            let carrier = if STEERED.contains(&c) { format!("wheel_turn_{c}") } else { drive.clone() };
+            assert_eq!(parent(&drive), "chassis");
+            for part in ["wheel", "hub", "caliper"] {
+                assert_eq!(parent(&format!("{part}_{c}")), carrier);
+            }
+            if carrier != drive {
+                assert_eq!(parent(&carrier), drive);
             }
         }
     }
