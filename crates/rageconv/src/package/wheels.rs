@@ -113,6 +113,15 @@ fn valid_axles(axles: Axles) -> bool {
         .all(|&[r, w]| (0.15..=1.).contains(&r) && (0.06..=r * 1.6).contains(&w))
 }
 
+/// The game draws a tyre this much wider than the wheel width that it is given, because its sidewalls bulge.
+/// Measured in the game on converted cars with different widths. Stock cars allow for it in their own numbers.
+const TYRE_BULGE: f64 = 1.1;
+
+/// Wheel width that makes the game draw a tyre one metre wide, times the user's own scale.
+pub(super) fn nominal_scale() -> f64 {
+    width_scale() / TYRE_BULGE
+}
+
 pub(super) fn width_scale() -> f64 {
     let pct = std::env::var("RAGECONV_WHEEL_WIDTH_PCT")
         .ok()
@@ -122,11 +131,8 @@ pub(super) fn width_scale() -> f64 {
     pct / 100.0
 }
 
-pub(super) fn dimensions(report: &Value) -> Option<Axles> {
-    dimensions_scaled(report, width_scale())
-}
-
-pub(super) fn dimensions_scaled(report: &Value, width_scale: f64) -> Option<Axles> {
+/// The wheel sizes of the source car, with the widths times `width_scale`.
+pub(super) fn dimensions(report: &Value, width_scale: f64) -> Option<Axles> {
     let wheels = report["wheels"].as_array()?;
     if wheels.len() != 4 {
         return None;
@@ -179,10 +185,10 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
         })
     });
     let mut report = json!({"wheels": rows});
-    let axles = dimensions(&report).unwrap();
+    let axles = dimensions(&report, 1.).unwrap();
     assert_eq!(axles, [[0.312, 0.21], [0.312, 0.24]]);
     assert_eq!(
-        dimensions_scaled(&report, 0.85).unwrap(),
+        dimensions(&report, 0.85).unwrap(),
         [[0.312, 0.21 * 0.85], [0.312, 0.24 * 0.85]]
     );
     assert_eq!(
@@ -192,7 +198,7 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
     assert_eq!(from_manifest("format = 1")?, None);
     assert!(from_manifest("wheel_axles = [[0,0],[1,1]]").is_err());
     report["wheels"][0]["width"] = json!(0.4);
-    assert!(dimensions(&report).is_none());
+    assert!(dimensions(&report, 1.).is_none());
     Ok(())
 }
 
@@ -231,6 +237,23 @@ fn native_fit_round_trips() -> Result<()> {
                 sizes[axle].map(|v| v as f32)
             );
         }
+        // The car's own wheels: a tyre narrower than its rim setting, and the single width of older packages.
+        for (measurements, widths) in [
+            (&[0.27, 0.33, 0.28, 0.26][..], [0.26f32, 0.28]),
+            (&[0.27, 0.33, 0.28], [0.28, 0.28]),
+        ] {
+            fit(&mut shared, &name, measurements)?;
+            shared.flush();
+            let (_, r) = shared
+                .rows(0x6b510a2, 56)
+                .find(|(_, r)| q(r, 8) == h(&name))
+                .unwrap();
+            for r in shared.array(r, 16, 28).chunks_exact(28) {
+                assert_eq!([4, 12].map(|k| f32::from_bits(u(r, k))), widths);
+                assert_eq!([8, 16].map(|k| f32::from_bits(u(r, k))), [0.33, 0.27]);
+            }
+        }
+        assert!(fit(&mut shared, &name, &[0.27, 0.33]).is_err());
         assert_eq!(shared.model(&t).unwrap().1, donor);
         checked += 1;
     }
@@ -240,18 +263,32 @@ fn native_fit_round_trips() -> Result<()> {
     Ok(())
 }
 
-fn fit(d: &mut Doc, name: &str, [rim, outer, width]: [f64; 3]) -> Result<()> {
-    if !(0. < rim && rim < outer && outer < 5. && 0. < width && width < outer * 2.) {
+/// The car's own rim. Its width sets how deep the rim sits in the tyre.
+#[derive(Clone, Copy)]
+pub(super) struct Rim {
+    radius: f64,
+    width: f64,
+}
+
+/// Rim radius, tyre radius, rim width and tyre width. Older packages use one width for both.
+fn fit(d: &mut Doc, name: &str, measurements: &[f64]) -> Result<()> {
+    let (radius, outer, width, tyre) = match *measurements {
+        [radius, outer, width] => (radius, outer, width, width),
+        [radius, outer, width, tyre] => (radius, outer, width, tyre),
+        _ => return Err("Invalid wheel measurements".into()),
+    };
+    let valid = |width: f64| 0. < width && width < outer * 2.;
+    if !(0. < radius && radius < outer && outer < 5. && valid(width) && valid(tyre)) {
         return Err("Invalid wheel dimensions".into());
     }
-    fit_axles(d, name, [[outer, width]; 2], Some(rim))
+    fit_axles(d, name, [[outer, tyre]; 2], Some(Rim { radius, width }))
 }
 
 pub(super) fn fit_axles(
     d: &mut Doc,
     name: &str,
     axles: Axles,
-    custom_rim: Option<f64>,
+    custom_rim: Option<Rim>,
 ) -> Result<()> {
     let (_, row) = d
         .rows(0x6b510a2, 56)
@@ -281,12 +318,15 @@ pub(super) fn fit_axles(
         let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
         let [outer, width] = axles[axle];
         ratios[axle] = outer / rad;
-        let rim = custom_rim.unwrap_or_else(|| f(16) * ratios[axle]);
+        let rim = custom_rim.unwrap_or_else(|| Rim {
+            radius: f(16) * ratios[axle],
+            width: width * f(12) / w,
+        });
         for (k, v) in [
             width,
             outer,
-            width * f(12) / w,
-            rim,
+            rim.width,
+            rim.radius,
             f(20) * width / w,
             f(24) * outer / rad,
         ]
@@ -307,7 +347,10 @@ pub(super) fn fit_axles(
     let off = r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize;
     for (k, ratio) in [392, 396].into_iter().zip(ratios) {
         let b = &mut d.blocks[i].1;
-        let scale = custom_rim.unwrap_or_else(|| f32::from_bits(u(b, off + k)) as f64 * ratio);
+        let scale = custom_rim.map_or_else(
+            || f32::from_bits(u(b, off + k)) as f64 * ratio,
+            |rim| rim.radius,
+        );
         put(b, off + k, (scale as f32).to_bits())
     }
     Ok(())
@@ -499,7 +542,8 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             ids.extend(assigned);
             d.replace(&mut group, 40, 0x4a, 4, 4, &pack(ids));
             d.blocks[gb].1[go..go + 208].copy_from_slice(&group);
-            fit(d, name, serde_json::from_value(measures.unwrap().clone())?)?
+            let measurements: Vec<f64> = serde_json::from_value(measures.unwrap().clone())?;
+            fit(d, name, &measurements)?
         }
     }
     if count == 0 {

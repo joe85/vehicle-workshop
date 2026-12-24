@@ -1190,6 +1190,55 @@ pub(super) fn align_crossed_wheels(
     Ok(())
 }
 
+/// Give the wheel collision shapes the width that the game should draw the tyres with. The shapes only change along
+/// the axle, so the radius and the height of the car stay the same.
+pub(super) fn fit_tyres(
+    f: &mut Fragment,
+    rig: &crate::ir::Skeleton,
+    fit: crate::convert::wheels::TyreFit,
+    report: &mut ConversionReport,
+) {
+    let Some(b) = f.bound.as_mut().filter(|b| b.kind == "composite") else {
+        return;
+    };
+    let mut fitted = 0;
+    for (shape, child) in b.children.iter_mut().zip(&f.children) {
+        let on_wheel = rig.bones.iter().any(|bone| {
+            bone.tag == child.bone_tag
+                && crate::convert::wheels::wheel_name(&bone.name.to_lowercase()).is_some()
+        });
+        if !on_wheel || !matches!(shape.kind.as_str(), "disc" | "cylinder") {
+            continue;
+        }
+        let x = &mut shape.extras;
+        let side = |key: &str| Some(x.get(key)?.as_nd()?.as_f64_vec());
+        let (Some(mut lo), Some(mut hi)) = (side("box_min"), side("box_max")) else {
+            continue;
+        };
+        let half = fit.width.unwrap_or(hi[0] - lo[0]) * fit.scale / 2.;
+        if !(half > 0. && half < hi[1]) {
+            continue;
+        }
+        let centre = (lo[0] + hi[0]) / 2.;
+        (lo[0], hi[0]) = (centre - half, centre + half);
+        for (key, v) in [("box_min", lo), ("box_max", hi)] {
+            x.set(key, nd([0, 1, 2].map(|k| v[k] as f32)));
+        }
+        // A disc stores its half width as the margin. The margin of a cylinder only rounds its edges.
+        if shape.kind == "disc" {
+            x.set("margin", half);
+        }
+        fitted += 1;
+    }
+    if fitted > 0 {
+        report.add(
+            "approximation",
+            "physics",
+            format!("Fitted {fitted} wheel collision shapes to the drawn tyre width"),
+        );
+    }
+}
+
 fn expand(b: &mut Bound, include: impl Fn(usize, &Bound) -> bool) -> Option<()> {
     let vec = |x: &Dict, key: &str| -> Option<P> {
         let a = x.get(key)?.as_nd()?;
@@ -1292,6 +1341,73 @@ mod tests {
         assert!((b.extras.get("box_min").unwrap().as_nd().unwrap().get_f64(2) + 0.12).abs() < 1e-6);
         assert!((b.transforms[2].get_f64(3) + 0.76).abs() < 1e-6);
         assert!((b.transforms[3].get_f64(3) - 0.80).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_shapes_take_the_tyre_width_and_keep_their_radius() {
+        use crate::{convert::wheels::TyreFit, ir::Bone};
+        let car = |kind: &str| {
+            let mut f = Fragment::default();
+            let mut rig = crate::ir::Skeleton::default();
+            let mut b = Bound {
+                kind: "composite".into(),
+                ..Default::default()
+            };
+            for (i, name) in ["wheel_lf", "wheel_rr", "chassis"].into_iter().enumerate() {
+                let tag = i as i64 + 1;
+                rig.bones.push(Bone {
+                    tag,
+                    name: name.into(),
+                    ..Default::default()
+                });
+                f.children.push(FragmentChild {
+                    bone_tag: tag,
+                    ..Default::default()
+                });
+                let mut wheel = shape([0.16, 0.33, 0.30]);
+                wheel.kind = kind.into();
+                wheel.extras.set("margin", 0.16f64);
+                b.children.push(wheel);
+            }
+            f.bound = Some(b);
+            (f, rig)
+        };
+        let read = |f: &Fragment, i: usize| {
+            let x = &f.bound.as_ref().unwrap().children[i].extras;
+            let row = |key: &str| x.get(key).unwrap().as_nd().unwrap().as_f64_vec();
+            let margin = x.get("margin").unwrap().as_f64().unwrap();
+            (row("box_min"), row("box_max"), margin)
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} is not {b}");
+        for (kind, width, half) in [
+            ("disc", Some(0.264), 0.12),
+            ("disc", None, 0.16 / 1.1),
+            ("cylinder", Some(0.264), 0.12),
+        ] {
+            let (mut f, rig) = car(kind);
+            let before = read(&f, 2);
+            let mut log = ConversionReport::default();
+            let scale = 1. / 1.1;
+            fit_tyres(&mut f, &rig, TyreFit { width, scale }, &mut log);
+            assert_eq!(log.items.len(), 1);
+            for i in 0..2 {
+                let (lo, hi, margin) = read(&f, i);
+                near(lo[0], -half);
+                near(hi[0], half);
+                near(hi[1], 0.33);
+                near(hi[2], 0.30);
+                near(margin, if kind == "disc" { half } else { 0.16 });
+            }
+            assert_eq!(read(&f, 2), before);
+        }
+        // A width that no wheel of this radius can have is not used.
+        let (mut f, rig) = car("disc");
+        let before = read(&f, 0);
+        let mut log = ConversionReport::default();
+        let (width, scale) = (Some(0.7), 1.);
+        fit_tyres(&mut f, &rig, TyreFit { width, scale }, &mut log);
+        assert_eq!(read(&f, 0), before);
+        assert!(log.items.is_empty());
     }
 
     #[test]

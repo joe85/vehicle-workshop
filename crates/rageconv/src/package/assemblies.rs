@@ -20,6 +20,8 @@ const RIM_LIMIT: f32 = 0.96;
 const HUB_SHARE: f32 = 0.4;
 /// A tyre whose tread pieces all stay above this share of the wheel's radius has its sidewall in another piece.
 const TREAD_ONLY_SHARE: f32 = 0.9;
+/// A tyre that sits deeper than its joint keeps at least this share of its width.
+const LEAST_WIDTH: f64 = 0.75;
 /// Largest difference in metres between the radii of wheels that count as the same model.
 const SAME_WHEEL: f32 = 0.01;
 /// Largest |UV| the wheel vertex format stores (signed 16-bit, 1/8192 units).
@@ -47,18 +49,28 @@ const NEUTRAL_TEXTURES: [(&[i64], u64, i64); 3] = [
 /// Share of the wheel's width up to which the rim still counts as visible behind the tyre's bead.
 /// It leaves room for a lip that sits slightly deeper than the bead.
 const LIP_DEPTH: f32 = 0.05;
+/// The lip is the part of the rim outside this share of its radius. Spokes and hubs further in may stand out more.
+const LIP_RING: f32 = 0.9;
+/// The game's own rims are modelled at this radius and scaled to the size of the car's rim.
+const NATIVE_RIM_RADIUS: f32 = 0.5;
 struct Split {
     parts: [Vec<Geometry>; 2],
     radius: f32,
     outer: f32,
 }
-fn radial(g: &Geometry) -> Vec<f32> {
-    g.vertices
-        .positions
+/// Depth along the axle and radius of every vertex.
+fn profile(v: &VertexData) -> Vec<(f32, f32)> {
+    v.positions
         .as_f64_vec()
         .chunks_exact(3)
-        .map(|p| ((p[1] as f32).powi(2) + (p[2] as f32).powi(2)).sqrt())
+        .map(|p| {
+            let [x, y, z] = [p[0], p[1], p[2]].map(|v| v as f32);
+            (x, (y * y + z * z).sqrt())
+        })
         .collect()
+}
+fn radial(g: &Geometry) -> Vec<f32> {
+    profile(&g.vertices).into_iter().map(|(_, r)| r).collect()
 }
 fn split(l: &Lod) -> Result<Split> {
     let parts: Vec<_> = l
@@ -150,16 +162,8 @@ fn tyre_parts(spans: &[(f32, f32)], outer: f32) -> Vec<bool> {
 /// Largest radius of the rim that shows from outside (-X on the left wheel). Whatever lies deeper than the tyre's
 /// bead is hidden by the sidewall.
 fn lip_radius(parts: &[Vec<Geometry>; 2]) -> f32 {
-    let points = |k: usize| -> Vec<(f32, f32)> {
-        parts[k]
-            .iter()
-            .flat_map(|g| {
-                let xyz = g.vertices.positions.as_f64_vec();
-                let xs = xyz.into_iter().step_by(3).map(|x| x as f32);
-                xs.zip(radial(g)).collect::<Vec<_>>()
-            })
-            .collect()
-    };
+    let points =
+        |k: usize| -> Vec<_> { parts[k].iter().flat_map(|g| profile(&g.vertices)).collect() };
     let (rim, tyre) = (points(0), points(TYRE));
     let (lo, hi) = rim
         .iter()
@@ -177,6 +181,18 @@ fn lip_radius(parts: &[Vec<Geometry>; 2]) -> f32 {
     rim.iter()
         .filter(|&&(x, _)| x <= visible)
         .fold(0., |m, &(_, r)| m.max(r))
+}
+/// How far the lip of a left rim reaches out from the joint.
+fn lip_reach<'a>(rim: impl IntoIterator<Item = &'a VertexData>, radius: f32) -> f32 {
+    rim.into_iter()
+        .flat_map(profile)
+        .filter(|&(_, r)| r >= LIP_RING * radius)
+        .fold(f32::NEG_INFINITY, |reach, (x, _)| reach.max(-x))
+}
+/// Rim width setting that puts the lip at the outer face of a wheel that is `wheel` wide, as on stock cars. The game
+/// expects the lip at `native` and moves it to half the setting. The car's own lip, at `own`, moves just as far.
+fn rim_width(wheel: f64, own: f32, native: f32) -> f64 {
+    wheel - 2. * f64::from(own - native)
 }
 /// Repeat an array's most common row `n` times.
 fn most_common_row(a: &NdArray, n: usize) -> NdArray {
@@ -499,12 +515,51 @@ fn shader(
     }
     Ok(sh)
 }
+/// Width of the tyre that the game should draw for a left tyre between `lo` and `hi` along the axle. The game centres
+/// its tyre on the joint, so the outer face, which shows next to the wheel arch, decides. The result is never wider
+/// than the car's own tyre.
+fn centred_width(lo: f64, hi: f64) -> f64 {
+    let own = hi - lo;
+    (-2. * lo).clamp(LEAST_WIDTH * own, own)
+}
+/// The car's own wheels, converted before its body, because the body holds the width of the tyres.
+pub struct Assembly {
+    files: BTreeMap<String, Vec<u8>>,
+    manifest: Value,
+    /// Width in metres that the tyres should have in the game.
+    pub tyre_width: f64,
+}
+impl Assembly {
+    /// `scale` is the wheel width that the game needs per drawn width. `None` keeps the native wheels.
+    pub fn convert(
+        vi: &Path,
+        source: &Path,
+        name: &str,
+        paths: &[PathBuf],
+        scale: f64,
+    ) -> Option<Self> {
+        generate(vi, source, name, paths, scale)
+            .inspect_err(|e| println!("workshop:Keeping native wheels ({e})"))
+            .ok()
+    }
+    pub fn write(&self, folder: &Path) -> Result<()> {
+        for (f, b) in &self.files {
+            fs::write(folder.join("addon").join(f), b)?
+        }
+        fs::write(
+            folder.join("rvr-wheels.txt"),
+            serde_json::to_vec(&self.manifest)?,
+        )?;
+        Ok(())
+    }
+}
 fn generate(
     vi: &Path,
     source: &Path,
     name: &str,
     paths: &[PathBuf],
-) -> Result<(BTreeMap<String, Vec<u8>>, Value)> {
+    scale: f64,
+) -> Result<Assembly> {
     let base = name.strip_suffix("_gta5").unwrap();
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
@@ -538,6 +593,7 @@ fn generate(
             hi = hi.max(x as f32)
         }
     }
+    let tyre_width = centred_width(lo.into(), hi.into());
     let refs = if first.outer / (2. * first.radius) > 0.765 {
         ["rim_truck_003", "tyre_truck_001"]
     } else {
@@ -555,9 +611,16 @@ fn generate(
             report["resources"][&stem][REFERENCE_DRAWABLE] = json!(true);
         }
         if k == 0 {
-            let width = f64::from(hi - lo) * wheels::width_scale();
+            let wheel = tyre_width * scale;
+            let native =
+                lip_reach([&reference.mesh], NATIVE_RIM_RADIUS) * first.radius / NATIVE_RIM_RADIUS;
+            let own = lip_reach(first.parts[0].iter().map(|g| &g.vertices), first.radius);
+            let width = rim_width(wheel, own, native);
+            if !(width > 0. && width < 2. * f64::from(first.outer)) {
+                return Err("Rim too far from its joint".into());
+            }
             report["resources"][&stem]["measurements"] =
-                json!([first.radius as f64, first.outer as f64, width])
+                json!([first.radius as f64, first.outer as f64, width, wheel])
         }
         for (suffix, src, samples) in [
             ("_hi", &f, &high[..1]),
@@ -658,24 +721,11 @@ fn generate(
             files.insert(file, data);
         }
     }
-    Ok((files, report))
-}
-pub fn write(vi: &Path, src: &Path, name: &str, paths: &[PathBuf], folder: &Path) -> Result<()> {
-    let (files, manifest) = match generate(vi, src, name, paths) {
-        Ok(pair) => pair,
-        Err(e) => {
-            println!("workshop:Keeping native wheels ({e})");
-            return Ok(());
-        }
-    };
-    for (f, b) in files {
-        fs::write(folder.join("addon").join(f), b)?
-    }
-    fs::write(
-        folder.join("rvr-wheels.txt"),
-        serde_json::to_vec(&manifest)?,
-    )?;
-    Ok(())
+    Ok(Assembly {
+        files,
+        manifest: report,
+        tyre_width,
+    })
 }
 
 /// Reference wheel texture slots filled by a GTA V texture parameter. The colour texture becomes the finish map
@@ -794,6 +844,34 @@ fn a_separate_sidewall_belongs_to_the_tyre() {
     );
     // A rim that touches a tread-only piece keeps its hub.
     assert_eq!(tyre_parts(&[(0., 0.95), (0.94, 1.)], 1.), [false, true]);
+}
+
+#[test]
+fn a_tyre_reaches_as_far_out_as_the_cars_own() {
+    for (lo, hi, expected) in [
+        (-0.144, 0.144, 0.288),
+        // Deeper than its joint: the outer face stays in place.
+        (-0.115, 0.155, 0.23),
+        // Further out than its joint: no wider than the car's own tyre.
+        (-0.156, 0.143, 0.299),
+        (-0.01, 0.27, 0.21),
+    ] {
+        let width = centred_width(lo, hi);
+        assert!((width - expected).abs() < 1e-9, "{width} is not {expected}");
+    }
+}
+#[test]
+fn a_rim_lip_ends_at_the_wheels_outer_face() {
+    // A lip at radius 0.27 and 0.14 out, a hub that stands out more, and a barrel behind.
+    let mut rim = VertexData::default();
+    let points = [-0.14, 0.27, 0., -0.16, 0.05, 0., 0.13, 0., 0.27];
+    rim.positions = NdArray::from_f32(vec![3, 3], &points);
+    let own = lip_reach([&rim], 0.27);
+    assert_eq!(own, 0.14);
+    for (wheel, native) in [(0.26, 0.135), (0.21, 0.15)] {
+        let moved = f64::from(own) + rim_width(wheel, own, native) / 2. - f64::from(native);
+        assert!((moved - wheel / 2.).abs() < 1e-6, "{moved}");
+    }
 }
 
 #[test]

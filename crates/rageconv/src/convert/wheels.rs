@@ -148,6 +148,15 @@ pub const DISC_SOURCE: &str =
     "GTA V fragment composite disc bound (radius = disc radius, width = 2 x margin)";
 pub const CYLINDER_SOURCE: &str = "GTA V fragment composite cylinder bound";
 
+/// How wide the wheel collision shapes become. The game draws its tyres to the width of these shapes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TyreFit {
+    /// Width of the car's own tyre. Without it every wheel starts from the shape that it already has.
+    pub width: Option<f64>,
+    /// Collision width per drawn width.
+    pub scale: f64,
+}
+
 fn bound_dims(b: &Bound) -> Option<Dims> {
     let x = &b.extras;
     let arr = |k: &str| x.get(k).and_then(|v| v.as_nd()).map(|a| a.as_f64_vec());
@@ -229,7 +238,7 @@ fn tyre_geometry(drawable: Option<&Drawable>) -> Result<Option<Dict>, String> {
 }
 
 /// `^wheel_([lr])(f|r|m\d*)$` -> (side, axle)
-fn wheel_name(name: &str) -> Option<(String, String)> {
+pub(crate) fn wheel_name(name: &str) -> Option<(String, String)> {
     let rest = name.strip_prefix("wheel_")?;
     let mut ch = rest.chars();
     let side = ch.next()?;

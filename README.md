@@ -61,7 +61,7 @@ Open **All Vehicles** and select a vehicle to see its gallery. Close the game, t
 
 ### Wheels
 
-Workshop converts the car's own rims and puts a stock GTA VI tire around them. Rims keep the light and dark parts of their textures, but not their hue, so a bronze rim comes out gray. Rims that take the vehicle's wheel color still do. A car keeps the donor's wheels if its rims can't be separated from its tires, or if its front and rear wheels differ in size.
+Workshop converts the car's own rims and puts a stock GTA VI tire around them that is as wide as the car's own. Rims keep the light and dark parts of their textures, but not their hue, so a bronze rim comes out gray. Rims that take the vehicle's wheel color still do. A car keeps the donor's wheels if its rims can't be separated from its tires, or if its front and rear wheels differ in size.
 
 If a car's own wheels look wrong, you can keep the donor's wheels for that car. Save a text file named `workshop-wheels.json` in its import folder, `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>`, with this line:
 

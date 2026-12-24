@@ -456,6 +456,21 @@ pub fn build(
     if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
         options.cabin_light = cabin;
     }
+    let marine = d.group.starts_with("boats_");
+    let own_wheels = wheels::CUSTOM_WHEELS
+        && wheels::choice(source)? == wheels::Wheels::Own
+        && !marine
+        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
+    // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
+    let car = d.group.starts_with("cars_");
+    let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
+    let assembly = own_wheels
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, scale))
+        .flatten();
+    if car {
+        let width = assembly.as_ref().map(|a| a.tyre_width);
+        options.tyres = Some(rageconv::convert::wheels::TyreFit { width, scale });
+    }
     let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
     if status != 0 {
@@ -541,8 +556,8 @@ pub fn build(
                 lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
             }
             // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
-            if d.group.starts_with("cars_") {
-                axles = wheels::dimensions(&report);
+            if car {
+                axles = wheels::dimensions(&report, scale);
             }
         }
         collision[&stem] = report["collision_audit"].clone();
@@ -585,7 +600,6 @@ pub fn build(
     let cpu = identity(vi, d, &t, name)?;
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
-    let marine = d.group.starts_with("boats_");
     // Plane donors span both flyers and military. Keep the selected airframe
     // and only override its handling when the import supplies both modes.
     if plane {
@@ -640,12 +654,8 @@ pub fn build(
         digest(delta.as_bytes())
     );
     fs::write(folder.join("rvr-package.ini"), ini)?;
-    if wheels::CUSTOM_WHEELS
-        && wheels::choice(source)? == wheels::Wheels::Own
-        && !marine
-        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
-    {
-        assemblies::write(vi, source, name, &textures, &folder)?
+    if let Some(assembly) = assembly {
+        assembly.write(&folder)?
     }
     Ok(folder)
 }
