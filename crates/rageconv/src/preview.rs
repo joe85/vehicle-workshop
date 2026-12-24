@@ -726,7 +726,7 @@ pub fn run(folder: &Path) -> Result<()> {
                     m.gloss = power.min(0.99);
                 }
             }
-            if m.tex.is_none() && !local.matte.contains(&i) {
+            if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) {
                 m.pearl = style::pearl_finish(s, pearl);
             }
             if local.matte.contains(&i) {

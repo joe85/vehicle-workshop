@@ -302,12 +302,34 @@ fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
     local_paint(folder, model).or_else(|| model_entry(folder, "carvariations.meta", model))
 }
 
-/// Optional per-import choices. A blank first sign can be intentional, so
-/// never replace it just because a sibling happens to contain artwork.
+/// Resolved paint choices shared by the gallery and embedded conversion.
 #[derive(Clone, Default)]
 pub struct LocalFinish {
     pub liveries: std::collections::HashMap<usize, String>,
     pub matte: std::collections::HashSet<usize>,
+}
+
+fn single_livery(row: &Element) -> Option<usize> {
+    let mut enabled = row.findall("colors/Item/liveries/Item").into_iter().enumerate()
+        .filter(|(_, item)| item.get("value") == Some("true"));
+    let slot = enabled.next()?.0 + 1;
+    enabled.next().is_none().then_some(slot)
+}
+
+// A blank first sign can be intentional. Only switch away from the shader's
+// default when the car explicitly selects one other sign for one paint.
+fn factory_livery(folder: &Path, model: &str) -> Option<usize> {
+    let row = model_entry(folder, "carvariations.meta", model)?;
+    let slot = single_livery(&row)?;
+    if slot == 1 || row.findall("colors/Item").len() != 1 {
+        return None;
+    }
+    let primary = row.findtext("colors/Item/indices", "").replace(',', " ");
+    COLORS.get(primary.split_whitespace().next()?.parse::<usize>().ok()?)?;
+    let vehicle = model_entry(folder, "vehicles.meta", model)?;
+    (vehicle.findtext("type", "").trim().eq_ignore_ascii_case("VEHICLE_TYPE_CAR")
+        && vehicle.findtext("flags", "").split_whitespace().any(|f| f == "FLAG_HAS_LIVERY"))
+        .then_some(slot)
 }
 
 pub fn local_finish(
@@ -317,11 +339,13 @@ pub fn local_finish(
     assets: &std::collections::HashMap<String, crate::ir::Texture>,
 ) -> LocalFinish {
     let mut finish = LocalFinish::default();
-    let Some(row) = local_paint(folder, model) else { return finish };
-    let mut enabled = row.findall("colors/Item/liveries/Item").into_iter().enumerate()
-        .filter(|(_, item)| item.get("value") == Some("true"));
-    let number = enabled.next().map(|(i, _)| i + 1).filter(|_| enabled.next().is_none());
-    let matte = row.findtext("matte", "").trim().to_lowercase();
+    let (number, matte) = match local_paint(folder, model) {
+        Some(row) => (single_livery(&row), row.findtext("matte", "").trim().to_lowercase()),
+        None => match factory_livery(folder, model) {
+            Some(slot) => (Some(slot), String::new()),
+            None => return finish,
+        },
+    };
     for (i, shader) in drawable.shaders.iter().enumerate() {
         let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
         let sampler = |key| param(key)?.value.get("name")?.as_str().map(str::to_lowercase);
@@ -383,6 +407,22 @@ fn local_finish_requires_one_available_livery_and_respects_supplied_specular() {
     let resolve = |assets: &HashMap<String, Texture>| local_finish(dir.path(), "car", &d, assets);
     let mut assets = HashMap::from([("canvas".into(), Texture::default())]);
     assert!(resolve(&assets).matte.is_empty());
+    std::fs::write(dir.path().join("vehicles.meta"),
+        "<root><Item><modelName>car</modelName><type>VEHICLE_TYPE_CAR</type><flags>FLAG_HAS_LIVERY</flags></Item></root>").unwrap();
+    let factory = |extra: &str| std::fs::write(dir.path().join("carvariations.meta"), format!(
+        r#"<root><Item><modelName>other</modelName></Item><Item><modelName>car</modelName>
+        <colors><Item><indices>141 64 63 0</indices><liveries>
+        <Item value="false"/><Item value="false"/><Item value="false"/><Item value="true"/><Item value="false"/>
+        </liveries></Item>{extra}</colors></Item></root>"#
+    )).unwrap();
+    factory("");
+    assert!(resolve(&assets).liveries.is_empty());
+    assets.insert("body_sign_4".into(), Texture { mips: vec![vec![255; 4]], ..Default::default() });
+    assert_eq!(resolve(&assets).liveries[&0], "body_sign_4");
+    factory("<Item><indices>0 1</indices></Item>");
+    assert!(resolve(&assets).liveries.is_empty());
+    factory("");
+    // A local selection takes precedence even when its artwork is absent.
     set(false);
     assert!(resolve(&assets).liveries.is_empty());
     assets.insert("body_sign_2".into(), Texture { mips: vec![vec![255; 4]], ..Default::default() });

@@ -150,6 +150,26 @@ fn pearl_reflection_preserves_neutral_and_zero_power_paints() {
     assert_eq!(c[1], black[1]);
 }
 
+// Use the same pigment under transparent livery pixels as on solid panels.
+pub(crate) fn pearl_base(
+    plan: &mut MaterialPlan,
+    assets: &HashMap<String, Texture>,
+    base: [u8; 3],
+    pearl: crate::preview_style::PearlFinish,
+    extras: &mut Dict,
+) -> [u8; 3] {
+    if input(plan, "SpecularTex").and_then(Value::as_str)
+        .is_some_and(|n| assets.contains_key(&n.to_lowercase())) {
+        return base;
+    }
+    let colour = pearl_swatch(base, pearl.colour, pearl.reflectivity);
+    if colour != base {
+        plan.approximations.push(format!("Fixed paint {base:?} with pearl {:?} approximated as static {colour:?}", pearl.colour));
+    }
+    extras.set("fixed_pearl", true);
+    colour
+}
+
 pub(crate) fn bind_pearl(
     mat: &mut MaterialInstance,
     plan: &mut MaterialPlan,
@@ -160,16 +180,10 @@ pub(crate) fn bind_pearl(
     pearl: crate::preview_style::PearlFinish,
     extras: &mut Dict,
 ) -> Result<(), String> {
-    if input(plan, "SpecularTex").and_then(Value::as_str)
-        .is_some_and(|n| assets.contains_key(&n.to_lowercase())) {
-        return Ok(());
-    }
-    let colour = pearl_swatch(base, pearl.colour, pearl.reflectivity);
+    let colour = pearl_base(plan, assets, base, pearl, extras);
     if colour != base {
         bind_colour(mat, namespace, assets, generated, colour, "pearl")?;
-        plan.approximations.push(format!("Fixed paint {base:?} with pearl {:?} approximated as static {colour:?}", pearl.colour));
     }
-    extras.set("fixed_pearl", true);
     Ok(())
 }
 

@@ -1683,8 +1683,13 @@ pub fn materials_and_geometry(
             if let Some(power) = source.and_then(|s| crate::preview_style::wheel_reflection(s, &d5.shaders)) {
                 extras.set("wheel_reflection", power as f64);
             }
-            if let (Some(layer), Some(paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
+            if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
                 if plan.target.as_deref() == Some("standard_vehicle") {
+                    if plan.v_shader == "vehicle_paint3" {
+                        if let Some(pearl) = source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)) {
+                            paint = crate::materials::finish::pearl_base(&mut plan, assets, paint, pearl, &mut extras);
+                        }
+                    }
                     crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, layer, paint,
                         crate::materials::finish::ColourOp::Overlay)?;
                     white_modulation.insert(here);
