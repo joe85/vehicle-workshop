@@ -7,9 +7,9 @@
 //! A triangle moves to its lamp's joint only when both bones are fixed to the same part. Moving a strip from the boot
 //! lid to a joint on the body would leave it hanging in the air when the lid opens. Lamps on the lid get joints of
 //! their own, with the names and the parent that stock cars use.
-use crate::gta6::lamp_lenses::{dominant, overlap, rows3_f32, tri_all, tris};
-use crate::ir::{Bone, Drawable, Fragment, Geometry, Lod, Shader};
-use crate::skeleton::derive::{apply_plan, worlds_any, DerivationPlan, DerivedBone, Face};
+use crate::gta6::lamp_lenses::{dominant, rows3_f32, tri_all, tris};
+use crate::ir::{Bone, Drawable, Fragment, Geometry, Shader};
+use crate::skeleton::derive::{apply_plan, worlds_any, DerivationPlan, DerivedBone};
 use crate::value::{NdArray, Value};
 
 const LAMP_SHADER: &str = "vehicle_lightsemissive";
@@ -60,10 +60,6 @@ const GLOW_AREAS: [(&str, [f32; 2]); 10] = [
     ("reversinglight_", [0.006, 0.0075]),
     ("taillight_", [0.0037, 0.032]),
 ];
-/// Lamps this close together are one lamp that the author drew twice (metres).
-const DOUBLED: f32 = 0.002;
-/// Share of a lamp that its double covers at least.
-const DOUBLE_COVER: f64 = 0.5;
 /// Key of the lamp surface per bone in the extras of a converted geometry.
 pub(crate) const GLOW_FACES: &str = "lamp_areas";
 /// Ending of a tail lamp joint without a light. The game finds a light by the joint's name.
@@ -296,56 +292,46 @@ pub fn bind_lamps_to_joints(frag: &mut Fragment, lid_joints: bool) -> Result<Vec
         }
     }
     if lid_joints {
-        join_doubled_stops(drawable, &bones);
+        share_outer_stops(drawable, &bones);
         unlight_tail_strips(drawable);
     }
     Ok(moved)
 }
 
-/// The faces of all lamps of a level that follow `joint`.
-fn lamp_faces(level: &Lod, shaders: &[Shader], joint: usize) -> Vec<Face> {
-    let mut found = vec![];
-    for g in level.models.iter().flat_map(|m| &m.geometries).filter(|g| is_lamp(shaders, g)) {
-        let points = rows3_f32(&g.vertices.positions);
-        let faces = tris(&g.indices);
-        let on = tri_all(&faces, &on_joint(g, joint));
-        found.extend(faces.iter().zip(on).filter(|(_, on)| *on).map(|(f, _)| f.map(|i| points[i].map(f64::from))));
-    }
-    found
-}
-
-/// Whether each vertex is fixed to `joint`.
-fn on_joint(g: &Geometry, joint: usize) -> Vec<bool> {
-    let v = &g.vertices;
-    let slot = g.bone_palette.as_ref().and_then(|p| p.iter().position(|&b| b == joint as i64));
-    let (Some(slot), true) = (slot, v.blend_indices.is_some() && v.blend_weights.is_some()) else {
-        return vec![false; v.count()];
-    };
-    let (slots, weights) = dominant(v);
-    slots.iter().zip(weights).map(|(&s, w)| s == slot && w == FULL_WEIGHT).collect()
-}
-
-/// Joins outer stop lamps with the tail lamps that they lie right on. GTA V adds the light of both. In GTA VI the lamp
-/// in front hides the other one, so the car would have no tail lamps until it brakes. Joined, they work like the stock
-/// tail lamps that also brake.
-fn join_doubled_stops(drawable: &mut Drawable, bones: &[Bone]) {
+/// Use the native dim tail / bright brake light on both outer clusters. A separate brake surface can hide
+/// the running light several centimetres behind it or occupy a different part of the same lens.
+/// The light type is selected for the whole vehicle, so only switch when both sides can follow their
+/// respective tail joint without moving between body parts. The high stop and lid joints stay independent.
+fn share_outer_stops(drawable: &mut Drawable, bones: &[Bone]) {
     let mut pairs = vec![];
     for (tail, stop) in OUTER_TAILS.into_iter().zip(OUTER_STOPS) {
         let (Some(tail), Some(stop)) = (find_joint(bones, tail), find_joint(bones, stop)) else { return };
-        let doubled = drawable.lods.iter().flatten().next().is_some_and(|level| {
-            let [tails, stops] = [tail, stop].map(|joint| lamp_faces(level, &drawable.shaders, joint));
-            overlap(&tails, stops.iter(), DOUBLED) >= DOUBLE_COVER && overlap(&stops, tails.iter(), DOUBLED) >= DOUBLE_COVER
-        });
-        if !doubled || carrier(bones, tail) != carrier(bones, stop) {
+        if carrier(bones, tail) != carrier(bones, stop) {
             return;
         }
         pairs.push((tail, stop));
     }
-    // Everything on the stop joint moves along, also the glass of the lamp.
+    // Remap all influences, including the vertices on the boundary with a turn signal.
+    // Moving only whole triangles can strand a single brake vertex, which disables shared
+    // lighting for the entire car in unlight_tail_strips.
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models).flat_map(|m| &mut m.geometries) {
+        let Some(palette) = g.bone_palette.as_mut() else { continue };
         for &(tail, stop) in &pairs {
-            let marked = tri_all(&tris(&g.indices), &on_joint(g, stop));
-            attach(g, &marked, tail);
+            let Some(from) = palette.iter().position(|&b| b == stop as i64) else { continue };
+            if let (Some(to), Some(ids)) = (
+                palette.iter().position(|&b| b == tail as i64),
+                g.vertices.blend_indices.as_mut(),
+            ) {
+                let mut indices = bytes(ids);
+                for id in &mut indices {
+                    if palette.get(*id as usize) == Some(&(stop as i64)) {
+                        *id = to as u8;
+                    }
+                }
+                *ids = NdArray::from_u8(ids.shape.clone(), &indices);
+            } else {
+                palette[from] = tail as i64;
+            }
         }
     }
 }
@@ -584,9 +570,9 @@ mod tests {
     }
 
     #[test]
-    fn stop_lamps_right_on_the_tail_lamps_join_them() {
-        // Tail lamps on the bones 1 and 2. The stop lamps on 3 and 4 lie 0.4 mm or 2 cm in front of them.
-        for (gap, joined) in [(0.0004, true), (0.02, false)] {
+    fn outer_stops_share_the_tail_light_even_when_recessed_or_separate() {
+        // Front-to-back separation and vertical offset do not change the light function.
+        for (gap, rise) in [(0.0004, 0.), (0.05, 0.), (0.01, 0.3)] {
             let mut frag = car(&[(0, 3), (1, 4), (2, 9), (3, 10)]);
             let d = &mut frag.drawable;
             let names = ["chassis", "taillight_l", "taillight_r", "brakelight_l", "brakelight_r"];
@@ -595,15 +581,60 @@ mod tests {
             let g = &mut d.lods[0].as_mut().unwrap().models[0].geometries[0];
             g.bone_palette = Some(vec![1, 2, 3, 4]);
             let lamp = |side: f32, y: f32| [[0.2 * side, y, 0.5], [0.4 * side, y, 0.5], [0.4 * side, y, 0.7]].concat();
-            let points = [lamp(-1., -2.), lamp(1., -2.), lamp(-1., -2. - gap), lamp(1., -2. - gap)].concat();
+            let mut points = [lamp(-1., -2.), lamp(1., -2.), lamp(-1., -2. - gap), lamp(1., -2. - gap)].concat();
+            for p in points[18..].chunks_exact_mut(3) {
+                p[2] += rise;
+            }
             g.vertices.positions = NdArray::from_f32(vec![12, 3], &points);
             bind_lamps_to_joints(&mut frag, true).unwrap();
             let g = &frag.drawable.lods[0].as_ref().unwrap().models[0].geometries[0];
             let on: Vec<_> = dominant(&g.vertices).0.chunks(3).map(|c| c[0]).collect();
-            assert_eq!(on, if joined { [0, 1, 0, 1] } else { [0, 1, 2, 3] });
+            assert_eq!(on, [0, 1, 0, 1]);
             let lit = frag.drawable.skeleton.unwrap().bones.iter().any(|b| b.name == "taillight_l");
-            assert_eq!(lit, joined, "joined tail lamps keep their light");
+            assert!(lit, "joined tail lamps keep their light");
         }
+    }
+
+    #[test]
+    fn shared_stops_leave_other_channels_and_moving_parts_alone() {
+        for (parent, expected) in [(0, [0, 1, 4, 5, 6]), (8, [2, 3, 4, 5, 6])] {
+            let mut frag = car(&[(2, 9), (3, 10), (4, 11), (5, 7), (6, 12)]);
+            let d = &mut frag.drawable;
+            let bones = named(&[
+                ("chassis", -1), ("taillight_l", 0), ("taillight_r", 0), ("brakelight_l", 0),
+                ("brakelight_r", parent), ("brakelight_m", 0), ("indicator_lr", 0),
+                ("reversinglight_l", 0), ("boot", 0),
+            ]);
+            d.lods[0].as_mut().unwrap().models[0].geometries[0].bone_palette = Some((1..=7).collect());
+            share_outer_stops(d, &bones);
+            let g = &d.lods[0].as_ref().unwrap().models[0].geometries[0];
+            let on: Vec<_> = dominant(&g.vertices).0.chunks(3).map(|c| c[0]).collect();
+            assert_eq!(on, expected);
+        }
+    }
+
+    #[test]
+    fn a_mixed_signal_triangle_does_not_disable_both_running_lights() {
+        let mut frag = car(&[(0, 3), (1, 4), (2, 9), (3, 10), (4, 7)]);
+        let d = &mut frag.drawable;
+        let bones = named(&[
+            ("chassis", -1), ("taillight_l", 0), ("taillight_r", 0), ("brakelight_l", 0),
+            ("brakelight_r", 0), ("indicator_lr", 0),
+        ]);
+        d.skeleton.as_mut().unwrap().bones = bones.clone();
+        let g = &mut d.lods[0].as_mut().unwrap().models[0].geometries[0];
+        g.bone_palette = Some((1..=5).collect());
+        let ids = g.vertices.blend_indices.as_mut().unwrap();
+        let mut mixed = bytes(ids);
+        mixed[12 * 4] = 2;
+        *ids = NdArray::from_u8(ids.shape.clone(), &mixed);
+        share_outer_stops(d, &bones);
+        unlight_tail_strips(d);
+        let g = &d.lods[0].as_ref().unwrap().models[0].geometries[0];
+        assert_eq!(&dominant(&g.vertices).0[12..], &[0, 4, 4]);
+        let names = &d.skeleton.as_ref().unwrap().bones;
+        assert_eq!(names[1].name, "taillight_l");
+        assert_eq!(names[2].name, "taillight_r");
     }
 
     #[test]

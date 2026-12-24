@@ -8,6 +8,7 @@ pub mod lamp_glass;
 pub mod lamps;
 pub mod pipeline;
 pub mod signals;
+pub mod strays;
 pub mod tangents;
 pub mod tank;
 pub mod wheels;

@@ -1676,6 +1676,9 @@ pub fn materials_and_geometry(
                     plan.approximations.push(format!("Blended {layer} over factory paint on UV{uv}"));
                 }
             }
+            if let Some(source) = source {
+                crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
+            }
             crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
         }
         for t in mat.textures.iter_mut().flatten() {

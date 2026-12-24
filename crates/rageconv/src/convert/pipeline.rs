@@ -631,6 +631,9 @@ fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Re
             }
         }
     }
+    for level in crate::convert::strays::remove_stray_triangles(&mut g5.fragment.drawable) {
+        report.add("approximation", "geometry", format!("LOD {level}: removed isolated triangle far outside the vehicle"));
+    }
     if crate::convert::extras::align_engine_frame(&mut g5.fragment).is_some() {
         report.add("approximation", "geometry", "Rebased reversed engine pivot on the engine bay marker");
     }
