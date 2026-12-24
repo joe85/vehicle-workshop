@@ -410,6 +410,8 @@ use std::collections::{HashMap, HashSet};
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
+    pub plate_mounts: crate::convert::plates::Mounts,
+    pub plate: Option<Texture>,
     pub front_entries: crate::convert::entry::FrontEntries,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
@@ -827,6 +829,8 @@ impl<'a> Rigged<'a> {
         if o.tank && native {
             skeleton = crate::convert::tank::gunner_markers(&skeleton)?;
         }
+        // Derivation and lamp placement must see the native frame first.
+        o.plate_mounts.apply(&mut skeleton);
         Ok(Self { body, wipers, skeleton, plan })
     }
 }
@@ -1432,7 +1436,10 @@ pub fn materials_and_geometry(
     let assets = o.texture_assets.as_ref();
     let skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
     let streams = crate::gta6::vertex_requirements::stream_masks(d5, o.lods.as_deref());
-    for (index, rec) in sg.shaders.iter().enumerate() {
+    let variants = d5.shaders.iter().filter_map(crate::convert::plates::source);
+    for (index, original) in (0..sg.shaders.len()).chain(variants).enumerate() {
+        let rec = &sg.shaders[original];
+        let custom = index >= sg.shaders.len();
         let masked = d5.shaders.get(index).is_some_and(|shader| {
             mapping::masked_overlay(shader, assets, &decode_rgba_bytes)
                 || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
@@ -1473,14 +1480,28 @@ pub fn materials_and_geometry(
         let mut mat = plan.material.clone();
         if plate && plan.target.as_deref() == Some("standard_vehicle") {
             let background = plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("PlateBgTex") && a.action == "texture");
-            if !background {
+            if let Some(tx) = o.plate.as_ref().filter(|_|custom) {
+                let name = tx.name.as_deref().ok_or("Missing plate texture name")?;
+                let key = tx.key64.ok_or("Missing plate key")?;
+                if assets.is_some_and(|map| map.values().any(|t| t.key64 == tx.key64 || t.name_hash == tx.name_hash)) {
+                    return Err("Plate texture name already in use".into());
+                }
+                if !finishes.iter().any(|t| t.key64 == tx.key64) {
+                    finishes.push(tx.clone());
+                }
+                let m = mat.as_mut().ok_or("Missing plate material")?;
+                m.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "Workshop plate", tx.name_hash)?;
+                let slot = m.schema.param("DiffuseTex")?.slot.ok_or("Missing plate slot")? as usize;
+                m.textures[slot].as_mut().ok_or("Missing plate binding")?.set("source_texture", name);
+                m.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
+            } else if !background {
                 mat.as_mut().ok_or("Missing plate material")?.set_texture(
                     "DiffuseTex", Some("5D7A3A87CC19967D"), "blank plate", Some(0x5C74C225))?;
                 plan.approximations.push("Shared plate background unavailable, using blank plate".into());
             }
             white_modulation.insert(here);
         }
-        if black_trim && plan.target.as_deref() == Some("standard_vehicle") {
+        if !custom && black_trim && plan.target.as_deref() == Some("standard_vehicle") {
             let m = mat.as_mut().ok_or("Missing trim material")?;
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 crate::materials::finish::bind_black_trim(m, namespace, assets, finishes)?;
@@ -1501,7 +1522,7 @@ pub fn materials_and_geometry(
         let layered_secondary =
             o.secondary_color.is_some() && plan.v_shader.starts_with("vehicle_paint") && two_lyr;
         if (plan.target.as_deref() == Some("standard_vehicle") || layered_secondary)
-            && trim.is_none() && has_list_prefix(&plan, [2.0, 2.0, 2.0])
+            && !custom && trim.is_none() && has_list_prefix(&plan, [2.0, 2.0, 2.0])
         {
             match o.secondary_color {
                 None => report.add(
@@ -1652,7 +1673,7 @@ pub fn materials_and_geometry(
         if o.matte_trim.contains(&index) {
             extras.set("matte_trim", true);
         }
-        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets.filter(|_|!custom)) {
             if let Some((diffuse, paint)) = trim.filter(|_| plan.target.as_deref() == Some("standard_vehicle")) {
                 crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, &diffuse, paint,
                     crate::materials::finish::ColourOp::Tint)?;

@@ -5,9 +5,11 @@ import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, RotateCcw, Search, Settings, Trash2, Upload, Wrench, X } from "lucide-react"
 import { SlidersHorizontal } from "lucide-react"
+import { PreviewRevision } from "./previewRevision"
+import { VehicleQueue, type VehicleJob } from "./vehicleQueue"
+import { TuneCar, type Changes } from "./TuneCar"
 import { useTranslation } from "react-i18next"
 import { supportedLanguages, type SupportedLanguage } from "./i18n"
-import { TuneCar, type Tune } from "./TuneCar"
 import { Stock, stockCategories, stockCategoryLabel } from "./Stock"
 import { Updates, ViseUpdates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
@@ -20,7 +22,7 @@ type Vehicle = {name:string; imported_at:number; installed_at?:number; files:str
 type PluginState = "missing"|"installed"|"different"
 type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
-type QueueItem = {name:string;kind:"Preview"|"Preparation";running:boolean}
+type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
 const nameKey = (car:Vehicle) => "workshop.name."+(car.source?"import."+car.source:"package."+car.name)
 
@@ -359,6 +361,11 @@ function Workshop(){
   const activePreview=useRef<string|null>(null)
   const deletionGate=useRef<Promise<void>|null>(null)
   const [queue,setQueue]=useState<QueueItem[]>([])
+  const [packages]=useState(()=>new VehicleQueue<Changes>())
+  const [jobErrors,setJobErrors]=useState<Record<string,string>>({})
+  const [editVersions,setEditVersions]=useState<Record<string,number>>({})
+  const writing=packages.items.length>0
+  const exclusive=!!busy||writing
   function syncQueue(){
     const items:QueueItem[]=[]
     for(const [name,task] of preparations.current){
@@ -367,15 +374,37 @@ function Workshop(){
     for(const source of pending.current.keys()){
       items.push({name:source+"_gta5",kind:"Preview",running:activePreview.current===source})
     }
+    packages.items.forEach(({name,kind},i)=>items.push({name,kind,running:i===0}))
     setQueue(items)
   }
   function stage(name:string,text:string){
     setStages(prev=>({...prev,[name]:text}))
   }
-  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",tune?:Tune){
+  function packageProgress(message:string){
+    // Native workers emit English progress lines. Keep unknown diagnostics intact.
+    if(message==="Checking local GTA VI resources")return t("queue.checking")
+    if(message==="Converting all three levels")return t("queue.convert")
+    if(message==="Ready to install")return t("vehicle.readyToInstall")
+    if(message==="Publishing verified files")return t("queue.publish")
+    if(message==="Keeping native wheel models from previous installation")return t("queue.wheels")
+    const native=message.match(/^Using native (.+) registration$/)
+    if(native)return t("queue.native",{model:native[1]})
+    const register=message.match(/^Registering ([0-9]+) vehicles$/)
+    if(register)return t("queue.register",{count:Number(register[1])})
+    const materials=message.match(/^Review ([0-9]+) material bindings across three levels in rvr-materials[.]json$/)
+    if(materials)return t("queue.materials",{count:Number(materials[1])})
+    const collision=message.match(/^Review collision for ([0-9]+) bones in rvr-collision[.]json$/)
+    if(collision)return t("queue.collisions",{count:Number(collision[1])})
+    const identity=message.match(/^(.+) also publishes stock identity ([a-f0-9]+)$/)
+    if(identity)return t("queue.identity",{model:identity[1],id:identity[2]})
+    const wheels=message.match(/^Keeping native wheels [(](.+)[)]$/)
+    if(wheels)return t("queue.nativeWheels",{reason:wheels[1]})
+    return message
+  }
+  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes){
     const progress=new Channel<string>()
-    progress.onmessage=message=>{if(cancelling.current!==name)stage(name,message)}
-    const warning=await invoke<string|null>("change_package",{root,name,action,progress,tune,wheelWidthPct:readWheelWidthPct()})
+    progress.onmessage=message=>{if(cancelling.current!==name)stage(name,packageProgress(message))}
+    const warning=await invoke<string|null>("change_package",{root,name,action,progress,...change,wheelWidthPct:readWheelWidthPct()})
     if(warning)setPluginWarning(warning)
     if(action==="prepare")return
     try{
@@ -408,16 +437,21 @@ function Workshop(){
     syncQueue()
     prepQueue.current=task.then(()=>{})
   }
+  const revisions=useRef(new Map<string,PreviewRevision>())
+  const [galleryKeys,setGalleryKeys]=useState<Record<string,number>>({})
   const previewQueue=useRef(Promise.resolve())
   const pending=useRef(new Map<string,Promise<void>>())
   const [rendering,setRendering]=useState("")
   const [previewErrors,setPreviewErrors]=useState<Record<string,string>>({})
   const matches=(c:Vehicle)=>(title(c)+" "+c.name).toLowerCase().includes(query.trim().toLowerCase())
+  const scanRevision=useRef(0)
   async function refresh():Promise<Dashboard>{
+    const request=++scanRevision.current
     const view=readAngle()
     const state=await invoke<Dashboard>("scan",{view})
     if(view!==readAngle())return refresh()
     state.cars=combineVehicles(state.cars,state.root)
+    if(request!==scanRevision.current)return state
     setNames(Object.fromEntries(state.cars.map(c=>[nameKey(c),localStorage.getItem(nameKey(c))??localStorage.getItem("workshop.name.package."+c.name)??""])))
     if(state.vtol==="installed")setPluginWarning("")
     setData(state)
@@ -425,8 +459,14 @@ function Workshop(){
   }
   // Imports open immediately. Reopening an older import also fills in a missing preview.
   // Keep preview jobs serialized even when the dialog closes mid-render.
-  const previewSource=data?.previews && selected && (!selected.image||rendering===selected.source) && !selected.missing.length ? selected.source : undefined
-  function queuePreview(name:string){
+  const previewSource=data?.previews && selected && (!selected.image||!!selected.source&&pending.current.has(selected.source)) && !selected.missing.length ? selected.source : undefined
+  function queuePreview(name:string,changed=false){
+    let revision=revisions.current.get(name)
+    if(!revision){
+      revision=new PreviewRevision()
+      revisions.current.set(name,revision)
+    }
+    if(changed)revision.invalidate()
     if(pending.current.has(name))return
     setPreviewErrors(prev=>({...prev,[name]:""}))
     const task:Promise<void>=previewQueue.current.then(async()=>{
@@ -436,8 +476,11 @@ function Workshop(){
       syncQueue()
       setRendering(name)
       try{
-        await invoke("render_preview",{name,renderer:readRenderer()})
-        await refresh()
+        await revision.render(async()=>{
+          if(cancelling.current===name+"_gta5")throw new Error("Cancelled")
+          await invoke("render_preview",{name,renderer:readRenderer()})
+        },async()=>{await refresh()})
+        setGalleryKeys(prev=>({...prev,[name]:(prev[name]??0)+1}))
       }catch(e){
         if(cancelling.current!==name+"_gta5")setPreviewErrors(prev=>({...prev,[name]:String(e)}))
       }finally{
@@ -458,33 +501,63 @@ function Workshop(){
     try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
   }
   function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
-  function applyTune(car:Vehicle,tune:Tune,report:(message:string)=>void){
-    if(!data)return
-    void run(t("vehicle.busy.rebuilding"),async()=>{
-      setSuccess("")
-      setVehicleError(undefined)
-      setChanging(car.name)
+  function enqueueVehicle(car:Vehicle,changes?:Changes){
+    if(!data||lock.current)return
+    const {root,vehicle_limit,limit_warning}=data
+    const {name}=car
+    const plateChanged=!!(changes?.plate||changes?.restorePlates)
+    const kind=!changes?"Install":changes.tune?(plateChanged?"Handling and design":"Handling"):
+      changes.restorePlates?"Restore plates":"Apply plate"
+    const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
+    if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
+      if(installed.length>=vehicle_limit)setLimitReason("blocked")
+      else setVehicleError({name,message:t("queue.reserved")})
+      return
+    }
+    setVehicleError(undefined)
+    setJobErrors(prev=>({...prev,[name]:""}))
+    const preparation=preparations.current.get(name)
+    packages.enqueue({name,kind,changes,execute:async()=>{
       try{
-        await preparations.current.get(car.name)
-        await packageJob(data.root,car.name,car.installed?"rebuild":"prepare",tune)
-        setPrepErrors(prev=>({...prev,[car.name]:""}))
-        setTuning(false)
-        const current=await refresh()
-        if(car.installed&&!current.cars.some(c=>c.name===car.name&&c.installed&&c.build?.status==="current"))
-          throw new Error(t("vehicle.installConfirmError"))
-        setSuccess(t(car.installed?"vehicle.tunedReinstalled":"vehicle.tunedReady", { title: title(car) }))
-      }finally{setChanging("");stage(car.name,"")}
-    },message=>{report(message);setVehicleError({name:car.name,message})})
+        const failure=await preparation
+        if(failure&&!changes)throw Error(failure)
+        stage(name,t("vehicle.checkingFiles"))
+        // Earlier jobs can change installation state while this request waits.
+        const before=await refresh()
+        const current=before.cars.find(c=>c.name===name)
+        if(before.root!==root||!current||current.source!==car.source)
+          throw Error(t("queue.changed"))
+        if(!changes&&current.installed)return
+        const action=!changes?"install":current.installed?"rebuild":"prepare"
+        await packageJob(root,name,action,changes)
+        setPrepErrors(prev=>({...prev,[name]:""}))
+        if(plateChanged&&current.source)queuePreview(current.source,true)
+        const after=await refresh()
+        if(changes)setEditVersions(prev=>({...prev,[name]:(prev[name]??0)+1}))
+        if(after.root!==root||action!=="prepare"&&!after.cars.some(c=>c.name===name&&c.installed&&(action==="install"||c.build?.status==="current")))
+          throw Error(t("vehicle.installConfirmError"))
+        if(action==="install"){
+          setSuccess(t("vehicle.installedSpawnAs",{title:title(car),name}))
+          if(after.cars.filter(c=>c.installed).length===after.vehicle_limit)setLimitReason("reached")
+        }else{
+          setSuccess(t(current.installed?"queue.reinstalled":"queue.done",{title:title(car),kind:t(`queue.kind.${kind}`)}))
+        }
+      }finally{stage(name,"")}
+    },failed:(message,skipped)=>{
+      if(limit_warning&&message.includes(limit_warning))setLimitReason("blocked")
+      if(message==="This model has no supported plate surface.")message=t("plate.unsupported")
+      const failure=t("queue.failure",{kind:t(`queue.kind.${kind}`),message})
+      const suffix=skipped?" "+t("queue.skipped",{kind:t(`queue.kind.${skipped}`)}):""
+      setJobErrors(prev=>({...prev,[name]:failure+suffix}))
+    }},syncQueue)
   }
   function changePackage(car:Vehicle,rebuild=false){
     if(!data)return
-    if(!rebuild&&car.installed&&!confirmRemoval){setConfirmRemoval(true);return}
-    const action=rebuild?"rebuild":car.installed?"uninstall":"install"
-    if(action==="install"&&installed.length>=data.vehicle_limit){
-      setLimitReason("blocked")
-      return
-    }
-    void run(rebuild?t("vehicle.busy.rebuilding"):car.installed?t("vehicle.busy.uninstalling"):t("vehicle.busy.installing"),async()=>{
+    if(!rebuild&&!car.installed){enqueueVehicle(car);return}
+    if(writing)return
+    if(!rebuild&&!confirmRemoval){setConfirmRemoval(true);return}
+    const action=rebuild?"rebuild":"uninstall"
+    void run(t(rebuild?"vehicle.busy.rebuilding":"vehicle.busy.uninstalling"),async()=>{
       setConfirmRemoval(false)
       setSuccess("")
       setChanging(car.name)
@@ -499,7 +572,6 @@ function Workshop(){
           if(current.root!==data.root||!current.cars.some(c=>c.name===car.name&&c.installed&&(!rebuild||c.build?.status==="current")))
             throw new Error(t("vehicle.installConfirmError"))
           setSuccess(t(rebuild?"vehicle.rebuiltReinstalled":"vehicle.installedSpawnAs", { title: title(car), name: car.name }))
-          if(action==="install"&&current.cars.filter(c=>c.installed).length===current.vehicle_limit)setLimitReason("reached")
         }
       }finally{setChanging("");stage(car.name,"")}
     },message=>{
@@ -524,11 +596,16 @@ function Workshop(){
         if(data.packaging)await packageJob(data.root,car.name,"delete")
         else await invoke("remove_import",{name:car.source})
         preparations.current.delete(car.name)
-        if(car.source)pending.current.delete(car.source)
+        if(car.source){
+          pending.current.delete(car.source)
+          revisions.current.delete(car.source)
+          setPreviewErrors(prev=>({...prev,[car.source!]:""}))
+        }
         syncQueue()
         select(undefined)
         localStorage.removeItem("workshop.name.package."+car.name)
         if(car.source)localStorage.removeItem("workshop.name.import."+car.source)
+        setJobErrors(prev=>{const next={...prev};delete next[car.name];return next})
         setStages(prev=>{const next={...prev};delete next[car.name];return next})
         setPrepErrors(prev=>{const next={...prev};delete next[car.name];return next})
         setPreviewErrors(prev=>{const next={...prev};if(car.source)delete next[car.source];return next})
@@ -608,6 +685,15 @@ function Workshop(){
     ["Settings",t("nav.settings"),Settings],
   ] as const
   const visible=(page==="All Vehicles"?cars:installed).filter(matches)
+  const installJob=packages.items.find(j=>j.name===selection&&j.kind==="Install")
+  const editJob=packages.items.find(j=>j.name===selection&&j.kind!=="Install")
+  function jobStatus(name:string){
+    const job=packages.items.find(j=>j.name===name)
+    if(!job)return ""
+    const kind=t(`queue.kind.${job.kind}`)
+    if(job!==packages.items[0])return t("queue.waitingKind",{kind})
+    return stages[name]||(preparations.current.has(name)?t("queue.waitPrep"):kind+"…")
+  }
   const running=queue.filter(item=>item.running)
   const waiting=queue.filter(item=>!item.running)
   function taskList(label:string,items:QueueItem[]){
@@ -617,7 +703,7 @@ function Workshop(){
       {items.map(({name,kind,running})=>{
         const car=cars.find(c=>c.name===name)
         const preview=kind==="Preview"
-        const status=running?(preview?t("queue.rendering"):stages[name]||t("queue.preparing")):t("queue.queued")
+        const status=running?(preview?t("queue.rendering"):stages[name]||(kind==="Preparation"?t("queue.preparing"):jobStatus(name))):t("queue.queued")
         return <button className="taskRow" key={kind+name} disabled={!car||!!busy}
           onClick={()=>select(name)}>
           <span className="taskIcon">{preview?<Camera size={21}/>:<Package size={21}/>}</span>
@@ -633,7 +719,7 @@ function Workshop(){
   const dateKey=page==="All Vehicles"?"imported_at":"installed_at"
   visible.sort((a,b)=>(b[dateKey]??0)-(a[dateKey]??0)||a.name.localeCompare(b.name))
   function thumbnail(c:Vehicle){
-    if(c.image&&rendering!==c.source)return <img src={c.image} alt=""/>
+    if(c.image&&(!c.source||!pending.current.has(c.source)))return <img src={c.image} alt=""/>
     if(!data?.previews||!c.source||c.missing.length)return <div className="placeholder"><CarFront size={60} strokeWidth={1.1}/></div>
     const active=rendering===c.source
     const queued=pending.current.has(c.source)
@@ -649,7 +735,7 @@ function Workshop(){
     }}>
       {thumbnail(c)}
       <span className="info"><strong>{title(c)}</strong><ChevronRight size={18}/>
-        <small><i className={c.missing.length||prepErrors[c.name]?"warn":c.installed?"green":"gold"}/>{stages[c.name]||(changing===c.name?busy:c.missing.length?t("vehicle.status.missingFiles"):c.installed?t("vehicle.status.installed"):c.package?t("vehicle.status.notInstalled"):t("vehicle.status.imported"))}<em/>{c.name}</small></span>
+        <small><i className={c.missing.length||prepErrors[c.name]||jobErrors[c.name]?"warn":c.installed?"green":"gold"}/>{jobStatus(c.name)||stages[c.name]||(jobErrors[c.name]?t("queue.failed"):changing===c.name?busy:c.missing.length?t("vehicle.status.missingFiles"):c.installed?t("vehicle.status.installed"):c.package?t("vehicle.status.notInstalled"):t("vehicle.status.imported"))}<em/>{c.name}</small></span>
     </button>)}</div>
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label={t("common.dismiss")}><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
@@ -687,7 +773,7 @@ function Workshop(){
       <button className={page==="Queue"?"active":""} aria-current={page==="Queue"?"page":undefined}
         onClick={()=>navigate("Queue")}>
         {running.length?<LoaderCircle className="spin" size={21}/>:<ListOrdered size={21}/>}
-        {t("nav.queue")}{!!queue.length&&<b>{queue.length}</b>}
+        {t("nav.queue")}{!!queue.length&&<b>{queue.length}</b>}{Object.values(jobErrors).some(Boolean)&&<b title={t("queue.failed")}>!</b>}
       </button>
     </nav>
     <About updates={updates} viewUpdates={()=>{
@@ -704,7 +790,10 @@ function Workshop(){
       <p role="status">{queue.length?t("queue.summary", { running: running.length, waiting: waiting.length }):t("queue.noTasks")}</p>
       {taskList(t("queue.inProgress"),running)}
       {taskList(t("queue.waiting"),waiting)}
-      {!queue.length&&<article className="emptyQueue">
+      {Object.entries(jobErrors).map(([name,message])=>message&&<div key={name}>
+        {notice(name+" · "+message,()=>setJobErrors(prev=>({...prev,[name]:""})))}
+      </div>)}
+      {!queue.length&&!Object.values(jobErrors).some(Boolean)&&<article className="emptyQueue">
         <CheckCheck size={38} strokeWidth={1.6}/>
         <h3>{t("queue.emptyTitle")}</h3>
         <p>{t("queue.emptyDescription")}</p>
@@ -712,16 +801,16 @@ function Workshop(){
       </article>}
     </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
       <h2>{t("settings.title")}</h2>
-      <Updates updates={updates} busy={!!busy} queued={queue.length>0} run={run}/>
+      <Updates updates={updates} busy={exclusive} queued={queue.length>0} run={run}/>
       <LanguageOptions/>
       <ViseUpdates key={JSON.stringify([data?.runner,data?.launcher,data?.vise_version])}
         folder={data?.runner} detected={!!data?.launcher} current={data?.vise_version}
-        busy={!!busy} queued={queue.length>0} run={run} refresh={refresh}
+        busy={exclusive} queued={queue.length>0} run={run} refresh={refresh}
         openSetup={()=>{setSetupError("");welcome.current?.showModal()}}/>
       <article><h3>{t("settings.gameFiles.title")}</h3><p>{t("settings.gameFiles.description")}</p>
-        <button className="outline" disabled={!!busy} onClick={()=>run(t("settings.gameFiles.choosing"),async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>{t("settings.gameFiles.choose")}</button></article>
+        <button className="outline" disabled={exclusive} onClick={()=>run(t("settings.gameFiles.choosing"),async()=>{if(await invoke<boolean>("stock_store",{choose:true}))await refresh()})}><FolderOpen size={18}/>{t("settings.gameFiles.choose")}</button></article>
       <article><h3>{t("settings.conversion.title")}</h3><p>{t("settings.conversion.status", { packaging: data?.packaging?t("common.available"):t("common.unavailable"), previews: data?.previews?t("common.available"):t("common.unavailable") })}</p></article>
-      <RebuildAll data={data} busy={!!busy} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
+      <RebuildAll data={data} busy={exclusive} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
         rebuild={async(root,name)=>{
           setPrepErrors(prev=>({...prev,[name]:""}))
           try{await packageJob(root,name,"rebuild")}finally{stage(name,"")}
@@ -739,12 +828,12 @@ function Workshop(){
         onChange={e=>{setMotion(e.target.checked);localStorage.setItem("workshop.motion",e.target.checked?"on":"off")}}/>
         {t("settings.motion.animatePreviews")}</label></article>
       <article><h3>{t("settings.viseFolder.title")}</h3><p>{data?.launcher===data?.root?data?.manual?t("settings.viseFolder.usingManual"):t("settings.viseFolder.usingLauncher"):data?.launcher?t("settings.viseFolder.customActive", { path: data.launcher }):t("settings.viseFolder.checkRunner")}</p>
-        <code>{data?.root}</code><button className="outline" onClick={()=>run(t("settings.viseFolder.choosingFolder"),async()=>{await invoke("choose",{folder:true});await refresh()})}><FolderOpen size={18}/>{t("settings.viseFolder.chooseFolder")}</button>
-        {data?.launcher && data.root!==data.launcher && <button className="outline" disabled={!!busy} onClick={()=>run(t("settings.viseFolder.detectingLauncher"),async()=>{await invoke("use_launcher");await refresh()})}>{t("settings.viseFolder.useLauncher")}</button>}
+        <code>{data?.root}</code><button className="outline" disabled={exclusive} onClick={()=>run(t("settings.viseFolder.choosingFolder"),async()=>{await invoke("choose",{folder:true});await refresh()})}><FolderOpen size={18}/>{t("settings.viseFolder.chooseFolder")}</button>
+        {data?.launcher && data.root!==data.launcher && <button className="outline" disabled={exclusive} onClick={()=>run(t("settings.viseFolder.detectingLauncher"),async()=>{await invoke("use_launcher");await refresh()})}>{t("settings.viseFolder.useLauncher")}</button>}
       </article>
       {data?.launcher && data.launcher===data.root && <article><h3>{t("settings.collection.title")}</h3>
         <p>{t("settings.collection.description")}</p>
-        <button className="outline" disabled={!!busy} onClick={()=>run(t("settings.collection.installing"),async()=>{
+        <button className="outline" disabled={exclusive} onClick={()=>run(t("settings.collection.installing"),async()=>{
           setSuccess("")
           setCollection("")
           const result=await invoke<[number,string|null]|null>("install_collection",{root:data.root})
@@ -812,14 +901,14 @@ function Workshop(){
           </button>}
         {!labOpen&&!confirmRemoval&&selected.installed&&selected.build?.status==="current"&&selected.sourceReady&&data?.online&&data.packaging&&
           <button className="editName" title={t("common.rebuildAndReinstall")} aria-label={t("common.rebuildAndReinstall")}
-            disabled={!!busy} onClick={()=>rebuildDialog.current?.showModal()}><Wrench size={16}/>{t("common.rebuild")}</button>}
-        {!confirmRemoval&&<button className="deleteVehicle" title={t("common.delete")} disabled={!!busy||(!!selected.package&&(!data?.online||!data?.packaging))}
+            disabled={exclusive} onClick={()=>rebuildDialog.current?.showModal()}><Wrench size={16}/>{t("common.rebuild")}</button>}
+        {!confirmRemoval&&<button className="deleteVehicle" title={t("common.delete")} disabled={exclusive||(!!selected.package&&(!data?.online||!data?.packaging))}
           onClick={()=>deleteDialog.current?.showModal()}><Trash2 size={16}/>{t("common.delete")}</button>}
         {confirmRemoval&&<button className="cancelRemoval" onClick={()=>setConfirmRemoval(false)}>{t("common.cancel")}</button>}
         {data?.packaging&&<button className={selected.installed?"outline action remove":"action install"}
-          disabled={!!busy||!data?.online||(!selected.installed&&!!selected.missing.length)}
+          disabled={!!busy||!!installJob||(selected.installed&&writing)||!data?.online||(!selected.installed&&!!selected.missing.length)}
           onClick={()=>{if(labOpen)setTuning("hidden");changePackage(selected)}}>
-          {changing===selected.name?<><LoaderCircle className="spin" size={17}/>{busy}</>:selected.installed?confirmRemoval?t("common.confirmUninstall"):t("common.uninstall"):t("common.install")}
+          {installJob?installJob===packages.items[0]?<><LoaderCircle className="spin" size={17}/>{t("vehicle.busy.installing")}</>:<><Clock3 size={17}/>{t("queue.queued")}</>:changing===selected.name?<><LoaderCircle className="spin" size={17}/>{busy}</>:selected.installed?confirmRemoval?t("common.confirmUninstall"):t("common.uninstall"):t("common.install")}
         </button>}
         {!confirmRemoval&&tabs}
       </div>:<form className="vehicleTitle" onSubmit={e=>{e.preventDefault();rename(selected,draft)}}>
@@ -829,17 +918,23 @@ function Workshop(){
         <button type="button" onClick={()=>setDraft(null)}>{t("common.cancel")}</button>
         {names[nameKey(selected)]&&<button type="button" onClick={()=>rename(selected,"")}>{t("vehicle.resetName")}</button>}
       </form>}
+      {jobErrors[selected.name]&&notice(jobErrors[selected.name],()=>setJobErrors(prev=>({...prev,[selected.name]:""})))}
+      {labOpen&&selected.source&&previewErrors[selected.source]&&<div role="alert" className="plateRetry">
+        {t(revisions.current.get(selected.source)?.vehicleUpdated?"plate.galleryUpdated":"plate.galleryError",{error:previewErrors[selected.source]})}
+        <button className="outline" onClick={()=>queuePreview(selected.source!)}>{t("plate.galleryRetry")}</button>
+      </div>}
       {!labOpen&&<article>
         {confirmRemoval&&<p>{t("vehicle.removeFromVisePrompt")}</p>}
         {confirmRemoval&&<p className="saveRisk" role="alert">{t("vehicle.uninstallSaveRisk")}</p>}
         {!confirmRemoval&&changing!==selected.name&&<PackageNotice car={selected}
-          ready={!!data?.online&&data.packaging} busy={!!busy} review={()=>rebuildDialog.current?.showModal()}/>}
-        {(preparing||changing===selected.name)&&<div className="packageStage" role="status">
+          ready={!!data?.online&&data.packaging} busy={exclusive} review={()=>rebuildDialog.current?.showModal()}/>}
+        {(preparing||installJob||editJob||changing===selected.name)&&<div className="packageStage" role="status">
           <LoaderCircle className="spin" size={16}/>
-          {stages[selected.name]||t("vehicle.waitingToInstall")}
+          {jobStatus(selected.name)||stages[selected.name]||t("vehicle.waitingToInstall")}
         </div>}
         {prepErrors[selected.name]&&<div role="alert">{prepErrors[selected.name]}</div>}
-        {selected.image&&selected.source&&previewErrors[selected.source]&&<div role="alert">{previewErrors[selected.source]}</div>}
+        {selected.image&&selected.source&&previewErrors[selected.source]&&<div role="alert">{previewErrors[selected.source]}
+          <button className="outline" onClick={()=>queuePreview(selected.source!)}>{t("plate.galleryRetry")}</button></div>}
         {vehicleError?.name===selected.name&&notice(vehicleError.message,()=>setVehicleError(undefined))}
         {notice(pluginWarning,()=>setPluginWarning(""))}
         {previewSource ? previewErrors[previewSource]
@@ -850,7 +945,7 @@ function Workshop(){
               </div>
               <div className="angles pending" aria-hidden="true"><div/><div/><div/></div>
             </div>
-          : !selected.image&&!data?.previews?null:<Gallery key={selected.name} preferred={angle} car={{name:selected.usePackageGallery?selected.name:selected.source??selected.name,
+          : !selected.image&&!data?.previews?null:<Gallery key={selected.name+":"+galleryKeys[selected.source??""]} preferred={angle} car={{name:selected.usePackageGallery?selected.name:selected.source??selected.name,
               installed:!selected.source||!!selected.usePackageGallery,image:selected.image}} title={title(selected)}/>}
         {selected.dimensions && <p className="measurements" title={t("vehicle.dimensionsTooltip")}>
           {t(selected.dimensions.kind==="aircraft"?"vehicle.dimensionsAircraft":"vehicle.dimensionsVehicle", {
@@ -865,10 +960,11 @@ function Workshop(){
         <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
       </article>}
       {tuning&&<div hidden={!labOpen} className="labView">
-        <TuneCar key={selected.name} name={selected.name} visible={labOpen} installed={selected.installed}
+        <TuneCar key={selected.name+":"+(editVersions[selected.name]??0)} name={selected.name} visible={labOpen} installed={selected.installed}
           opponents={cars.filter(c=>c.sourceReady&&!c.dimensions&&c.name!==selected.name).map(c=>({name:c.name,title:title(c)}))}
-          busy={!!busy} stage={stages[selected.name]}
-          apply={(tune,report)=>applyTune(selected,tune,report)}/>
+          busy={!!busy||!!editJob} queued={editJob?.changes}
+          stage={editJob&&editJob!==packages.items[0]?t("queue.waitingKind",{kind:t(`queue.kind.${editJob.kind}`)}):jobStatus(selected.name)||stages[selected.name]}
+          apply={changes=>enqueueVehicle(selected,changes)}/>
       </div>}
       <dialog className="rebuildDialog" ref={rebuildDialog} aria-labelledby="rebuildTitle" aria-describedby="rebuildRisk">
         <article>

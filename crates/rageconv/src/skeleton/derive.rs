@@ -846,7 +846,7 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
         .map(|s| emitter_bounds(source, &s.bones, false)).unwrap_or_default();
     let mut lamps = Vec::new();
     let worlds = worlds_any(&rig.bones)?;
-    let plate = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("plate_r")).map(|i| worlds[i]);
+    let plate = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("plate_r") || b.name.starts_with("rvc_plate_r_")).map(|i| worlds[i]);
     // Daytime strips that blink replace the front signals.
     let blinks = rig.bones.iter().any(|b| DAYTIME.contains(&b.name.as_str()));
     for (bone, world) in rig.bones.iter().zip(&worlds) {
@@ -2183,7 +2183,7 @@ mod axle_tests {
 }
 
 #[cfg(test)]
-pub(super) mod plate_tests {
+pub(crate) mod plate_tests {
     use super::*;
     use crate::ir::{Lod, Model, Shader};
 

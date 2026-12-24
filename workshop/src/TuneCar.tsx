@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { ChevronRight, LoaderCircle, RotateCcw } from "lucide-react"
+import { ChevronRight, LoaderCircle, RotateCcw, SlidersHorizontal, Palette } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Performance } from "./Performance"
 import { stockGears, type Transmission } from "./simulation"
 import { TransmissionEditor, savedRatios, transmissionEdits } from "./Transmission"
+import {usePlateEditor} from "./Customize"
+import {renderPlate,original as defaultLayout,type PlateChange} from "./plate"
 import "./tuning.css"
 
 export type Tune = Record<string,number>
 type Field = {key:string; min:number; max:number; source:number|null; donor:number[]}
 type Profile = {transmission:Transmission; donor:string; handling:string|null; skipped:string[]; fields:Field[]; overrides:Tune}
-type Props = {name:string; visible:boolean; installed:boolean; busy:boolean; stage:string; opponents:{name:string;title:string}[]; apply:(tune:Tune, report:(s:string)=>void)=>void}
+export type Changes={tune?:Tune,plate?:PlateChange,restorePlates?:true}
+type Props = {name:string; visible:boolean; installed:boolean; busy:boolean; stage:string; opponents:{name:string;title:string}[]; queued?:Changes; apply:(changes:Changes)=>void}
 
 const groups = ["Powertrain","Transmission","Grip","Brakes","Body"] as const
 type FieldKey =
@@ -61,7 +64,11 @@ function original(p:Profile):Tune{
   return {...stockGears(p.transmission),...Object.fromEntries(p.fields.map(f=>[f.key,initial(f)]))}
 }
 
-export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Props){
+export function TuneCar({name,visible,opponents,installed,busy,stage,queued,apply}:Props){
+  const [design,setDesign]=useState(false)
+  const plate=usePlateEditor(name,busy,queued?.restorePlates?null:queued?.plate)
+  const [texture,setTexture]=useState<PlateChange>()
+  const [renderError,setRenderError]=useState("")
   const { t } = useTranslation()
   const fieldLabel=(key:string)=>t(`tune.fields.${key as FieldKey}.label`)
   const fieldHelp=(key:string)=>t(`tune.fields.${key as FieldKey}.help`)
@@ -82,13 +89,23 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
   const [group,setGroup]=useState<string>(groups[0])
   const [draft,setDraft]=useState<Record<string,string>>({})
   const [ratioDraft,setRatioDraft]=useState<string[]>()
-  const [review,setReview]=useState(false)
+  const [review,setReview]=useState(!!queued)
+  useEffect(()=>{
+    setTexture(undefined)
+    setRenderError("")
+    if(!review||!plate.change)return
+    let live=true
+    renderPlate(plate.change).then(result=>{if(live)setTexture(result)})
+      .catch(e=>{if(live)setRenderError(String(e))})
+    return ()=>{live=false}
+  },[review,plate.change])
   useEffect(()=>{
     let active=true
     invoke<Profile>("car_tuning",{name}).then(p=>{
       if(!active)return
-      setRatioDraft(undefined)
-      setDraft(Object.fromEntries(Object.entries(p.overrides).filter(([k])=>p.fields.some(f=>f.key===k)).map(([k,v])=>[k,String(v)])))
+      const values=queued?.tune??p.overrides
+      setRatioDraft(savedRatios(p.transmission,values))
+      setDraft(Object.fromEntries(Object.entries(values).filter(([k])=>p.fields.some(f=>f.key===k)).map(([k,v])=>[k,String(v)])))
       setProfile(p)
     }).catch(e=>{if(active)setError(String(e))})
     return ()=>{active=false}
@@ -108,7 +125,18 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
   const ratios=ratioDraft??(profile?savedRatios(profile.transmission,profile.overrides):[])
   const gearbox=profile?transmissionEdits(profile.transmission,profile.overrides,ratios):undefined
   Object.assign(edits,gearbox?.edits)
-  const count=changed.length+(gearbox?.changes.length??0)
+  const handlingCount=changed.length+(gearbox?.changes.length??0)
+  const count=handlingCount+Number(plate.dirty)
+  function submit(){
+    const changes:Changes={}
+    if(handlingCount)changes.tune=edits
+    if(plate.change===null)changes.restorePlates=true
+    else if(plate.change){
+      if(!texture)return
+      changes.plate=texture
+    }
+    apply(changes)
+  }
   const bad=fields.find(invalid)
   const problem=bad?fieldLabel(bad.key):gearbox?.error?groupLabel("Transmission"):undefined
   const bias=fields.find(f=>f.key==="fDriveBiasFront")
@@ -120,14 +148,19 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
     setDraft(next)
     setError("")
   }
-  function go(to:string){setGroup(to);setReview(false)}
+  function go(to:string){setGroup(to);setDesign(false);setReview(false)}
   const base=profile?original(profile):{}
   const rival=against==="original"?base:against==="saved"?{...base,...profile?.overrides}:
     against==="donor"?{...base,...Object.fromEntries(fields.map(f=>[f.key,f.donor[0]]))}:opponent
+  const layout=plate.change?.layout??defaultLayout
   return <div className="tune">
-    {!profile&&!error&&<div className="tuneLoading"><LoaderCircle className="spin"/>{t("tune.readingHandling")}</div>}
-    {profile&&<>
-      <div className="tuneBody">
+    {!review&&<div className="tuneNav tuneSections" role="group" aria-label={t("tune.sections")}>
+      <button aria-pressed={!design} onClick={()=>setDesign(false)}><SlidersHorizontal size={18}/>{t("tune.handling")}{!!handlingCount&&<i/>}</button>
+      <button aria-pressed={design} onClick={()=>setDesign(true)}><Palette size={18}/>{t("tune.design")}{plate.support==="missing"&&<span className="noPlate">{t("plate.none")}</span>}{plate.dirty&&<i/>}</button>
+    </div>}
+    {design&&!review?plate.editorView:<>
+    {!profile&&!error&&!review&&<div className="tuneLoading"><LoaderCircle className="spin"/>{t("tune.readingHandling")}</div>}
+    {(profile||review)&&<div className="tuneBody">
         <div className="tuneControls">
       {!review&&<div className="tuneNav">
         {groups.map(g=><button key={g} aria-pressed={group===g} onClick={()=>go(g)}>{groupLabel(g)}
@@ -137,14 +170,18 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
           {review?<div className="tuneReview">
             <h3>{t("tune.pendingChange", { count })}</h3>
             {changed.map(f=><button key={f.key} disabled={busy} onClick={()=>go(fieldMeta[f.key][0])}>
-              {fieldLabel(f.key)}<span>{profile.overrides[f.key]??baseline(f)} → <b>{edits[f.key]??baseline(f)}</b></span>
+              {fieldLabel(f.key)}<span>{profile?.overrides[f.key]??baseline(f)} → <b>{edits[f.key]??baseline(f)}</b></span>
             </button>)}
             {gearbox?.changes.map(c=><button key={c.label} disabled={busy} onClick={()=>go("Transmission")}>
               {c.label}<span>{c.from} → <b>{c.to}</b></span>
             </button>)}
+            {plate.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setDesign(true)}}>
+              {t("plate.title")}<span>{plate.change?<><b>{plate.change.text||t("plate.blank")}</b> · {plate.change.background==="texas"?t("plate.texas"):plate.change.name}
+                <small>{layout.size}% · X {layout.x}% · Y {layout.y}%</small></>:t("plate.restore")}</span>
+            </button>}
             {installed?<p className="saveRisk">{t("tune.installedRisk")}</p>:
               <p>{t("tune.uninstalledNote")}</p>}
-          </div>:group==="Transmission"?<TransmissionEditor box={profile.transmission} donor={profile.donor}
+          </div>:!profile?null:group==="Transmission"?<TransmissionEditor box={profile.transmission} donor={profile.donor}
             ratios={ratios} setRatios={values=>{setRatioDraft(values);setError("")}}/>:fields.filter(f=>fieldMeta[f.key][0]===group).map(f=>{
             const [,step,limit]=fieldMeta[f.key]
             const label=fieldLabel(f.key)
@@ -171,33 +208,36 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,apply}:Prop
               </div>
             </div>
           })}
-        <details className="tuneSummary">
+        {profile&&<details className="tuneSummary">
           <summary>{t("tune.handlingSource", { donor: profile.donor })}</summary>
           <p>{profile.handling?t("tune.importedValues", { handling: profile.handling, count: fields.filter(f=>f.source!==null).length }):t("tune.noHandlingMeta")}</p>
           <p>{t("tune.donorLabel")}<b>{profile.donor}</b></p>
           <p>{t("tune.gta6SettingsNote")}</p>
           {!!profile.skipped.length&&<details><summary>{t("tune.skippedFields", { count: profile.skipped.length })}</summary>
             {profile.skipped.map((key,i)=><small key={i}>{key}</small>)}</details>}
-        </details>
+        </details>}
         </div>
         </div>
-        {visible&&(problem?<div className="dynMessage">{t("tune.checkToResume", { problem })}</div>:
+        {review&&plate.change?<div className="reviewPlate">
+          {texture?<img src={texture.texture} alt={t("plate.alt")}/>:
+            renderError?<div role="alert">{renderError}</div>:<LoaderCircle className="spin"/>}
+        </div>:visible&&profile&&(problem?<div className="dynMessage">{t("tune.checkToResume", { problem })}</div>:
           <Performance setup={{...base,...edits}} rival={rival??base} against={against}
             choose={id=>{setOpponent(undefined);setComparisonError("");setAgainst(id)}}
             opponents={[{name:"original",title:t("tune.originalSetup")},{name:"saved",title:t("tune.savedSetup")},
               {name:"donor",title:t("tune.donorSetup", { donor: profile.donor })},...opponents]}
             loading={!rival} error={comparisonError}/>)}
-      </div>
-    </>}
+      </div>}
     {error&&<div role="alert" className="tuneError">{error}</div>}
-    {profile&&<div className="tuneActions">
+    </>}
+    <div className={"tuneActions"+(design&&!review?" designActions":"")}>
       {busy?<><LoaderCircle className="spin" size={17}/>{stage||t("tune.rebuilding")}</>:review?<>
         <button onClick={()=>setReview(false)}>{t("tune.backToEdits")}</button>
-        <button className="tuneApply" onClick={()=>apply(edits,setError)}>{installed?t("tune.applyAndReinstall"):t("tune.applyAndRebuild")}</button>
+        <button className="tuneApply" disabled={!count||!!problem||!!plate.change&&!texture} onClick={submit}>{installed?t("tune.applyAndReinstall"):t("tune.applyAndRebuild")}</button>
       </>:<>
-        <button onClick={()=>{setDraft({});setRatioDraft(profile.transmission.ratios.map(fmt));setError("")}} disabled={!Object.keys(draft).length&&!gearbox?.modified}><RotateCcw size={15}/>{t("tune.resetAll")}</button>
+        {design?plate.actions:profile&&<button onClick={()=>{setDraft({});setRatioDraft(profile.transmission.ratios.map(fmt));setError("")}} disabled={!Object.keys(draft).length&&!gearbox?.modified}><RotateCcw size={15}/>{t("tune.resetHandling")}</button>}
         {problem?<button onClick={()=>go(bad?fieldMeta[bad.key][0]:"Transmission")}>{t("tune.checkProblem", { problem })}</button>:<span>{t("tune.pendingCount", { count })}</span>}
-        <button className="tuneApply" disabled={!!problem||!count} onClick={()=>setReview(true)}>{t("tune.reviewChanges")}<ChevronRight size={17}/></button>
+        <button className="tuneApply" disabled={!!problem||!count||plate.pending} onClick={()=>setReview(true)}>{t("tune.reviewChanges")}<ChevronRight size={17}/></button>
       </>}
-    </div>}
+    </div>
   </div>}

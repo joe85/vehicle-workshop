@@ -645,6 +645,7 @@ pub fn run(folder: &Path) -> Result<()> {
     } else {
         folder.join(format!("{model}.yft"))
     };
+    let saved = crate::package::plate::load(&folder.join(crate::package::plate::FILE))?;
     let mut f = preview_fragment(&source)?;
     let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
@@ -689,6 +690,12 @@ pub fn run(folder: &Path) -> Result<()> {
         let badges = rageconv::convert::extras::restore_fairing_badges(d, &assets, &layers);
         if badges > 0 { eprintln!("Restored {badges} fairing badges from decal_logo"); }
     }
+    let artwork = saved.as_ref().map(|p|p.texture(model)).transpose()?;
+    if artwork.is_some() {
+        if let Some(slot) = d.lods.iter().position(|l|l.as_ref().is_some_and(|l|!l.models.is_empty())) {
+            rageconv::convert::plates::select(d, &[slot])?;
+        }
+    }
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let local = style::local_finish(folder, model, d, &assets);
     let paints = style::paints(folder, model, None, &names);
@@ -700,6 +707,13 @@ pub fn run(folder: &Path) -> Result<()> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
+            if let Some(tx) = artwork.as_ref().filter(|_|rageconv::convert::plates::source(s).is_some()) {
+                return Material {
+                    color: [255.;3], tex: Some((tx.width as usize, tx.height as usize, tx.mips[0].clone())),
+                    glass:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false,
+                    pearl:None, gloss:0.12, tire:false, lit:false,
+                };
+            }
             let layer = local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
             if style::secondary_mesh(s) {
@@ -842,6 +856,9 @@ pub fn run(folder: &Path) -> Result<()> {
                 Ok(())
             })?;
         }
+    }
+    if saved != crate::package::plate::load(&folder.join(crate::package::plate::FILE))? {
+        return Err("Plate changed during render".into());
     }
     let gallery = folder.join("preview");
     fs::create_dir_all(&gallery)?;
