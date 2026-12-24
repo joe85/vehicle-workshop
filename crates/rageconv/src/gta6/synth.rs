@@ -146,6 +146,30 @@ pub fn blob(data: Vec<u8>, kind: &str, align: usize, part: Part, ptrs: Vec<(usiz
     Node::new(kind, part, None, Body::Blob { data, ptrs }, align)
 }
 
+/// Offset of the pointer from the list of lamp surfaces back to its own start.
+const LAMP_AREA_OWNER: usize = 0x58;
+
+/// The list of lamp surfaces as in the stock skeletons: one item with two columns, the bones and their surface. All
+/// offsets count from the field that holds them.
+fn lamp_area_block(rows: &[(u32, f32)], id: u32) -> Vec<u8> {
+    const LAMPS: u32 = 0xdb82b1cc;
+    const AREAS: u32 = 0xfae1878f;
+    const WHOLE: u32 = 0xffff;
+    let n = rows.len() as u32;
+    let mut words: Vec<u32> = vec![
+        // List: one item, 8 bytes further on.
+        0, 0, 0, 0, 0, 0, 1, 1, 8, 0,
+        // Item at 0x28: two columns at 0x78, the start of the list, and the kind of the item.
+        0, 0, 0, 0, 0, 0, 1, 0, 2, 2, 0x28, 0, 0, 0, WHOLE << 16 | 1, id, LAMPS, 0, 0, 0,
+        // Columns: name, type, number of rows and the offset of the data.
+        LAMPS, WHOLE << 16 | 0x18, 0, 0, n, n, 0x28, 0,
+        AREAS, WHOLE << 16 | 0x17, 0, 0, n, n, 0x08 + 4 * n, 0,
+    ];
+    words.extend(rows.iter().map(|row| row.0));
+    words.extend(rows.iter().map(|row| row.1.to_bits()));
+    words.into_iter().flat_map(u32::to_le_bytes).collect()
+}
+
 pub fn cstr(text: &str, pad: usize) -> Node {
     // latin-1 encoding of the (ASCII) names
     let t: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
@@ -658,9 +682,11 @@ fn sibling_links(parents: &[i64]) -> (Vec<i64>, Vec<i64>) {
     (nxt, (0..n).map(|i| i as i64 + size[i]).collect())
 }
 
+/// Slots for the two keys of each bone: the table doubles once it is more than 3/4 full, as in the game's own vehicles.
+/// The game probes until it meets the key or an empty slot, so looking up a missing bone in a full table never returns.
 fn tag_capacity_for(n: usize) -> usize {
     let mut c = 32;
-    while c < 2 * n {
+    while 4 * 2 * n > 3 * c {
         c *= 2;
     }
     c
@@ -1280,6 +1306,7 @@ impl<'r> Gta6Synthesizer<'r> {
             return Err("skeleton +0x50 carried subgraph (native re-synthesis input) is not supported by the Rust port"
                 .into());
         }
+        let lamps = self.lamp_areas(sk);
         let counts = pose_counts(&vb);
         let node = self.add(new(&S::SKELETON, None, vec![
             ("unk_10", FV::Int(1)),
@@ -1291,7 +1318,7 @@ impl<'r> Gta6Synthesizer<'r> {
             ("local_transforms", r(loc)),
             ("parents", r(par)),
             ("name_tree", r(trie)),
-            ("unk_50", FV::Null),
+            ("lamp_areas", ropt(lamps)),
             ("signatures", FV::List(vec![FV::Int(s0 as i128), FV::Int(s1.unwrap_or(0)), FV::Int(s2 as i128)])),
             ("bone_count", FV::Int(n as i128)),
             ("bone_count2", FV::Int(counts[0] as i128)),
@@ -1300,6 +1327,25 @@ impl<'r> Gta6Synthesizer<'r> {
         ]));
         self.stats.set("bones", Value::Int(n as i128));
         Ok(node)
+    }
+
+    /// The surface of every lamp that glows with the light of its joint, as rows of (bone, square metres) in the extras
+    /// of the skeleton. Without this list the game leaves the animated lamp material dark.
+    fn lamp_areas(&mut self, sk: &ir::Skeleton) -> Option<NodeId> {
+        let rows: Vec<(u32, f32)> = sk.extras.get("lamp_areas")?.as_seq()?.iter().filter_map(|row| {
+            let row = row.as_seq()?;
+            Some((row.first()?.as_int()? as u32, row.get(1)?.as_f64()? as f32))
+        }).collect();
+        if rows.is_empty() {
+            return None;
+        }
+        // Every stock file has another number here, and the game does not read it.
+        let id = crc32(&rows.iter().flat_map(|(b, a)| [b.to_le_bytes(), a.to_le_bytes()].concat()).collect::<Vec<_>>());
+        let node = self.add(blob(lamp_area_block(&rows, id), "Skeleton.lamp_areas", 16, Part::Cpu, vec![]));
+        if let Body::Blob { ptrs, .. } = &mut self.node(node).body {
+            ptrs.push((LAMP_AREA_OWNER, r(node)));
+        }
+        Some(node)
     }
 
     // ------------------------------------------------------------------ geometry
@@ -1425,7 +1471,21 @@ impl<'r> Gta6Synthesizer<'r> {
         let mut all_boxes: Vec<Box3> = vec![];
         let mut dist = [9998.0f64; 4];
         let mut masks = [0i128; 4];
-        for (li, lod) in d.lods.iter().take(4).enumerate() {
+        // Leave no empty LOD slot after a filled one. The 1.0.2.1 title draws the level it is handed
+        // without an empty-check (game code +0x5575bae, crashing ~15-30 m from the vehicle), so fill
+        // each gap with a copy of the level before it. Wheel drawables only have high and medium slots.
+        let slots = if wheel.is_some() { 2 } else { 4 };
+        let mut padded: Vec<Option<crate::ir::Lod>> = d.lods.iter().take(4).cloned().collect();
+        padded.resize(4, None);
+        for i in 1..slots {
+            if padded[i].is_none() {
+                if let Some(mut c) = padded[i - 1].clone() {
+                    c.distance = 9998.0;
+                    padded[i] = Some(c);
+                }
+            }
+        }
+        for (li, lod) in padded.iter().enumerate() {
             let Some(lod) = lod else {
                 lod_nodes.push(None);
                 continue;
@@ -1553,6 +1613,7 @@ impl<'r> Gta6Synthesizer<'r> {
                 ("lod_dist", FV::floats(&dist)),
                 ("render_mask", FV::List(masks.iter().map(|&m| FV::Int(m)).collect())),
                 ("name", r(nm)), ("geometry_table",r(table)), ("level_word",FV::Int(0x103)),
+                ("unk_e0", FV::Int(S::WHEEL_DRAWABLE_E0)),
             ])));
         }
         let skel = self.add(cstr("skel", 0));
@@ -2686,4 +2747,25 @@ pub fn eigh3_vectors(c: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
         }
     }
     v
+}
+
+#[test]
+fn lamp_surfaces_are_found_through_the_offsets_of_the_list() {
+    let rows = [(7u32, 0.004f32), (9, 0.012), (30, 0.0065)];
+    let b = lamp_area_block(&rows, 0x1234_5678);
+    let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let follow = |at: usize| at + word(at) as usize;
+    let item = follow(0x20);
+    assert_eq!((word(0x18), word(0x1c), item), (1, 1, 0x28));
+    assert_eq!((word(item + 0x20), word(item + 0x3c), item + 0x30), (2, 0x1234_5678, LAMP_AREA_OWNER));
+    let columns = follow(item + 0x28);
+    let column = |k: usize| {
+        let at = columns + 0x20 * k;
+        assert_eq!((word(at + 0x10), word(at + 0x14)), (3, 3));
+        let data = follow(at + 0x18);
+        (word(at), [0, 1, 2].map(|i| word(data + 4 * i)))
+    };
+    assert_eq!(column(0), (0xdb82b1cc, rows.map(|r| r.0)));
+    assert_eq!(column(1), (0xfae1878f, rows.map(|r| r.1.to_bits())));
+    assert_eq!(b.len(), 0xb8 + 8 * rows.len());
 }

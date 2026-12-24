@@ -1424,6 +1424,10 @@ impl<'a> Walker<'a> {
                     format!("{used} occupied buckets != count {cnt}"),
                 );
             }
+            // The game looks for a missing bone until it meets a free bucket.
+            if used == cap {
+                m.err("skeleton.tag_full", &w, "no free bucket: looking up a missing bone never ends");
+            }
             let lookup = |key: u32| -> Option<u32> {
                 let mut j = key as i64 % cap;
                 for _ in 0..cap {
@@ -1542,6 +1546,14 @@ impl<'a> Walker<'a> {
                     format!("geometry {i} uses shader {x} >= shader count {nsh}"),
                 );
             }
+        }
+        let materials: HashSet<u16> = md.shader_index.iter().copied().collect();
+        if materials.len() < md.shader_index.len() {
+            m.warn(
+                "model.shared_material",
+                w,
+                format!("{n} geometries use {} materials (native models use each once)", materials.len()),
+            );
         }
         if npal != 0 {
             let skel = dr.skeleton.clone();
@@ -2191,6 +2203,14 @@ impl<'a> Walker<'a> {
                 "meshlet.header",
                 w,
                 format!("header 0x{h0:08X} lacks bit 31"),
+            );
+        }
+        let limit = crate::geometry::meshlets::MAX_START as u32;
+        if ntri > limit || nlist > limit {
+            m.err(
+                "meshlet.start_range",
+                w,
+                format!("{ntri} triangles / {nlist} list entries: meshlet starts only reach {limit}"),
             );
         }
         let need = 12 + 16 * nm as i64 + 4 * ntri as i64 + 2 * nlist as i64;

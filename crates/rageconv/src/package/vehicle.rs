@@ -4,7 +4,8 @@ type Bones = HashMap<String, (u32, String)>;
 pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
     Ok(native_rig(bytes)?.0)
 }
-fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
+/// Name, tag and parent of every joint in the virtual data of a body file, and where the table of joints starts.
+fn joints(bytes: &[u8]) -> Result<(Vec<(String, u32, usize)>, usize)> {
     let ptr = |o: usize| -> Result<usize> {
         let v = u64::from_le_bytes(
             bytes
@@ -30,6 +31,10 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
             u16at(bytes, at + 70),
         ));
     }
+    Ok((names, a))
+}
+fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
+    let (names, a) = joints(bytes)?;
     let mut movers = vec![];
     for (index, (name, _, parent)) in names.iter().enumerate() {
         let Some((door, _, _)) = names.get(*parent) else { continue };
@@ -115,6 +120,17 @@ fn unarmed_planes_keep_the_declared_cockpit_over_a_closer_wheel_match() {
     assert_eq!(plane_fit("", j(cockpit), false, true), None);
     assert_eq!(plane_fit(airliner, j(airliner), true, false), None);
     assert_eq!(plane_fit(airliner, j(cockpit), true, true), Some(false));
+}
+
+/// One of the paired rear lamps. A centre brake lamp alone says nothing about them.
+fn rear_lamp(bone: &str) -> bool {
+    bone.starts_with("taillight_l") || bone.starts_with("brakelight_l")
+}
+
+#[test]
+fn only_paired_tail_and_brake_lamps_need_a_donor_with_rear_lamps() {
+    assert!(["taillight_l_strip", "brakelight_l"].iter().all(|n| rear_lamp(n)));
+    assert!(!["brakelight_m", "indicator_lr", "headlight_l", "reversinglight_l"].iter().any(|n| rear_lamp(n)));
 }
 
 pub(super) const PLANE: u32 = 1;
@@ -228,6 +244,7 @@ pub(super) fn select(
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
+    let rear_lamps = names.iter().any(|n| rear_lamp(n));
     let mut best = None;
     for (n, d) in layouts {
         if n == "216cstreamer"
@@ -254,6 +271,11 @@ pub(super) fn select(
             continue;
         }
         let other = native(&fs::read(path)?)?;
+        // The body part record of the donor decides which lamps the game switches.
+        // The stock pickups have their rear lamps on separate parts, not on the body.
+        if kind == 0 && !tank && rear_lamps && !other.keys().any(|n| rear_lamp(n)) {
+            continue;
+        }
         if kind == 9 {
             let controls: &[&str] = if ski {
                 &["handlebars", "hbgrip_l", "hbgrip_r", "seat_dside_f"]
@@ -356,28 +378,18 @@ pub(super) fn select(
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
     Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
 }
+/// The file with the car's own identity.
+///
+/// Like the stock ones, it holds neither the model entry nor the wheel entry. The game keeps both in lists that do not
+/// notice duplicates and removes entries by name when a file is unloaded. A second copy here would take away the one
+/// from the shared document while body parts still point to it, and the game crashes on the next spawn.
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
-    identity_with_fit(vi, d, t, name, &Default::default(), None)
-}
-fn identity_with_fit(
-    vi: &Path,
-    d: &Layout,
-    t: &str,
-    name: &str,
-    lamps: &lights::Positions,
-    axles: Option<wheels::Axles>,
-) -> Result<Vec<u8>> {
     let mut cpu = fs::read(vi.join(&d.identity))?;
     if q(&cpu, d.key) != h(t) {
         return Err("Wrong stock identity".into());
     }
     set(&mut cpu, d.key, h(name));
-    let mut doc = Doc::new(cpu, d.root, d.used)?;
-    doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)?;
-    if let Some(axles) = axles {
-        wheels::fit_axles(&mut doc, name, axles, None)?;
-    }
-    doc.flush();
+    let doc = Doc::new(cpu, d.root, d.used)?;
     identity::check(&doc, d, name)?;
     Ok(doc.data)
 }
@@ -462,7 +474,8 @@ pub fn build(
         "rvr-delta 1\n; identity keys only: shared-document records pending experiment E3\n",
     );
     let mut sockets = vec![];
-    let mut lamps = lights::Positions::new();
+    let mut rig = None;
+    let mut lamps = lights::Lamps::default();
     let mut axles = None;
     let mut right_hand_drive = false;
     let mut audit = json!({});
@@ -473,17 +486,28 @@ pub fn build(
         let stem = format!("{name}{s}");
         let stored = fs::read(tmp.join(format!("{stem}.#ft")))?;
         let data = Rsc8::parse(&stored)?;
+        // The game addresses the joints of all three files by number and crashes when a number does not exist.
+        let own = joints(&data.virtual_())?.0;
+        if rig.get_or_insert_with(|| own.clone()) != &own {
+            return Err(format!("{stem} has other joints than {name}").into());
+        }
         write(
             format!("{stem}.zft"),
             loose(98, data.virtual_(), &data.physical()),
         )?;
         delta += &format!("uniq u64 {:016x}\n", h(&stem));
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
+        if !report["glowing_lamps"].is_null() {
+            lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
+        }
         if s == "_hi" {
             right_hand_drive = report["right_hand_drive"] == true;
-            lamps = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
+            lamps.positions = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
             if options.cabin_light.is_none() {
-                lamps.remove("interiorlight");
+                lamps.positions.remove("interiorlight");
+            }
+            if !report["lamp_strips"].is_null() {
+                lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
             }
             if !wheels::CUSTOM_WHEELS && d.group.starts_with("cars_") {
                 axles = wheels::dimensions(&report);
@@ -521,7 +545,7 @@ pub fn build(
             serde_json::to_vec(&sockets[0])?,
         )?
     }
-    let cpu = identity_with_fit(vi, d, &t, name, &lamps, axles)?;
+    let cpu = identity(vi, d, &t, name)?;
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     let marine = d.group.starts_with("boats_");
@@ -542,8 +566,15 @@ pub fn build(
     if let Some(axles) = axles {
         ini += &format!("wheel_axles = {}\n", serde_json::to_string(&axles)?);
     }
-    if !lamps.is_empty() {
-        ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps)?);
+    lamps.glowing = lights::resolve_glowing(lamps.glowing, &lamps.positions);
+    if !lamps.positions.is_empty() {
+        ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps.positions)?);
+    }
+    if !lamps.strips.is_empty() {
+        ini += &format!("lamp_strips = {}\n", serde_json::to_string(&lamps.strips)?);
+    }
+    if !lamps.glowing.is_empty() {
+        ini += &format!("glowing_lamps = {}\n", serde_json::to_string(&lamps.glowing)?);
     }
     // Keep the name for diagnostics. Only write a single layout identifier to the INI.
     if !source_layout.is_empty() && source_layout.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {

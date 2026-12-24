@@ -217,11 +217,10 @@ impl Doc {
         d: &Layout,
         name: &str,
         raw: &[u8],
-        lamps: &lights::Positions,
+        lamps: &lights::Lamps,
     ) -> Result<()> {
         let base = self.blocks.len() - 1;
-        let private = self.root_idx != 68;
-        for (k, (t, o, len, fix)) in d.blocks.iter().enumerate() {
+        for (t, o, len, fix) in &d.blocks {
             let mut b = raw[*o..o + len].to_vec();
             for (at, op) in fix {
                 let p = if let Some(s) = op.strip_prefix("name") {
@@ -235,22 +234,18 @@ impl Doc {
                 };
                 set(&mut b, *at, p)
             }
-            self.blocks.push((if private { d.types[k] } else { *t }, b))
+            self.blocks.push((*t, b))
         }
-        if !lamps.is_empty() {
+        if !lamps.positions.is_empty() {
             let road = d.group.starts_with("cars_") || matches!(d.group.as_str(), "trucks" | "motorbikes");
             lights::place(&mut self.blocks, base, lamps, road)?;
         }
-        for s in if private { &d.local } else { &d.structs } {
+        for s in &d.structs {
             if self.known.insert(s.0) {
                 self.schemas.push(s.clone())
             }
         }
-        let mut refs = d.refs;
-        if private {
-            refs.reverse()
-        }
-        self.root(&refs.map(|i| (base + i) as u64));
+        self.root(&d.refs.map(|i| (base + i) as u64));
         Ok(())
     }
     // Relocate only resized blocks. The root and block numbers remain stable.

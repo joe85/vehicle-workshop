@@ -34,10 +34,6 @@ const REPORT: &str = "rvr-generated.txt";
 struct Layout {
     root: usize,
     used: usize,
-    types: Vec<u32>,
-    local: Vec<Schema>,
-    #[cfg(test)]
-    expected: String,
     group: String,
     registry: String,
     identity: String,
@@ -73,10 +69,10 @@ fn register(
     d: &Layout,
     private: bool,
     private_family: bool,
-    lamps: &lights::Positions,
+    lamps: &lights::Lamps,
 ) -> Result<()> {
     doc.insert(t, name, private)?;
-    family::clone(doc, t, name, private_family)?;
+    family::clone(doc, t, name, private_family, lamps)?;
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
@@ -107,13 +103,6 @@ mod tests {
     fn registry_parity() -> Result<()> {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
         let layouts = layouts();
-        for (t, l) in &layouts {
-            assert_eq!(
-                digest(&vehicle::identity(&vi, l, t, "layout_fixture")?),
-                l.expected,
-                "{t}"
-            );
-        }
         let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
         let mut incremental = Doc::stock(fs::read(vi.join(MASTER))?)?;
         for (name, t, hash) in [
@@ -136,7 +125,7 @@ mod tests {
             let layout = &layouts[t];
             incremental.insert(t, name, false)?;
             incremental.flush();
-            family::clone(&mut incremental, t, name, false)?;
+            family::clone(&mut incremental, t, name, false, &Default::default())?;
             incremental.registry(
                 layout,
                 name,
@@ -154,6 +143,36 @@ mod tests {
         let compact = Doc::new(doc.data, 68, 0)?;
         let original = Doc::new(incremental.data, 68, 0)?;
         assert!(compact.blocks == original.blocks);
+        Ok(())
+    }
+    /// The game removes these entries by name, so a second copy in another file breaks the first one.
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn model_and_wheel_entries_are_published_once() -> Result<()> {
+        const ENTRIES: [u32; 2] = [0x35113883, 0x06b510a2];
+        const SHARED_ROOT: usize = 68;
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let name = "published_once_gta5";
+        let published = |doc: &Doc, root: usize| -> Vec<u32> {
+            doc.array(&doc.blocks[root].1, 40, 8)
+                .chunks_exact(8)
+                .map(|p| &doc.blocks[loc(q(p, 0)).0])
+                .filter(|(t, row)| ENTRIES.contains(t) && q(row, 8) == h(name))
+                .map(|(t, _)| *t)
+                .collect()
+        };
+        for (t, l) in &layouts() {
+            let stock = fs::read(vi.join(&l.identity))?;
+            let own = vehicle::identity(&vi, l, t, name)?;
+            let changed = (0..stock.len()).filter(|&i| stock[i] != own[i]);
+            assert_eq!(stock.len(), own.len(), "{t}");
+            assert!(changed.into_iter().all(|i| (l.key..l.key + 8).contains(&i)), "{t}");
+            assert!(published(&Doc::new(own, l.root, l.used)?, l.root).is_empty(), "{t}");
+        }
+        let layout = &layouts()["banshee"];
+        let mut shared = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        register(&mut shared, &vi, name, "banshee", layout, false, false, &Default::default())?;
+        assert_eq!(published(&shared, SHARED_ROOT), ENTRIES);
         Ok(())
     }
 }

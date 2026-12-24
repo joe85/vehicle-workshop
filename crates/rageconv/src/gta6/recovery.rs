@@ -644,7 +644,12 @@ fn door_bodies(f: &mut Fragment, surfaces: &[Surface], notes: &mut Vec<String>) 
 
 // Split by shared positions, including seams whose vertices have different
 // normals or UVs. A large assembly and its aerial should not become one box.
-fn islands(faces: &[Face]) -> Vec<Vec<Face>> {
+pub(super) fn islands(faces: &[Face]) -> Vec<Vec<Face>> {
+    island_indices(faces).into_iter().map(|island| island.into_iter().map(|i| faces[i]).collect()).collect()
+}
+
+/// The positions in `faces` of the triangles of each connected piece.
+pub(crate) fn island_indices(faces: &[Face]) -> Vec<Vec<usize>> {
     use std::collections::BTreeMap;
     fn find(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
@@ -664,9 +669,9 @@ fn islands(faces: &[Face]) -> Vec<Vec<Face>> {
             parent[a.max(b)] = a.min(b);
         }
     }
-    let mut groups = BTreeMap::<usize, Vec<Face>>::new();
-    for (i, &face) in faces.iter().enumerate() {
-        groups.entry(find(&mut parent, i)).or_default().push(face);
+    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    for i in 0..faces.len() {
+        groups.entry(find(&mut parent, i)).or_default().push(i);
     }
     groups.into_values().collect()
 }

@@ -141,6 +141,10 @@ pyobj! {
     }
 }
 
+/// Bit 7 of a shader record's draw-bucket byte; the low seven bits are the bucket itself.
+const DRAW_BUCKET_FLAG_SHIFT: u32 = 7;
+const DRAW_BUCKET_MASK: u8 = (1 << DRAW_BUCKET_FLAG_SHIFT) - 1;
+
 pyobj! {
     pub struct ShaderRecord = "ShaderRecord" {
         pub index: i64,
@@ -163,6 +167,26 @@ pyobj! {
         /// V legacy only: gen9 hash (int) -> legacy name it replaced
         pub legacy_param_names: Dict,
     }
+}
+
+impl ShaderRecord {
+    /// The draw-bucket byte as stored in the record: the bucket with its flag bit restored.
+    #[must_use]
+    pub fn encoded_draw_bucket(&self) -> i64 {
+        self.draw_bucket | (self.draw_bucket_flag << DRAW_BUCKET_FLAG_SHIFT)
+    }
+}
+
+#[test]
+fn encoded_draw_bucket_restores_the_flag_bit() {
+    let record = |draw_bucket, draw_bucket_flag| ShaderRecord {
+        draw_bucket,
+        draw_bucket_flag,
+        ..Default::default()
+    };
+    assert_eq!(record(0, 1).encoded_draw_bucket(), 0x80);
+    assert_eq!(record(3, 1).encoded_draw_bucket(), 0x83);
+    assert_eq!(record(3, 0).encoded_draw_bucket(), 3);
 }
 
 impl ShaderRecord {
@@ -431,8 +455,8 @@ pub fn parse_v_legacy_shader(
         buffer_copies: 1,
         textures,
         unknown_18: 0,
-        draw_bucket: (bucket & 0x7F) as i64,
-        draw_bucket_flag: (bucket >> 7) as i64,
+        draw_bucket: (bucket & DRAW_BUCKET_MASK) as i64,
+        draw_bucket_flag: (bucket >> DRAW_BUCKET_FLAG_SHIFT) as i64,
         data_size: dsize as i64,
         render_bucket_mask: mask as i64,
         unknown_28: 0,
@@ -561,8 +585,8 @@ pub fn parse_shader(
         buffer_copies: copies,
         textures,
         unknown_18: u18,
-        draw_bucket: (bucket & 0x7F) as i64,
-        draw_bucket_flag: (bucket >> 7) as i64,
+        draw_bucket: (bucket & DRAW_BUCKET_MASK) as i64,
+        draw_bucket_flag: (bucket >> DRAW_BUCKET_FLAG_SHIFT) as i64,
         data_size: dsize as i64,
         render_bucket_mask: mask as i64,
         unknown_28: u28,

@@ -217,7 +217,7 @@ fn generate(
         {
             return Err(format!("Unexpected flight handling family for {n}").into());
         }
-        let lamps = lights::from_manifest(&ini)?;
+        let lamps = lights::Lamps::from_manifest(&ini)?;
         register(
             &mut d,
             vi,
@@ -270,8 +270,8 @@ fn generate(
                 report["records"][n]["wheel_axles"] = json!(axles);
             }
         }
-        if !lamps.is_empty() {
-            report["records"][n]["lamp_positions"] = json!(lamps);
+        if !lamps.positions.is_empty() {
+            report["records"][n]["lamp_positions"] = json!(lamps.positions);
         }
     }
     if aircraft || !rhd.is_empty() {
