@@ -963,16 +963,11 @@ fn convert_level(
             tex.mips = vec![vec![0; 8]];
         }
     }
-    let mut keys: Vec<(String, u64)> = vec![];
-    for tx in &texs {
-        let n = tx.name.clone().unwrap_or_else(|| "None".into());
-        let k = tx.key64.unwrap_or(0);
-        if let Some(slot) = keys.iter_mut().find(|(x, _)| *x == n) {
-            slot.1 = k;
-        } else {
-            keys.push((n, k));
-        }
-    }
+    // prepare_textures returns one texture per name, so keys cannot collide here.
+    let mut keys: Vec<(String, u64)> = texs
+        .iter()
+        .map(|tx| (tx.name.clone().unwrap_or_else(|| "None".into()), tx.key64.unwrap_or(0)))
+        .collect();
     t_.push(("textures".into(), t.elapsed().as_secs_f64()));
     let t = Instant::now();
     let source = Path::new(yft);
