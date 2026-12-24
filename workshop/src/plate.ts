@@ -1,3 +1,4 @@
+import i18n from "./i18n"
 export type Background={name:string,background:string}
 export type Design=Background&{text:string,layout?:Layout}
 export type PlateChange=Design&{texture:string}
@@ -17,7 +18,7 @@ function surface(){
 
 export async function upload(file:File):Promise<Background>{
   if(!["image/png","image/jpeg"].includes(file.type)||file.size>16*1024*1024)
-    throw new Error("Choose a PNG or JPEG up to 16 MB.")
+    throw new Error(i18n.t("plate.fileError"))
   const image=await createImageBitmap(file)
   const ctx=surface()
   const scale=Math.max(1024/image.width,512/image.height)
@@ -31,7 +32,7 @@ export async function upload(file:File):Promise<Background>{
 const plateFont="700 232px Antonio"
 export async function loadPlateFont(){
   const faces=await document.fonts.load(plateFont)
-  if(!faces.length)throw new Error("Could not load Antonio Bold.")
+  if(!faces.length)throw new Error(i18n.t("plate.fontError"))
 }
 
 export type Layout={size:number,x:number,y:number}

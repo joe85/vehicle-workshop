@@ -1,3 +1,4 @@
+import {useTranslation} from "react-i18next"
 import {useEffect,useRef,useState} from "react"
 import {invoke} from "@tauri-apps/api/core"
 import {Eye,LoaderCircle,Pencil,RectangleEllipsis,RotateCcw,Upload} from "lucide-react"
@@ -6,6 +7,7 @@ import {LayoutControls,LetterBox} from "./PlateLayout"
 import "./customize.css"
 
 export function usePlateEditor(vehicle:string,busy:boolean,queued?:Design|null){
+  const {t}=useTranslation()
   const [support,setSupport]=useState<"checking"|"available"|"missing"|"error">("checking")
   const [attempt,retry]=useState(0)
   const [restore,setRestore]=useState(queued===null)
@@ -34,11 +36,11 @@ export function usePlateEditor(vehicle:string,busy:boolean,queued?:Design|null){
       await loadPlateFont()
       if(!live)return
       if(value?.layout&&![value.layout.size,value.layout.x,value.layout.y].every(Number.isFinite))
-        throw new Error("Invalid saved lettering layout.")
+        throw new Error(t("plate.invalidLayout"))
       const initial=value??{...texas,text:""}
       if(typeof initial.text!=="string"||typeof initial.name!=="string"||
         !(initial.background==="texas"||initial.background?.startsWith("data:image/png;base64,")))
-        throw new Error("Invalid saved plate design.")
+        throw new Error(t("plate.invalidDesign"))
       for(const item of [initial,queued]){
         if(item)setChoices(prev=>prev.some(b=>b.background===item.background)?prev:[...prev,item])
       }
@@ -76,53 +78,53 @@ export function usePlateEditor(vehicle:string,busy:boolean,queued?:Design|null){
     setError("")
   }
   const actions=<>
-    {support==="available"&&<button disabled={busy||pending||!dirty} onClick={reset}><RotateCcw size={16}/>Reset plate</button>}
+    {support==="available"&&<button disabled={busy||pending||!dirty} onClick={reset}><RotateCcw size={16}/>{t("plate.reset")}</button>}
     {applied&&support!=="checking"&&<button disabled={busy||pending} onClick={()=>setRestore(!restore)}>
-      {restore?"Undo restore":"Restore game plates"}
+      {restore?t("plate.undo"):t("plate.restore")}
     </button>}
   </>
   const editorView=<div className="labView customize">
-    <div className="tuneNav" role="group" aria-label="Design categories">
-      <button aria-pressed="true"><RectangleEllipsis size={18}/>License plate</button>
+    <div className="tuneNav" role="group" aria-label={t("plate.categories")}>
+      <button aria-pressed="true"><RectangleEllipsis size={18}/>{t("plate.title")}</button>
     </div>
     {error&&support==="available"&&<div role="alert" className="tuneError">{error}</div>}
-    {restore?<div className="plateRestore">The original game plates will be restored when you apply your changes.</div>:
+    {restore?<div className="plateRestore">{t("plate.restoreNote")}</div>:
     support!=="available"?<div className="plateAvailability" role={support==="error"?"alert":"status"}>
-      {support==="checking"?<><LoaderCircle className="spin" size={28}/>Checking for a license plate…</>:
+      {support==="checking"?<><LoaderCircle className="spin" size={28}/>{t("plate.checking")}</>:
         support==="missing"?<>
           <RectangleEllipsis size={40}/>
-          <h3>This vehicle has no supported license plate.</h3>
-          <p>Workshop can only customize a plate that’s already on the model. You can still tune the handling.</p>
+          <h3>{t("plate.unsupported")}</h3>
+          <p>{t("plate.explain")}</p>
         </>:<>
-          <h3>Workshop couldn’t check the license plate.</h3>
+          <h3>{t("plate.checkError")}</h3>
           <p>{error}</p>
-          <button className="outline" disabled={busy} onClick={()=>retry(n=>n+1)}><RotateCcw size={16}/>Retry</button>
+          <button className="outline" disabled={busy} onClick={()=>retry(n=>n+1)}><RotateCcw size={16}/>{t("plate.retry")}</button>
         </>}
     </div>:
     <div className="plateBody">
       <div className="platePanel">
-        <h3>Plate backgrounds</h3>
+        <h3>{t("plate.backgrounds")}</h3>
         <input ref={file} type="file" hidden accept="image/png,image/jpeg" onChange={e=>{
           const image=e.target.files?.[0]
           e.target.value=""
           if(image)void add(image)
         }}/>
         <button className="plateUpload" disabled={locked} onClick={()=>file.current?.click()}>
-          <Upload size={24}/><strong>Upload custom background<small>PNG or JPG</small></strong>
+          <Upload size={24}/><strong>{t("plate.upload")}<small>{t("plate.formats")}</small></strong>
         </button>
-        <div className="plateList" role="group" aria-label="Plate backgrounds">
+        <div className="plateList" role="group" aria-label={t("plate.backgrounds")}>
           {choices.map((item,i)=><button key={i} disabled={locked} aria-pressed={item.background===draft.background}
-            onClick={()=>choose(item)}><img src={artwork(item)} alt=""/><strong>{item.name}</strong></button>)}
+            onClick={()=>choose(item)}><img src={artwork(item)} alt=""/><strong>{item.background==="texas"?t("plate.texas"):item.name}</strong></button>)}
         </div>
       </div>
       <div className="platePanel">
-        <h3>License plate<span><Eye size={19}/>Live preview</span></h3>
+        <h3>{t("plate.title")}<span><Eye size={19}/>{t("plate.preview")}</span></h3>
         <div className="plateStudio">
         <div className="plateStage">
           <div className="plateFace">
             <img src={artwork(draft)} alt=""/>
             <LetterBox geometry={geometry} locked={locked} change={change}>
-            <input ref={editor} aria-label="License plate lettering" title="Up to 8 letters, digits, spaces or hyphens" autoComplete="off" spellCheck={false}
+            <input ref={editor} aria-label={t("plate.lettering")} title={t("plate.limit")} autoComplete="off" spellCheck={false}
               value={draft.text} disabled={locked} maxLength={8}
               style={{width:geometry.width/10.24+"cqw",transform:`translate(-50%,-50%) scale(${geometry.sx},${geometry.sy})`}}
               onKeyDown={e=>{if(e.key==="Enter")e.currentTarget.blur()}}
@@ -137,7 +139,7 @@ export function usePlateEditor(vehicle:string,busy:boolean,queued?:Design|null){
             </LetterBox>
           </div>
           <button disabled={locked} onClick={()=>editor.current?.focus()}>
-            <Pencil size={16}/>Click to edit · Drag to reposition</button>
+            <Pencil size={16}/>{t("plate.hint")}</button>
         </div>
         <LayoutControls geometry={geometry} locked={locked} change={change}/>
         </div>

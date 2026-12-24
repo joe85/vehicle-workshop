@@ -1,3 +1,4 @@
+import {useTranslation} from "react-i18next"
 import {useRef,type PointerEvent} from "react"
 import {Crosshair,Minus,Plus,RotateCcw} from "lucide-react"
 import {layout,maxSize,minSize,original,sameLayout,type Layout} from "./plate"
@@ -6,15 +7,16 @@ type Geometry=ReturnType<typeof layout>
 type Props={geometry:Geometry,locked:boolean,change:(value:Layout)=>void}
 
 export function LayoutControls({geometry,locked,change}:Props){
+  const {t}=useTranslation()
   const {value,maxX,maxY}=geometry
   function slider(key:keyof Layout,label:string,min:number,max:number){
     return <div className="plateSetting">
       <span>{label}</span>
       <div>
         {key==="size"&&<>
-          <button aria-label="Decrease font size" disabled={value.size<=min} onClick={()=>change({...value,size:value.size-5})}><Minus size={17}/></button>
+          <button aria-label={t("plate.decrease")} disabled={value.size<=min} onClick={()=>change({...value,size:value.size-5})}><Minus size={17}/></button>
           <output>{value.size}%</output>
-          <button aria-label="Increase font size" disabled={value.size>=max} onClick={()=>change({...value,size:value.size+5})}><Plus size={17}/></button>
+          <button aria-label={t("plate.increase")} disabled={value.size>=max} onClick={()=>change({...value,size:value.size+5})}><Plus size={17}/></button>
         </>}
         <input type="range" min={min} max={max} value={value[key]} aria-label={label}
           aria-valuetext={value[key]+"%"} onChange={e=>change({...value,[key]:e.currentTarget.valueAsNumber})}/>
@@ -22,12 +24,12 @@ export function LayoutControls({geometry,locked,change}:Props){
       </div>
     </div>
   }
-  return <fieldset className="plateControls" disabled={locked} aria-label="Lettering layout">
-    {slider("size","Font size",minSize,maxSize)}
-    {slider("x","Horizontal position",-maxX,maxX)}
-    {slider("y","Vertical position",-maxY,maxY)}
-    <button className="plateCenter" onClick={()=>change({...value,x:0,y:0})}><Crosshair size={18}/>Center</button>
-    <button className="plateDefault" disabled={sameLayout(value)} onClick={()=>change(original)}><RotateCcw size={16}/>Reset layout</button>
+  return <fieldset className="plateControls" disabled={locked} aria-label={t("plate.layout")}>
+    {slider("size",t("plate.size"),minSize,maxSize)}
+    {slider("x",t("plate.horizontal"),-maxX,maxX)}
+    {slider("y",t("plate.vertical"),-maxY,maxY)}
+    <button className="plateCenter" onClick={()=>change({...value,x:0,y:0})}><Crosshair size={18}/>{t("plate.center")}</button>
+    <button className="plateDefault" disabled={sameLayout(value)} onClick={()=>change(original)}><RotateCcw size={16}/>{t("plate.resetLayout")}</button>
   </fieldset>
 }
 

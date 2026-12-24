@@ -3,7 +3,7 @@ export type VehicleJob<T> = {
   kind:"Install"|"Handling"|"Handling and design"|"Apply plate"|"Restore plates"
   changes?:T
   execute:()=>Promise<void>
-  failed:(message:string)=>void
+  failed:(message:string,skipped?:VehicleJob<T>["kind"])=>void
 }
 
 // One writer for the shared vehicle registry. Jobs for the same car may depend
@@ -29,7 +29,7 @@ export class VehicleQueue<T>{
       }catch(error){
         const skipped=this.jobs.slice(1).filter(item=>item.name===job.name)
         this.jobs=this.jobs.filter(item=>item.name!==job.name)
-        job.failed(String(error)+(skipped.length?" Skipped the dependent "+skipped[0].kind.toLowerCase()+" job.":""))
+        job.failed(String(error),skipped[0]?.kind)
       }
       changed()
     }
