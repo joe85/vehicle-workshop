@@ -241,6 +241,69 @@ pub(crate) fn bind_colour_texture(
     Ok(())
 }
 
+// GTA V opaque trim can store non-coverage data in diffuse alpha. The
+// single-layer VI pass can discard it like a cutout. Give only that binding
+// an opaque copy, since glass, decals or data maps may share the original.
+pub(crate) fn bind_opaque_trim(
+    source: &crate::ir::Shader,
+    mat: &mut MaterialInstance,
+    namespace: &str,
+    assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>,
+) -> Result<(), String> {
+    if source.draw_bucket != 0
+        || !matches!(source.name.as_deref(), Some(
+            "vehicle_interior" | "vehicle_interior2" | "vehicle_detail" | "vehicle_detail2"
+            | "vehicle_cloth" | "vehicle_cloth2" | "vehicle_mesh"
+        ))
+        || mat.schema.name.as_deref() != Some("standard_vehicle")
+    {
+        return Ok(());
+    }
+    let Some(base) = mat.texture("DiffuseTex")?
+        .and_then(|t| t.get("source_texture")).and_then(Value::as_str)
+        .map(str::to_lowercase) else { return Ok(()) };
+    let Some(tex) = assets.get(&base) else { return Ok(()) };
+    if tex.depth > 1 || tex.mips.is_empty() {
+        return Ok(());
+    }
+    let name = format!("rvc_opaque_{:08x}", joaat(&base));
+    let hash = joaat(&name) as i64;
+    let key = name_hash(&format!("{namespace}/{name}").to_lowercase());
+    if !generated.iter().any(|t| t.name.as_ref() == Some(&name)) {
+        // Only formats with independent alpha bytes. Keep RGB, compression
+        // and all mip levels intact. BC3 uses endpoint 0 for every texel.
+        let (stride, offset, alpha): (usize, usize, &[u8]) = match tex.dxgi_format {
+            28 | 29 | 87 | 91 => (4, 3, &[255]),
+            74 | 75 => (16, 0, &[255; 8]),
+            77 | 78 => (16, 0, &[255, 255, 0, 0, 0, 0, 0, 0]),
+            _ => return Ok(()),
+        };
+        let range = offset..offset + alpha.len();
+        if tex.mips.iter().all(|m| m.chunks_exact(stride).all(|b| &b[range.clone()] == alpha)) {
+            return Ok(());
+        }
+        if assets.contains_key(&name) || assets.values().chain(generated.iter())
+            .any(|t| t.name_hash == Some(hash) || t.key64 == Some(key)) {
+            return Err(format!("Generated opaque trim texture conflicts with {name}"));
+        }
+        let mut copy = tex.clone();
+        copy.name = Some(name.clone());
+        copy.name_hash = Some(hash);
+        copy.key64 = Some(key);
+        for mip in &mut copy.mips {
+            for block in mip.chunks_exact_mut(stride) {
+                block[range.clone()].copy_from_slice(alpha);
+            }
+        }
+        generated.push(copy);
+    }
+    mat.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "opaque trim", Some(hash))?;
+    let slot = mat.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
+    mat.textures[slot].as_mut().ok_or("Missing trim binding")?.set("source_texture", name);
+    Ok(())
+}
+
 // GTA V mesh SpecSampler stores gloss in green. The preview already uses
 // 1 - gloss. Test the same roughness convention for VI single-layer trim.
 // Never reinterpret a shared texture in place or touch the layered shaders.
@@ -479,6 +542,69 @@ pub(crate) fn apply(
 mod tests {
     use super::*;
     use crate::materials::{mapping::ParamAction, registry::ShaderRegistry};
+
+    #[test]
+    fn opaque_trim_keeps_shared_diffuse_and_data_slots_intact() {
+        use crate::ir::Shader;
+        let reg = ShaderRegistry::load().unwrap();
+        let tex = Texture {
+            name: Some("lining".into()), width: 2, height: 2, depth: 1,
+            dxgi_format: 87, mip_count: 2,
+            mips: vec![vec![1,2,3,0, 4,5,6,40, 7,8,9,255, 10,11,12,128], vec![1,2,3,90]],
+            ..Default::default()
+        };
+        let assets = HashMap::from([("lining".into(), tex.clone())]);
+        let mut generated = vec![];
+        let mut original = reg.instantiate("standard_vehicle", Some(3)).unwrap();
+        for slot in ["DiffuseTex", "SpecularTex"] {
+            let i = original.schema.param(slot).unwrap().slot.unwrap() as usize;
+            original.set_texture(slot, Some("0000000000000012"), "test", None).unwrap();
+            original.textures[i].as_mut().unwrap().set("source_texture", "Lining");
+        }
+        let src = |name: &str, draw_bucket| Shader {
+            name: Some(name.into()), draw_bucket, ..Default::default()
+        };
+        for shader in [src("vehicle_vehglass", 0), src("vehicle_decal", 0), src("vehicle_cutout", 0),
+                       src("vehicle_paint1", 0), src("vehicle_detail2", 1)] {
+            let mut mat = original.clone();
+            bind_opaque_trim(&shader, &mut mat, "car", &assets, &mut generated).unwrap();
+            assert_eq!(mat.textures, original.textures);
+        }
+        assert!(generated.is_empty());
+        for shader in ["vehicle_detail2", "vehicle_interior", "vehicle_mesh"] {
+            let mut mat = original.clone();
+            bind_opaque_trim(&src(shader, 0), &mut mat, "car", &assets, &mut generated).unwrap();
+            assert_eq!(generated.len(), 1);
+            assert_eq!(mat.texture("DiffuseTex").unwrap().unwrap().get("source_texture").unwrap().as_str(),
+                generated[0].name.as_deref());
+            assert_eq!(mat.texture("SpecularTex").unwrap(), original.texture("SpecularTex").unwrap());
+        }
+        assert_eq!(assets["lining"].mips, tex.mips);
+        assert_eq!(generated[0].mips, [vec![1,2,3,255, 4,5,6,255, 7,8,9,255, 10,11,12,255], vec![1,2,3,255]]);
+    }
+
+    #[test]
+    fn opaque_trim_preserves_compressed_colour_blocks() {
+        let mut mat = ShaderRegistry::load().unwrap().instantiate("standard_vehicle", Some(3)).unwrap();
+        let src = crate::ir::Shader { name: Some("vehicle_interior2".into()), ..Default::default() };
+        let slot = mat.schema.param("DiffuseTex").unwrap().slot.unwrap() as usize;
+        for format in [74, 75, 77, 78] {
+            let tex = Texture {
+                name: Some("fabric".into()), width: 4, height: 4, depth: 1,
+                dxgi_format: format, mip_count: 1, mips: vec![(0..16).collect()], ..Default::default()
+            };
+            let assets = HashMap::from([("fabric".into(), tex)]);
+            let mut generated = vec![];
+            mat.set_texture("DiffuseTex", Some("0000000000000012"), "test", None).unwrap();
+            mat.textures[slot].as_mut().unwrap().set("source_texture", "fabric");
+            bind_opaque_trim(&src, &mut mat, "car", &assets, &mut generated).unwrap();
+            let out = &generated[0];
+            assert_eq!(out.dxgi_format, format);
+            assert_eq!(out.mips[0][8..], assets["fabric"].mips[0][8..]);
+            let rgba = crate::textures::decode::decode_rgba(&out.mips[0], 4, 4, format).unwrap();
+            assert!(rgba.data.chunks_exact(4).all(|p| p[3] == 255));
+        }
+    }
 
     fn plan(strength: f64, exponent: f64) -> MaterialPlan {
         let mut plan = MaterialPlan {
