@@ -588,6 +588,9 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
 }
 fn preview_fragment(source: &Path) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
+    for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
+        eprintln!("LOD {level}: removed isolated triangle far outside the vehicle");
+    }
     // Match conversion before either renderer computes wheel contact or framing.
     if rageconv::convert::extras::restore_paired_lights(&mut fragment).is_some() {
         eprintln!("Separated coincident rear lights into left and right emitters");
