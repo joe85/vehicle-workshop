@@ -247,9 +247,9 @@ pub(super) fn select(
     let rear_lamps = names.iter().any(|n| rear_lamp(n));
     let mut best = None;
     for (n, d) in layouts {
-        // Blista 2 can spawn with a weathered finish. Keep its layout for
-        // existing packages, but never select it for new conversions.
-        if n == "blista2"
+        // These donors can spawn with a weathered finish. Keep their layouts
+        // available for existing packages only.
+        if matches!(n.as_str(), "blista2" | "asterope2")
             || n == "216cstreamer"
             || (n == "rhino") != tank
             || (n == "apc") != (amphib && !tank)
@@ -308,7 +308,7 @@ pub(super) fn select(
         {
             continue;
         }
-        let cockpit_match = if kind == 1 {
+        let layout_match = if kind == 1 {
             if has("prop_1_fast") != other.contains_key("prop_1_fast") {
                 continue;
             }
@@ -321,6 +321,11 @@ pub(super) fn select(
                 continue;
             };
             exact
+        } else if kind == 0 {
+            // Standard passenger layouts can score higher against heavy trucks
+            // after a sedan is excluded. Prefer car donors to preserve tuning.
+            (source_layout == "LAYOUT_STANDARD" || source_layout.starts_with("LAYOUT_STD_"))
+                && d.group.starts_with("cars_")
         } else {
             false
         };
@@ -362,7 +367,7 @@ pub(super) fn select(
         }
         // Keep the proven tie-break. Preferring a separate-roof-free donor
         // selected a configuration that repeatedly trapped during spawn.
-        let candidate = (cockpit_match, score, n == "banshee", n.clone());
+        let candidate = (layout_match, score, n == "banshee", n.clone());
         if best.as_ref().is_none_or(|b| candidate > *b) {
             best = Some(candidate)
         }
