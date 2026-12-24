@@ -204,3 +204,4 @@ mod tests {
     }
 }
 mod assemblies;
+mod rim_paint;
