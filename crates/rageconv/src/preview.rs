@@ -83,7 +83,9 @@ fn material(
     });
     let rgb =
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
-    let chrome = !paint
+    use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
+    let trim = shared_black_trim(s, assets);
+    let chrome = trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -130,8 +132,7 @@ fn material(
         None
     };
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
-    let black_trim = rageconv::materials::mapping::shared_black_trim(s, assets);
-    let color = if black_trim.is_some() {
+    let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
     } else if paint {
         if overlay.is_none() && paint_layer.is_none() {
@@ -172,7 +173,7 @@ fn material(
         pearl: None,
         gloss: if glass || chrome {
             1.
-        } else if black_trim.is_some() {
+        } else if trim == Some(TrimFinish::Textured) {
             // The fallback renderer has a single gloss value per material.
             decode(&sampler("SpecSampler"))
                 .and_then(|(_, _, pixels)| pixels.get(1).copied())

@@ -1035,6 +1035,19 @@ mod tests {
         assert!(xml.contains(r#"to="p roughness""#));
         assert!(xml.contains(r#"to="p specular_ior_level""#));
 
+        // A polished swatch uses the studio metal, without a second specular layer.
+        assets.get_mut("#31").unwrap().mips[0] = [126, 255, 126, 255].repeat(16);
+        let polished = material(&shader, &assets, &Default::default(), false, None, None);
+        assert_eq!(polished.color, [160., 162., 164.]);
+        let mut xml = Vec::new();
+        surface(&mut xml, dir.path(), 1, &polished, &shader, false, &assets, 0.).unwrap();
+        assert!(String::from_utf8(xml).unwrap().contains(r#"metallic="0.98" roughness="0.16""#));
+        assert!(!dir.path().join("spec1.png").exists());
+        shader.params.push(sampler("BumpSampler", "grain"));
+        let grain = material(&shader, &assets, &Default::default(), false, None, None);
+        assert_eq!(grain.color, [10.; 3]);
+        shader.params.pop();
+
         use rageconv::materials::mapping::shared_black_trim;
         assets.insert("black".into(), texture);
         assert!(shared_black_trim(&shader, &assets).is_none());
