@@ -123,8 +123,11 @@ pub(crate) fn resolve_material_colours(
 ) -> Vec<String> {
     use std::collections::HashSet;
     let mut colours = HashSet::new();
+    let mut glass = HashSet::new();
     for shader in shaders {
         let Some(mat) = shader.material.as_deref() else { continue };
+        // Both exterior and inner glass use this schema; their alpha-bearing diffuse must stay linear.
+        let is_glass = mat.schema.name.as_deref() == Some("standard_vehicle_glass");
         for p in &mat.schema.params {
             if p.kind != "texture" || !p.name.as_deref().is_some_and(colour_slot) {
                 continue;
@@ -133,7 +136,12 @@ pub(crate) fn resolve_material_colours(
             let name = mat.textures.get(slot as usize).and_then(Option::as_ref)
                 .and_then(|t| t.get("source_texture")).and_then(|v| v.as_str());
             if let Some(name) = name.filter(|n| !n.is_empty()) {
-                colours.insert(name.to_lowercase());
+                let key = name.to_lowercase();
+                if is_glass {
+                    glass.insert(key);
+                } else {
+                    colours.insert(key);
+                }
             }
         }
     }
@@ -141,7 +149,7 @@ pub(crate) fn resolve_material_colours(
     for t in textures.iter_mut() {
         let Some(name) = t.name.as_deref() else { continue };
         let key = name.to_lowercase();
-        if !colours.contains(&key) {
+        if !colours.contains(&key) || glass.contains(&key) {
             continue;
         }
         let Ok(plan) = translate::plan(t, Some("color"), Some(true)) else {
@@ -202,6 +210,47 @@ fn colour_slots_relabel_only_the_bound_texture() {
     assert_eq!(report.items.len(), 2);
     assert!(report.items.iter().any(|i| i.severity == "approximation" && i.message.contains("base")));
     assert!(report.items.iter().any(|i| i.severity == "unsupported" && i.message.contains("odd")));
+}
+
+#[test]
+fn glass_colour_slot_keeps_its_linear_texture() {
+    use crate::ir::Shader;
+    use crate::materials::registry::{MaterialInstance, ParamSchema, ShaderSchema};
+    use crate::value::Dict;
+    use std::sync::Arc;
+    let material = |schema: &str, texture: &str| {
+        let mut binding = Dict::new();
+        binding.set("source_texture", texture);
+        Shader {
+            material: Some(Box::new(MaterialInstance {
+                schema: Arc::new(ShaderSchema {
+                    name: Some(schema.into()),
+                    params: vec![ParamSchema {
+                        kind: "texture".into(), name: Some("DiffuseTex".into()), slot: Some(0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                textures: vec![Some(binding)],
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    };
+    let tex = |name: &str| Texture {
+        name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+    };
+    let mut maps = [tex("glass_tex"), tex("lamp_tex")];
+    let mut report = ConversionReport::default();
+    resolve_material_colours(
+        &[
+            material("standard_vehicle_glass", "glass_tex"),
+            material("standard_vehicle_emissive_layer", "lamp_tex"),
+        ],
+        &mut maps, &mut report);
+    assert_eq!(maps[0].dxgi_format, 87, "glass texture must stay linear");
+    assert_eq!(maps[1].dxgi_format, 91, "lamp texture is relabelled to sRGB");
+    assert!(!report.items.iter().any(|i| i.message.contains("glass_tex")));
 }
 
 /// GTA V .ytd -> translated textures ready for embedding (same plan as the external pack path: colour usages
