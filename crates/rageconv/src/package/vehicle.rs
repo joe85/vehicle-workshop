@@ -247,7 +247,10 @@ pub(super) fn select(
     let rear_lamps = names.iter().any(|n| rear_lamp(n));
     let mut best = None;
     for (n, d) in layouts {
-        if n == "216cstreamer"
+        // Blista 2 can spawn with a weathered finish. Keep its layout for
+        // existing packages, but never select it for new conversions.
+        if n == "blista2"
+            || n == "216cstreamer"
             || (n == "rhino") != tank
             || (n == "apc") != (amphib && !tank)
         {
