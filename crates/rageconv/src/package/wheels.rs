@@ -1,5 +1,11 @@
 //! Preserve private wheel resources when regenerating a Workshop collection.
 use super::*;
+use rageconv::convert::wheels::{CYLINDER_SOURCE, DISC_SOURCE};
+
+// Temporary spawn-crash isolation. Keep generation, registration, and
+// reinstalling older packages on the same donor-wheel policy.
+pub(super) const CUSTOM_WHEELS: bool = false;
+
 #[derive(serde::Deserialize)]
 struct Graph {
     blocks: Vec<(u32, usize, usize, Vec<(usize, usize, bool)>)>,
@@ -48,10 +54,147 @@ fn wheel_control_only_changes_drawable_name() {
     assert!(bind_drawable(&mut component, "unknown", "rim_private", true).is_err());
 }
 
+// Front and rear [contact radius, full width] in metres. A stock rim and
+// tyre still need to fit the collision discs in the imported fragment.
+pub(super) type Axles = [[f64; 2]; 2];
+
+fn valid_axles(axles: Axles) -> bool {
+    axles
+        .iter()
+        .all(|&[r, w]| (0.15..=1.).contains(&r) && (0.06..=r * 1.6).contains(&w))
+}
+
+pub(super) fn dimensions(report: &Value) -> Option<Axles> {
+    let wheels = report["wheels"].as_array()?;
+    if wheels.len() != 4 {
+        return None;
+    }
+    let axle = |suffix: &str| {
+        let mut pair = Vec::new();
+        for side in ["l", "r"] {
+            let target = format!("wheel_{side}{suffix}");
+            let w = wheels.iter().find(|w| {
+                w["bone"]
+                    .as_str()
+                    .is_some_and(|b| b.eq_ignore_ascii_case(&target))
+            })?;
+            if !matches!(w["source"].as_str()?, DISC_SOURCE | CYLINDER_SOURCE) {
+                return None;
+            }
+            pair.push([w["radius"].as_f64()?, w["width"].as_f64()?]);
+        }
+        if (0..2).any(|k| (pair[0][k] - pair[1][k]).abs() > 0.01) {
+            return None;
+        }
+        Some([0, 1].map(|k| (pair[0][k] + pair[1][k]) * 0.5))
+    };
+    let axles = [axle("f")?, axle("r")?];
+    valid_axles(axles).then_some(axles)
+}
+
+pub(super) fn from_manifest(ini: &str) -> Result<Option<Axles>> {
+    let Some(value) = ini
+        .lines()
+        .filter_map(|s| s.split_once('='))
+        .find_map(|(k, v)| (k.trim() == "wheel_axles").then_some(v.trim()))
+    else {
+        return Ok(None);
+    };
+    let axles: Axles = serde_json::from_str(value)?;
+    if !valid_axles(axles) {
+        return Err("Invalid wheel axles".into());
+    }
+    Ok(Some(axles))
+}
+
+#[test]
+fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
+    let rows = ["lr", "lf", "rf", "rr"].map(|c| {
+        json!({
+            "bone":format!("wheel_{c}"), "radius":0.312,
+            "width":if c.ends_with('f'){0.21}else{0.24},
+            "source":DISC_SOURCE
+        })
+    });
+    let mut report = json!({"wheels": rows});
+    let axles = dimensions(&report).unwrap();
+    assert_eq!(axles, [[0.312, 0.21], [0.312, 0.24]]);
+    assert_eq!(
+        from_manifest(&format!("wheel_axles = {}", json!(axles)))?,
+        Some(axles)
+    );
+    assert_eq!(from_manifest("format = 1")?, None);
+    assert!(from_manifest("wheel_axles = [[0,0],[1,1]]").is_err());
+    report["wheels"][0]["width"] = json!(0.4);
+    assert!(dimensions(&report).is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires WORKSHOP_REFERENCE_DIR, reads only stock metadata"]
+fn native_fit_round_trips_both_registries() -> Result<()> {
+    let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let mut shared = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let sizes = [[0.312, 0.2332], [0.33, 0.24]];
+    let mut checked = 0;
+    for (t, layout) in layouts()
+        .into_iter()
+        .filter(|(_, l)| l.group.starts_with("cars_"))
+    {
+        let name = format!("{t}_axle_test");
+        let donor = shared.model(&t).unwrap().1.to_vec();
+        shared.insert(&t, &name, false)?;
+        let mut local = Doc::new(
+            fs::read(vi.join(&layout.identity))?,
+            layout.root,
+            layout.used,
+        )?;
+        for doc in [&mut local, &mut shared] {
+            doc.registry(
+                &layout,
+                &name,
+                &fs::read(vi.join(&layout.registry))?,
+                &Default::default(),
+            )?;
+            fit_axles(doc, &name, sizes, None)?;
+            doc.flush();
+            let (_, r) = doc
+                .rows(0x6b510a2, 56)
+                .find(|(_, r)| q(r, 8) == h(&name))
+                .unwrap();
+            let rows = doc.array(r, 16, 28);
+            assert_eq!(rows.len(), 112);
+            for r in rows.chunks_exact(28) {
+                let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
+                assert_eq!(
+                    [8, 4].map(|k| f32::from_bits(u(r, k))),
+                    sizes[axle].map(|v| v as f32)
+                );
+            }
+        }
+        assert_eq!(shared.model(&t).unwrap().1, donor);
+        assert!(Doc::new(local.data, layout.root, 0)?.blocks == local.blocks);
+        checked += 1;
+    }
+    assert!(Doc::new(shared.data, 68, 0)?.blocks == shared.blocks);
+    assert!(checked > 0);
+    eprintln!("Checked {checked} pairs of native wheel registries");
+    Ok(())
+}
+
 fn fit(d: &mut Doc, name: &str, [rim, outer, width]: [f64; 3]) -> Result<()> {
     if !(0. < rim && rim < outer && outer < 5. && 0. < width && width < outer * 2.) {
         return Err("Invalid wheel dimensions".into());
     }
+    fit_axles(d, name, [[outer, width]; 2], Some(rim))
+}
+
+pub(super) fn fit_axles(
+    d: &mut Doc,
+    name: &str,
+    axles: Axles,
+    custom_rim: Option<f64>,
+) -> Result<()> {
     let (_, row) = d
         .rows(0x6b510a2, 56)
         .find(|(_, r)| q(r, 8) == h(name))
@@ -70,9 +213,17 @@ fn fit(d: &mut Doc, name: &str, [rim, outer, width]: [f64; 3]) -> Result<()> {
     {
         return Ok(());
     }
+    let mut ratios = [1.; 2];
     for r in b.chunks_exact_mut(28) {
         let f = |o| f32::from_bits(u(r, o)) as f64;
         let (w, rad) = (f(4), f(8));
+        if !(w > 0. && rad > 0.) {
+            return Err("Invalid donor wheel dimensions".into());
+        }
+        let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
+        let [outer, width] = axles[axle];
+        ratios[axle] = outer / rad;
+        let rim = custom_rim.unwrap_or_else(|| f(16) * ratios[axle]);
         for (k, v) in [
             width,
             outer,
@@ -87,10 +238,19 @@ fn fit(d: &mut Doc, name: &str, [rim, outer, width]: [f64; 3]) -> Result<()> {
             put(r, 4 + 4 * k, (v as f32).to_bits())
         }
     }
-    let (i, r) = d.model(name).ok_or("No model record")?;
+    // Only the shared vehicleinfo has the model with wheelScale fields.
+    let Some((i, r)) = d.model(name) else {
+        return if custom_rim.is_none() {
+            Ok(())
+        } else {
+            Err("No model record".into())
+        };
+    };
     let off = r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize;
-    for k in [392, 396] {
-        put(&mut d.blocks[i].1, off + k, (rim as f32).to_bits())
+    for (k, ratio) in [392, 396].into_iter().zip(ratios) {
+        let b = &mut d.blocks[i].1;
+        let scale = custom_rim.unwrap_or_else(|| f32::from_bits(u(b, off + k)) as f64 * ratio);
+        put(b, off + k, (scale as f32).to_bits())
     }
     Ok(())
 }
@@ -316,7 +476,12 @@ fn reference_drawable_is_opt_in_per_part() {
 
 // Measured pairs replace both group choices. Some native profiles list
 // only one slot even when the group supplies both.
-fn complete_pair(ids: &mut Vec<u32>, seen: [usize; 2], assigned: [u32; 2], measured: bool) -> Result<bool> {
+fn complete_pair(
+    ids: &mut Vec<u32>,
+    seen: [usize; 2],
+    assigned: [u32; 2],
+    measured: bool,
+) -> Result<bool> {
     match seen {
         [0, 0] => return Ok(false),
         [1, 1] => {}

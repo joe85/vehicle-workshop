@@ -8,7 +8,8 @@ permissions:
 
 jobs:
   windows:
-    runs-on: windows-2025
+    # CUDA 12.6 needs the VS 2022 host compiler for Cycles kernels.
+    runs-on: windows-2022
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +28,7 @@ jobs:
         run: |
           git config --global core.longpaths true
           rustup default stable
+          ./tools/cycles/setup_cuda.ps1 -Destination "$env:RUNNER_TEMP/workshop-cuda"
           ./tools/build_workshop.ps1
       - uses: actions/upload-artifact@v4
         with:
@@ -42,6 +44,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - uses: actions/download-artifact@v4
         with:
           name: windows-x64
@@ -56,22 +62,34 @@ jobs:
           sha256sum --check "$zip.sha256"
           unzip -tq "$zip"
           unzip -Z1 "$zip" | tr '\\' '/' > contents.txt
-          for file in vehicle-workshop.exe rageconv.exe cycles/cycles.exe rageconv/materials/data/gta6_materials.json; do
+          for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi rageconv/workshop-vtol.asi cycles/cycles.exe cycles/lib/kernel_sm_89.cubin.zst cycles/lib/kernel_compute_75.ptx.zst rageconv/materials/data/gta6_materials.json; do
             grep -Fx "Vehicle Workshop/$file" contents.txt
           done
           # Workshop displays this section before installing a release. Include
           # direct commits as well as changes submitted through pull requests.
-          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
-          if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$GITHUB_REF_NAME" ]]; then
-            if ! gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME" \
-              --jq '.commits[] | select(.parents | length < 2) | "- " + (.commit.message | split("\n")[0])' > changes.md; then
-              echo "::warning::Could not compare releases. Using the release description."
-              : > changes.md
+          notes="$GITHUB_WORKSPACE/docs/releases/$GITHUB_REF_NAME.md"
+          title="Vehicle Workshop $GITHUB_REF_NAME"
+          if [[ -s "$notes" ]]; then
+            heading=$(head -n 1 "$notes")
+            if [[ "${heading,,}" == "### "*hotfix ]]; then
+              title+=" - ${heading:4}"
+            fi
+            cp "$notes" release.md
+          else
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+            if [[ "$previous" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$previous" != "$GITHUB_REF_NAME" ]]; then
+              if ! gh api "repos/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME" \
+                --jq '.commits[] | select(.parents | length < 2) | "- " + (.commit.message | split("\n")[0])' > changes.md; then
+                echo "::warning::Could not compare releases. Using the release description."
+                : > changes.md
+              fi
+            fi
+            if [[ -s changes.md ]]; then
+              printf "### What's new\n\n" > release.md
+              cat changes.md >> release.md
             fi
           fi
-          if [[ -s changes.md ]]; then
-            printf "### What's new\n\n" > release.md
-            cat changes.md >> release.md
+          if [[ -s release.md ]]; then
             printf "\n### About Vehicle Workshop\n\n" >> release.md
           fi
           cat >> release.md <<'NOTES'
@@ -81,12 +99,12 @@ jobs:
 
           ### Getting started on Windows x64
           1. Download **Vehicle-Workshop-windows-x64.zip** below. Extract the entire folder and run **vehicle-workshop.exe**. Keep both executables and the `cycles` and `rageconv` folders together. This experimental build is unsigned and requires WebView2 and the Microsoft Visual C++ x64 runtime.
-          2. Follow setup to locate VODKA and check VISE. Close the game and launcher before installing VISE. To return later, choose **Settings → Open setup**.
+          2. Follow setup to locate VODKA, VIctory Suspect or Darner and check VISE. Close the game before installing VISE. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. To return later, choose **Settings → Open setup**.
           3. In **Settings → GTA VI game files**, choose your game folder if it was not detected. Confirm that Workshop and your launcher use the same runner.
           4. Drop a trusted ZIP, 7z or RAR onto **Import vehicle**. Include matching files such as `demo.yft` and `demo.ytd`, plus optional `demo_hi.yft` and `demo_mid.yft`. For packs, select the vehicles to import.
-          5. With the game closed, open **All Vehicles**, select a model and choose **Install**. Launch the game normally and use the displayed spawn ID in VISE.
+          5. With the game closed, open **All Vehicles**, select a model and choose **Install**. Launch the game and use the spawn ID in VISE or browse **Extensions & Custom Menus → Vehicle Workshop** with the optional menu installed.
 
           **Uninstall** keeps the package for reuse. **Delete** removes the imported copy, previews and package while preserving the original archive. Conversion quality varies by model. Some vehicles may have incomplete collision or damage effects.
           NOTES
           gh release create "$GITHUB_REF_NAME" "$zip" "$zip.sha256" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Vehicle Workshop $GITHUB_REF_NAME" --notes-file release.md
+            --verify-tag --title "$title" --notes-file release.md

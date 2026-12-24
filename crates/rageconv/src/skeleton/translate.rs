@@ -62,6 +62,65 @@ pub struct TranslatedSkeleton {
 }
 impl NotByte for TranslatedSkeleton {}
 
+impl TranslatedSkeleton {
+    // A reduced source can omit the geometry used to derive controls (e.g.
+    // wipers). In preorder this shifts every subsequent joint. Keep the high
+    // layout and compose the *local* source remap before skinning or physics.
+    pub(crate) fn match_body_layout(&mut self, high: &Self, report: &mut ConversionReport) {
+        let local = &self.skeleton.bones;
+        let full = &high.skeleton.bones;
+        if local.iter().map(|b| &b.name).eq(full.iter().map(|b| &b.name)) {
+            return;
+        }
+        let index: std::collections::HashMap<_, _> = full.iter().enumerate()
+            .map(|(i, b)| (b.name.as_str(), i)).collect();
+        let mut slots = Vec::with_capacity(local.len());
+        for bone in local {
+            let Some(&slot) = index.get(bone.name.as_str()) else {
+                report.add("approximation", SUB, format!("Independent level rig: {} absent in high detail", bone.name));
+                return;
+            };
+            let other = &full[slot];
+            // Never reinterpret an unrelated rig or move a source bind.
+            let parent = if bone.parent < 0 { -1 } else { slots[bone.parent as usize] as i64 };
+            if parent != other.parent || bone.translation != other.translation
+                || bone.rotation != other.rotation || bone.scale != other.scale
+            {
+                report.add("approximation", SUB, format!("Independent level rig: {} bind differs", bone.name));
+                return;
+            }
+            slots.push(slot);
+        }
+        report.add("info", SUB, format!("Matched {} joints to {} high-detail slots", local.len(), full.len()));
+        for i in &mut self.bone_remap {
+            *i = slots[*i];
+        }
+        self.skeleton.clone_from(&high.skeleton);
+        self.joint_limits.clone_from(&high.joint_limits);
+    }
+}
+
+#[test]
+fn reduced_level_keeps_door_and_pane_indices_after_extra_controls() {
+    let bone = |name, parent| ViBone::new(name, 0, 0, parent, [0., 0., 0., 1.], [0.; 3], [1.; 3], 0);
+    let mut high = TranslatedSkeleton::default();
+    high.skeleton.bones = vec![
+        bone("chassis", -1), bone("wiper_arm_lf", 0), bone("door_dside_f", 0), bone("window_lf", 2),
+    ];
+    let mut low = TranslatedSkeleton::default();
+    low.skeleton.bones = vec![bone("chassis", -1), bone("door_dside_f", 0), bone("window_lf", 1)];
+    low.bone_remap = vec![0, 2, 1, 1];
+    let mut report = ConversionReport::default();
+    let mut incompatible = low.clone();
+    incompatible.skeleton.bones[2].parent = 0;
+    let before = incompatible.clone();
+    incompatible.match_body_layout(&high, &mut report);
+    assert_eq!(incompatible, before);
+    low.match_body_layout(&high, &mut report);
+    assert_eq!(low.skeleton, high.skeleton);
+    assert_eq!(low.bone_remap, [0, 3, 2, 2]);
+}
+
 impl ToValue for TranslatedSkeleton {
     fn to_value(&self) -> Value {
         let mut d = Dict::new();
@@ -120,8 +179,58 @@ fn tag_resolution_order(src: &Skeleton) -> Option<Vec<usize>> {
     Some(table.iter().map(|t| t.idx(2).as_int().unwrap() as usize).collect())
 }
 
-fn allclose_one(v: &NdArray, atol: f64) -> bool {
-    v.as_f64_vec().iter().all(|&x| la::isclose(x, 1.0, atol))
+// A folded local transform includes the removed ancestors' scales. Split
+// R * S by column, then let local() reject shear and reflections as usual.
+pub(crate) fn reparent(b: &mut crate::ir::Bone, parent: &M4, world: &M4) -> Result<(), String> {
+    let mut relative = la::matmul4(&la::try_inv4(parent)?, world);
+    let mut scale = [0.0f32; 3];
+    for (j, axis) in scale.iter_mut().enumerate() {
+        let length = la::norm3([relative[0][j], relative[1][j], relative[2][j]]);
+        *axis = length as f32;
+        if !axis.is_normal() {
+            return Err(format!("invalid folded scale for bone {}", b.name));
+        }
+        for row in &mut relative[..3] {
+            row[j] /= length;
+        }
+    }
+    let (t, q) = local(&la::EYE4, &relative)?;
+    b.translation = NdArray::from_f32(vec![3], &t);
+    b.rotation = NdArray::from_f32(vec![4], &q);
+    b.scale = NdArray::from_f32(vec![3], &scale);
+    let after = la::matmul4(parent, &super::vi_skeleton::local_affine(b));
+    if after.iter().flatten().zip(world.iter().flatten()).any(|(&x, &y)| !la::isclose(x, y, 1e-5)) {
+        return Err(format!("folding changed the bind transform of bone {}", b.name));
+    }
+    Ok(())
+}
+
+#[test]
+fn folding_duplicate_parents_preserves_scaled_children_and_rejects_shear() {
+    use crate::ir::Bone;
+    let bone = |name: &str, parent, scale: [f32; 3]| Bone {
+        name: name.into(), parent,
+        translation: NdArray::from_f32(vec![3], &[0.2, 0.3, 0.4]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &scale),
+        ..Default::default()
+    };
+    let mut src = Skeleton { bones: vec![
+        bone("root", -1, [1.; 3]),
+        bone("duplicate", 0, [0.99998474, 0.9999924, 0.99998474]),
+        bone("child", 1, [1.0000153, 1.0000153, 1.]),
+        bone("duplicate", 0, [1.; 3]),
+    ], ..Default::default() };
+    let before = worlds_any(&src.bones).unwrap();
+    let (folded, map) = fold_shadowed_bones(&src, None).unwrap();
+    assert_eq!(folded.bones[map[2]].parent, 0);
+    let after = worlds_any(&folded.bones).unwrap();
+    for (a, b) in before[2].iter().flatten().zip(after[map[2]].iter().flatten()) {
+        assert!((a - b).abs() < 1e-6);
+    }
+    src.bones[1].scale = NdArray::from_f32(vec![3], &[2., 1., 1.]);
+    src.bones[2].rotation = NdArray::from_f32(vec![4], &[0., 0., 0.38268343, 0.9238795]);
+    assert!(fold_shadowed_bones(&src, None).is_err());
 }
 
 fn list_repr(v: &[usize]) -> String {
@@ -192,12 +301,7 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
         let mut b = src.bones[old].clone();
         if b.parent != eff_parent[old] {
             b.parent = eff_parent[old];
-            if !allclose_one(&b.scale, 1e-6) {
-                return Err(format!("cannot reparent scaled bone {} out of a shadowed parent", b.name));
-            }
-            let (t, q) = local(&worlds[pyidx(b.parent)], &worlds[old])?;
-            b.translation = NdArray::from_f32(vec![3], &t);
-            b.rotation = NdArray::from_f32(vec![4], &q);
+            reparent(&mut b, &worlds[pyidx(eff_parent[old])], &worlds[old])?;
             let mut r = Dict::new();
             r.set("from_shadowed", src.bones[pyidx(src.bones[old].parent)].name.clone());
             let mut ex = b.extras.clone();
@@ -252,10 +356,216 @@ pub fn translate_skeleton(src: &Skeleton, joints: Option<&Value>, mut report: Op
         Some(r) => r,
         None => &mut local_report,
     };
-    let (src, fold) = fold_shadowed_bones(src, Some(rep))?;
+    let (mut src, fold) = fold_shadowed_bones(src, Some(rep))?;
+    // Strip stray ASCII controls after duplicate resolution so a damaged name
+    // cannot silently fold into another bone. Derive all VI identifiers from
+    // the cleaned name, keeping the original V tag for joint lookup.
+    for (i, bone) in src.bones.iter_mut().enumerate() {
+        if bone.name.bytes().any(|c| c.is_ascii_control()) {
+            let original = bone.name.clone();
+            bone.name.retain(|c| !c.is_ascii_control());
+            rep.add("approximation", SUB, format!(
+                "bone {i}: removed control characters from {original:?} -> {:?}", bone.name));
+        }
+    }
+    resolve_tag_collisions(&mut src, rep);
     let mut tsk = translate_unique(&src, joints, rep)?;
     tsk.bone_remap = fold.iter().map(|&f| tsk.bone_remap[f]).collect();
     Ok(tsk)
+}
+
+/// Rename bones whose computed VI tag collides. The bone whose stored tag
+/// already equals its computed tag is kept; every other member gets a `_N`
+/// suffix so `translate_unique` can emit unique tags. `Bone.tag` is left
+/// untouched because joint-limit lookup still keys off the source tag.
+fn resolve_tag_collisions(src: &mut Skeleton, report: &mut ConversionReport) {
+    use std::collections::{BTreeSet, HashSet};
+    let computed: Vec<u32> = src.bones.iter()
+        .map(|b| if b.parent < 0 { 0 } else { bone_tag(&b.name) })
+        .collect();
+    let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
+    for (i, &tag) in computed.iter().enumerate() {
+        match groups.iter_mut().find(|(t, _)| *t == tag) {
+            Some((_, idx)) => idx.push(i),
+            None => groups.push((tag, vec![i])),
+        }
+    }
+    let mut used_tags: BTreeSet<u32> = computed.iter().copied().collect();
+    let mut used_names: HashSet<String> = src.bones.iter().map(|b| b.name.to_lowercase()).collect();
+    for (tag, idx) in groups.iter().filter(|g| g.1.len() > 1) {
+        // Same-name groups (created by sanitization) keep translate_unique's collision
+        // error; only distinct names that happen to hash equal are renamed here.
+        let names: Vec<String> = idx.iter().map(|&i| src.bones[i].name.to_lowercase()).collect();
+        if names.iter().enumerate().any(|(a, n)| names[..a].contains(n)) {
+            continue;
+        }
+        let keeper = idx.iter().copied()
+            .find(|&i| src.bones[i].tag as u32 == computed[i])
+            .unwrap_or(idx[0]);
+        let keeper_name = src.bones[keeper].name.clone();
+        for &i in idx {
+            if i == keeper {
+                continue;
+            }
+            let original = src.bones[i].name.clone();
+            let found = (1..=64u32)
+                .map(|n| format!("{original}_{n}"))
+                .map(|cand| { let t = bone_tag(&cand); (cand, t) })
+                .find(|(cand, t)| !used_names.contains(&cand.to_lowercase()) && !used_tags.contains(t));
+            if let Some((cand, new_tag)) = found {
+                used_names.insert(cand.to_lowercase());
+                used_tags.insert(new_tag);
+                src.bones[i].name = cand.clone();
+                report.add("approximation", SUB, format!(
+                    "bone {original} collides with {keeper_name} on ElfHash tag {tag}; renamed to {cand} \
+                     (tag {new_tag})"));
+            }
+        }
+    }
+}
+
+#[test]
+fn bone_controls_are_removed_before_hashing_and_collisions_still_fail() {
+    let bone = |name: &str, parent| crate::ir::Bone {
+        name: name.into(), parent,
+        translation: NdArray::from_f32(vec![3], &[0.; 3]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &[1.; 3]),
+        ..Default::default()
+    };
+    let mut src = Skeleton { bones: vec![bone("root", -1), bone("part\x1f_a", 0)], ..Default::default() };
+    let out = translate_skeleton(&src, None, None).unwrap();
+    assert_eq!(out.skeleton.bones[1].name, "part_a");
+    assert_eq!(out.skeleton.bones[1].tag, bone_tag("part_a") as i64);
+    src.bones.push(bone("part_a", 0));
+    assert!(translate_skeleton(&src, None, None).unwrap_err().contains("tags collide"));
+}
+
+
+#[cfg(test)]
+fn named_bone(name: &str, parent: i64) -> crate::ir::Bone {
+    crate::ir::Bone {
+        name: name.into(),
+        parent,
+        translation: NdArray::from_f32(vec![3], &[0.; 3]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &[1.; 3]),
+        ..Default::default()
+    }
+}
+
+
+
+
+#[test]
+fn collision_keeps_the_standard_bone_and_renames_the_custom_one() {
+    let bone = |name: &str, parent: i64, tag: i64| crate::ir::Bone {
+        name: name.into(), parent, tag,
+        translation: NdArray::from_f32(vec![3], &[0.; 3]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &[1.; 3]),
+        ..Default::default()
+    };
+    let src = Skeleton { bones: vec![
+        bone("chassis", -1, 0),
+        bone("extra_10", 0, 0x74AC),
+        bone("headlight_r", 0, bone_tag("headlight_r") as i64),
+    ], ..Default::default() };
+    let mut report = ConversionReport::default();
+    let out = translate_skeleton(&src, None, Some(&mut report)).unwrap();
+    let headlight = out.skeleton.bones.iter().find(|b| b.name == "headlight_r").unwrap();
+    assert_eq!(headlight.tag, bone_tag("headlight_r") as i64);
+    let renamed = out.skeleton.bones.iter().find(|b| b.name.starts_with("extra_10_")).unwrap();
+    assert_eq!(renamed.tag, bone_tag(&renamed.name) as i64);
+    assert_eq!(renamed.name_hash, joaat(&renamed.name) as i64);
+    let tags: Vec<i64> = out.skeleton.bones.iter().map(|b| b.tag).collect();
+    let unique: std::collections::BTreeSet<i64> = tags.iter().copied().collect();
+    assert_eq!(unique.len(), tags.len());
+    assert!(report.items.iter().any(|i| i.message.contains("extra_10") && i.message.contains("collides")));
+}
+
+#[test]
+fn collision_without_a_conforming_peer_renames_the_later_bone() {
+    let bone = |name: &str, parent: i64, tag: i64| crate::ir::Bone {
+        name: name.into(), parent, tag,
+        translation: NdArray::from_f32(vec![3], &[0.; 3]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &[1.; 3]),
+        ..Default::default()
+    };
+    let collision = bone_tag("headlight_r") as i64;
+    let src = Skeleton { bones: vec![
+        bone("chassis", -1, 0),
+        bone("headlight_r", 0, collision),
+        bone("extra_10", 0, collision),
+    ], ..Default::default() };
+    let out = translate_skeleton(&src, None, None).unwrap();
+    assert!(out.skeleton.bones.iter().any(|b| b.name == "headlight_r"));
+    assert!(out.skeleton.bones.iter().any(|b| b.name.starts_with("extra_10_")));
+}
+
+#[test]
+fn collision_without_a_conforming_member_keeps_the_first_bone() {
+    let bone = |name: &str, parent: i64, tag: i64| crate::ir::Bone {
+        name: name.into(), parent, tag,
+        translation: NdArray::from_f32(vec![3], &[0.; 3]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &[1.; 3]),
+        ..Default::default()
+    };
+    let src = Skeleton { bones: vec![
+        bone("chassis", -1, 0),
+        bone("extra_10", 0, 0x1111),
+        bone("headlight_r", 0, 0x2222),
+    ], ..Default::default() };
+    let mut report = ConversionReport::default();
+    let out = translate_skeleton(&src, None, Some(&mut report)).unwrap();
+    assert!(out.skeleton.bones.iter().any(|b| b.name == "extra_10"));
+    let renamed = out.skeleton.bones.iter().find(|b| b.name.starts_with("headlight_r_")).unwrap();
+    assert_eq!(renamed.tag, bone_tag(&renamed.name) as i64);
+    assert_eq!(renamed.name_hash, joaat(&renamed.name) as i64);
+    let tags: Vec<i64> = out.skeleton.bones.iter().map(|b| b.tag).collect();
+    let unique: std::collections::BTreeSet<i64> = tags.iter().copied().collect();
+    assert_eq!(unique.len(), tags.len());
+    assert!(report.items.iter().any(|i| i.message.contains("headlight_r")
+        && i.message.contains("extra_10") && i.message.contains("collides")));
+}
+
+#[test]
+fn suffix_skips_existing_names_and_tags() {
+    let bone = |name: &str, parent: i64, tag: i64| crate::ir::Bone {
+        name: name.into(), parent, tag,
+        translation: NdArray::from_f32(vec![3], &[0.; 3]),
+        rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+        scale: NdArray::from_f32(vec![3], &[1.; 3]),
+        ..Default::default()
+    };
+    let src = Skeleton { bones: vec![
+        bone("chassis", -1, 0),
+        bone("extra_10", 0, 0x74AC),
+        bone("headlight_r", 0, bone_tag("headlight_r") as i64),
+        bone("extra_10_1", 0, bone_tag("extra_10_1") as i64),
+    ], ..Default::default() };
+    let out = translate_skeleton(&src, None, None).unwrap();
+    assert!(out.skeleton.bones.iter().any(|b| b.name == "extra_10_1"));
+    assert!(out.skeleton.bones.iter().any(|b| b.name == "extra_10_2"));
+    let tags: Vec<i64> = out.skeleton.bones.iter().map(|b| b.tag).collect();
+    let unique: std::collections::BTreeSet<i64> = tags.iter().copied().collect();
+    assert_eq!(unique.len(), tags.len());
+}
+
+#[test]
+fn non_colliding_names_are_unchanged() {
+    let src = Skeleton { bones: vec![
+        named_bone("chassis", -1),
+        named_bone("headlight_r", 0),
+        named_bone("extra_9", 0),
+    ], ..Default::default() };
+    let mut report = ConversionReport::default();
+    let out = translate_skeleton(&src, None, Some(&mut report)).unwrap();
+    let names: Vec<&str> = out.skeleton.bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["chassis", "headlight_r", "extra_9"]);
+    assert!(!report.items.iter().any(|i| i.message.contains("collides")));
 }
 
 fn translate_unique(src: &Skeleton, joints: Option<&Value>, report: &mut ConversionReport)

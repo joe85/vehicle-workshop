@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip"><strong>Download for Windows x64</strong></a>
   · <a href="#getting-started">Getting started</a>
+  · <a href="#tune-a-car">Tune a car</a>
   · <a href="#report-a-problem">Report a problem</a>
   · <a href="#submit-a-pull-request">Submit a pull request</a>
 </p>
@@ -23,11 +24,11 @@
 
 ## Getting started
 
-You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**. Workshop can install VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **VIctory Suspect** or **Darner**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
-2. Run **`vehicle-workshop.exe`**. If Workshop doesn't find VODKA, click **Locate VODKA** and select the folder containing `vodka.exe`. Use the same folder as your regular launcher.
-3. If VISE is missing, close the game and launcher, then click **Download & install VISE**. You can return to this screen through **Settings → Open setup**.
+2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `victory-suspect.exe` or `darner.exe`. Darner is not auto-detected, so select it manually. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
+3. If VISE is missing, close the game, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
 
 ## Check for updates
@@ -40,21 +41,98 @@ If you’re using v0.1.0, [download the latest Windows ZIP](https://github.com/j
 
 ### Apply conversion fixes to existing vehicles
 
-Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if it was built with an older version or has no recorded version. To apply conversion fixes, close the game and launcher, back up your saves and choose **Rebuild and reinstall**. Cancel if you registered the vehicle in-game or are unsure.
+Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if it was built with an older version or has no recorded version. To apply conversion fixes, close the game, back up your saves and choose **Rebuild and reinstall**. Cancel if you registered the vehicle in-game or are unsure.
 
 Workshop checks prepared files when you install a vehicle. If the saved conversion is out of date, Workshop rebuilds it from the original import. Without that import, you can still reinstall the saved package as it is. Import the original archive again to get the latest conversion fixes.
 
 ## Import and install a vehicle
 
+> **Temporary limit of 23 installed vehicles.** A bug causes GTA VI to crash on launch with more than 23 Workshop vehicles. We're working on a fix. Workshop blocks further installs at 23. You can still import, preview and rebuild vehicles. If you already have more than 23 installed, reduce the count to 23 before launching. Only uninstall vehicles you haven't registered in-game.
+
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
 
 ![Import vehicle screen with the archive drop area, Browse files button and installed vehicles](docs/screenshots/import.jpg)
 
-Open **All Vehicles** and select a vehicle to see its gallery. With the game closed, click **Install**. Wait for the green confirmation, then launch the game normally and enter the displayed spawn ID in VISE. For example, the Supra below uses `a80_gta5`.
+Open **All Vehicles** and select a vehicle to see its gallery. Close the game, then click **Install**. You can leave the launcher open. Wait for the green confirmation before launching the game.
 
 ![Supra A80 gallery showing the spawn ID, four preview angles and Install button](docs/screenshots/gallery.jpg)
 
 **Uninstall** keeps the converted package for later. **Delete** permanently removes the imported copy, previews, package and saved name. Your original archive stays intact. If you registered the vehicle in-game, **cancel either action**.
+
+## Tune a car
+
+Open **All Vehicles**, select an imported car and choose **Tune car** next to **Overview**. You can tune a car before its first install or change one you’ve already installed. Workshop needs the original import to rebuild the car.
+
+### Try a different drivetrain
+
+1. In **Powertrain**, find **Front drive bias**. Use the slider or type a value. `0` sends all torque to the rear wheels, `1` sends it all to the front, and `0.5` splits it evenly.
+2. In **Drag race**, select **Original setup** and click **Race** to compare your draft with the car before any tuning. You can also race against your last **Saved setup**, the stock **Donor**, or another imported car.
+3. Use the reset arrow beside the field to undo the edit, or choose **Review changes** to keep going. Switching between **Overview** and **Tune car** keeps your draft. Closing the vehicle window discards unapplied changes.
+
+![Tune car showing the Integra’s front drive bias changed from 1 to 0.5, with a simulated quarter mile of 13.54 seconds versus 16.08 seconds for the original setup](docs/screenshots/tuning.png)
+
+In this example, changing the Integra from front-wheel drive to a 50/50 split cut its **simulated** quarter-mile time from 16.08 to 13.54 seconds. In-game results can differ.
+
+**Replay** shows a separate 1 km run with speed, RPM and gear changes. The lap estimate uses a 2 km test circuit. Steering lock affects the saved car without changing the estimates. Select **How it works** for the simulation assumptions.
+
+### Where the settings come from
+
+**Upgrading from v0.1.2?** Imported suspension settings could cause GTA VI to crash during startup. With the game closed, open an affected car and choose **Rebuild and reinstall** to regenerate the shared handling file. Back up your saves first. Cancel if you registered the car in-game or are unsure.
+
+Workshop keeps the donor’s suspension settings. It ignores suspension values in `handling.meta` and older saved tunes. Other supported edits still apply.
+
+Workshop starts with a stock GTA VI car called the **donor**. It then reads the matching entry in the mod’s `handling.meta`. **Imported** marks values Workshop could translate. **Donor** marks settings supplied by the stock car, including engine torque and inertia. If the mod has no matching handling file, you can still tune the donor settings.
+
+Expand **Handling source** to see the donor, how many values came from the import and which fields Workshop skipped. GTA V gear counts, clutch settings, drive force and top speed do not transfer directly. Your edits take priority over both sources. Edited sliders show **Tuned**.
+
+| Tab | What you can adjust |
+| --- | --- |
+| Powertrain | Front drive bias, engine torque, engine inertia and air resistance |
+| Transmission | Forward gear count, individual gear ratios and reverse |
+| Grip | Steering lock, traction bias and low-speed grip loss |
+| Brakes | Brake force, front brake bias and handbrake force |
+| Body | Mass, center of mass, rotational inertia and oil volume |
+
+**Transmission** starts with the donor’s gearbox. Choose 1–10 forward gears and enter progressively lower ratios from first to last. Reverse takes a negative value. Workshop suggests ratios for added gears. Raising a gear’s ratio gives more pull and a lower speed at redline. The redline estimates use the donor’s original top gear and gearbox speed. Workshop leaves the game’s final drive setting unchanged.
+
+### Apply or reset a tune
+
+Choose **Review changes** to see the old and new values. Select a row to edit it again.
+
+- **Apply and rebuild** saves the tune and prepares an uninstalled car. Choose **Install** when you’re ready to use it.
+- **Apply and reinstall** replaces the installed car. Close the game first and back up your saves. **Cancel if you registered the car in-game or you’re unsure.**
+
+Workshop saves the tune alongside the import and leaves the original XML intact. **Reset to donor** in **Transmission** restores only the gearbox. **Reset all** restores the original mix of imported and donor settings. Review and apply the reset to replace a saved tune. Deleting the import also deletes its tune.
+
+## Spawn a vehicle in VISE
+
+### Spawn by name
+
+You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.
+
+### Spawn with the optional Workshop menu
+
+**One-time setup** requires VISE with the VISE menu. **Settings → Runner and VISE** checks for updates when you open Settings. Close GTA VI and choose **Upgrade** to install a newer stable release. Workshop verifies the Windows runner bundle against GitHub’s SHA-256 digest and keeps your menu selection. If Workshop can’t identify your installation, use the [official VISE installer](https://github.com/letilav0/VISE/releases/latest).
+
+1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
+2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
+3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
+
+Turn on **Spawn inside** before spawning to start in the driver's or pilot's seat. It defaults to off each session. Leave plenty of space for large aircraft. If Workshop can't confirm entry, check the **Spawn** line before trying again.
+
+Choose **Refresh vehicles** to rescan the list.
+
+![VISE Vehicle Workshop menu with gc_01integ_gta5 selected and a preview of the white Integra Type R](docs/screenshots/vise-vehicle-workshop.png)
+
+See the [menu guide](plugins/vehicle_browser/README.md) for manual installation, controls and build instructions.
+
+### Fly a VTOL aircraft
+
+Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
+
+Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. To install it separately or update an existing copy, close the game, then choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
+
+In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 
 ## Report a problem
 
@@ -64,7 +142,7 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - What went wrong
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
-- Your VODKA version
+- Your runner and version (VODKA, VIctory Suspect or Darner)
 
 ## Submit a pull request
 

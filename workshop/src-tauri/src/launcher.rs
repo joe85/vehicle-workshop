@@ -8,6 +8,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "../../../shared/vehicle_limit.rs"]
+pub mod vehicle_limit;
+
+pub const SUSPECT_EXE: &str = "victory-suspect.exe";
+pub const DARNER_EXE: &str = "darner.exe";
+
 fn invalid(msg: &str) -> Error {
     Error::new(ErrorKind::InvalidData, msg)
 }
@@ -26,14 +32,40 @@ pub fn detect() -> io::Result<PathBuf> {
     let config =
         PathBuf::from(std::env::var_os("APPDATA").ok_or_else(|| invalid("Missing APPDATA"))?)
             .join("app.skuza.vodka/launcher-config.json");
-    resolve(&config)
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    resolve(&config, local.as_deref())
 }
-fn resolve(config: &Path) -> io::Result<PathBuf> {
+
+fn suspect_runner(home: &Path) -> io::Result<PathBuf> {
+    let doc = json(&home.join("launcher/config.json"))?;
+    let tag = doc["selected"]
+        .as_str()
+        .filter(|s| {
+            s.starts_with('v')
+                && s.len() <= 64
+                && !s.contains("..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        })
+        .ok_or_else(|| invalid("Select a version in the VIctory Suspect launcher."))?;
+    let runner = home.join("versions").join(tag);
+    if !runner.is_absolute() || !runner.join(SUSPECT_EXE).is_file() {
+        return Err(invalid("VIctory Suspect runner missing."));
+    }
+    Ok(runner)
+}
+
+fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
     if config
         .with_extension("json.before-launch-vise-cars")
         .try_exists()?
     {
         return Err(invalid("Finish the temporary VISE launcher session first."));
+    }
+    // Never switch an existing VODKA installation to another runner on a config error.
+    if !config.try_exists()? {
+        let local = local.ok_or_else(|| invalid("Missing LOCALAPPDATA"))?;
+        return suspect_runner(&local.join("VIctorySuspect"));
     }
     let doc = json(config)?;
     let exe = PathBuf::from(
@@ -55,7 +87,7 @@ pub fn vehicles(runner: &Path) -> io::Result<PathBuf> {
     }
     Ok(runner.join("mods/stream/vehicles"))
 }
-fn plain(p: &Path) -> io::Result<()> {
+pub(super) fn plain(p: &Path) -> io::Result<()> {
     let m = fs::symlink_metadata(p)?;
     #[cfg(windows)]
     {
@@ -120,17 +152,33 @@ fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
 }
 const MASTER: &str = "stream/rvr_generated/lights_and_vehicleinfo.zmt";
 const REPORT: &str = "stream/rvr_generated/rvr-generated.txt";
+const VEHICLE_LAYOUTS: &str = "stream/rvr_generated/vw_layout_tj80oia.zmt";
+const VEHICLE_ENTRIES: &str = "stream/rvr_generated/vw_entry_w3imx9a.zmt";
 const HANDLING: &str = "platform/data/vehiclehandling.zmt";
 fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     for d in ["stream", "stream/vehicles", "stream/rvr_generated"] {
         plain(&src.join(d))?;
         fs::create_dir(tmp.join(d))?;
     }
-    for f in [REPORT, MASTER] {
-        copy_file(&src.join(f), &tmp.join(f))?;
-    }
+    copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
+    let names = info["addons"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| invalid("Missing vehicle list"))?;
+    vehicle_limit::check_install(0, names.len()).map_err(|msg| invalid(&msg))?;
+    copy_file(&src.join(MASTER), &tmp.join(MASTER))?;
     check(&tmp.join(MASTER), &info["sha256"])?;
+    if let Some(sum) = info.get("layout_stream_sha256") {
+        copy_file(&src.join(VEHICLE_LAYOUTS), &tmp.join(VEHICLE_LAYOUTS))?;
+        check(&tmp.join(VEHICLE_LAYOUTS), sum)?;
+        if let Some(entries) = info.get("entry_stream_sha256") {
+            copy_file(&src.join(VEHICLE_ENTRIES), &tmp.join(VEHICLE_ENTRIES))?;
+            check(&tmp.join(VEHICLE_ENTRIES), entries)?;
+        }
+    } else if info.get("transport_sha256").is_some() {
+        return Err(invalid("Rebuild the aircraft in Workshop before migrating its legacy layout."));
+    }
     if info.get("vtol").is_some() {
         plain(&src.join("platform"))?;
         plain(&src.join("platform/data"))?;
@@ -138,10 +186,6 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         copy_file(&src.join(HANDLING), &tmp.join(HANDLING))?;
         check(&tmp.join(HANDLING), &info["vtol"]["sha256"])?;
     }
-    let names = info["addons"]
-        .as_array()
-        .filter(|a| !a.is_empty())
-        .ok_or_else(|| invalid("Missing vehicle list"))?;
     for id in names {
         let name = id
             .as_str()
@@ -266,7 +310,14 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
     }
     install_selected(src, root)
 }
-pub fn closed() -> io::Result<()> {
+#[cfg(any(windows, test))]
+fn runner_process(name: &str) -> bool {
+    ["vodka.exe", SUSPECT_EXE, DARNER_EXE]
+        .iter()
+        .any(|exe| name.eq_ignore_ascii_case(exe))
+}
+
+pub fn ensure_game_closed() -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -280,24 +331,17 @@ pub fn closed() -> io::Result<()> {
         .creation_flags(0x08000000)
         .output()?;
         if !list.status.success()
-            || String::from_utf8_lossy(&list.stdout).lines().any(|l| {
-                matches!(
-                    l.split('"')
-                        .nth(1)
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "vodka.exe" | "vodka-launcher.exe"
-                )
-            })
+            || String::from_utf8_lossy(&list.stdout)
+                .lines()
+                .any(|l| runner_process(l.split('"').nth(1).unwrap_or("")))
         {
-            return Err(invalid("Close the game and launcher before installing."));
+            return Err(invalid("Close the game before continuing."));
         }
     }
     Ok(())
 }
 pub fn install_selected(src: &Path, root: &Path) -> io::Result<usize> {
-    closed()?;
+    ensure_game_closed()?;
     publish(src, root)
 }
 fn publish(src: &Path, root: &Path) -> io::Result<usize> {
@@ -349,10 +393,48 @@ mod tests {
             serde_json::json!({"paths":{"larpExe":p.join("vodka.exe")}}).to_string(),
         )
         .unwrap();
-        assert_eq!(resolve(&c).unwrap(), p);
+        assert_eq!(resolve(&c, None).unwrap(), p);
         fs::write(c.with_extension("json.before-launch-vise-cars"), "").unwrap();
-        assert!(resolve(&c).is_err());
+        assert!(resolve(&c, None).is_err());
     }
+    #[test]
+    fn detects_only_the_selected_suspect_engine() {
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path();
+        let vodka = local.join("launcher-config.json");
+        let home = local.join("VIctorySuspect");
+        let selected = home.join("versions/v1.0.1-local");
+        fs::create_dir_all(&selected).unwrap();
+        fs::create_dir(home.join("launcher")).unwrap();
+        let config = home.join("launcher/config.json");
+        fs::write(&config, r#"{"selected":"v1.0.1-local"}"#).unwrap();
+        fs::write(selected.join("VIctory-Suspect-Launcher.exe"), "").unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::write(selected.join("victory-suspect.exe"), "").unwrap();
+        assert_eq!(resolve(&vodka, Some(local)).unwrap(), selected);
+        fs::write(&vodka, "{}").unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::remove_file(&vodka).unwrap();
+        fs::write(&config, r#"{"selected":"v2.0"}"#).unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::write(&config, r#"{"selected":"v1.0.1-local/../v1.0.1-local"}"#).unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+    }
+
+    #[test]
+    fn only_game_runners_block_installation() {
+        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe"] {
+            assert!(runner_process(name), "{name}");
+        }
+        for name in [
+            "vodka-launcher.exe",
+            "VIctory-Suspect-Launcher.exe",
+            "victory-suspect-helper.exe",
+        ] {
+            assert!(!runner_process(name), "{name}");
+        }
+    }
+
     #[test]
     fn protects_existing_stream() {
         let t = tempfile::tempdir().unwrap();
@@ -364,6 +446,21 @@ mod tests {
             .to_string()
             .contains("Existing stream"));
         assert_eq!(fs::read(p.join("keep")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn rejects_oversized_collection_before_copying_resources() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source");
+        let root = temp.path().join("runner/mods/stream/vehicles");
+        fs::create_dir(temp.path().join("runner")).unwrap();
+        fs::create_dir_all(src.join("stream/vehicles")).unwrap();
+        fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
+        let names: Vec<_> = (0..24).map(|i| format!("demo{i}")).collect();
+        fs::write(src.join(REPORT), serde_json::json!({"addons":names}).to_string()).unwrap();
+        assert_eq!(publish(&src, &root).unwrap_err().to_string(), vehicle_limit::warning());
+        assert!(!root.parent().unwrap().join("rvr_generated").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     }
 
     #[test]
@@ -381,9 +478,11 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
+        fs::write(src.join(VEHICLE_LAYOUTS), b"demo").unwrap();
+        fs::write(src.join(VEHICLE_ENTRIES), b"demo").unwrap();
         fs::write(
             src.join(REPORT),
-            serde_json::json!({"addons":["demo"],"sha256":sum}).to_string(),
+            serde_json::json!({"addons":["demo"],"sha256":sum,"layout_stream_sha256":sum,"entry_stream_sha256":sum}).to_string(),
         )
         .unwrap();
         let mut ini = String::from(
@@ -401,7 +500,14 @@ mod tests {
             .contains("Checksum"));
         assert!(!root.join("demo").exists());
         fs::write(model.join("addon/demo.zft"), b"demo").unwrap();
+        fs::write(src.join(VEHICLE_LAYOUTS), b"damaged").unwrap();
+        assert!(publish(&src, &root).is_err());
+        assert!(!root.join("demo").exists());
+        fs::write(src.join(VEHICLE_LAYOUTS), b"demo").unwrap();
         assert_eq!(publish(&src, &root).unwrap(), 1);
+        for file in [VEHICLE_LAYOUTS, VEHICLE_ENTRIES] {
+            assert_eq!(fs::read(temp.path().join("runner/mods").join(file)).unwrap(), b"demo");
+        }
         assert!(root.join("demo/addon/demo.zft").is_file());
         assert!(root
             .parent()

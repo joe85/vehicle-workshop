@@ -1,4 +1,10 @@
 {
+ "transport_metadata.rpf": [
+  "packs",
+  145006592,
+  505552,
+  "1c712fd1c445cf74dbd422274312d872f0d35498af9ae2212e82fa1cbec6ac0e"
+ ],
  "lights_and_vehicleinfo.zmt": [
   "packs",
   177422352,
@@ -232,6 +238,30 @@
   194289680,
   17840,
   "4ea92e51867f140509deb7c0eeded2b7b7dc12998429d6335b4070cd772bf79f"
+ ],
+ "native/motorbikes/nimbe.zft": [
+  "levels",
+  71783690256,
+  361600,
+  "45f5675888a479c9d1cb344f55a6a8825d367e32f88a59debf81e080db1f0174"
+ ],
+ "native/motorbikes/hash_d518e4a9d53cd146.zmt": [
+  "levels",
+  71794786304,
+  43920,
+  "53fe4c7f7471d69aff393759b66df74712399415f7aade55371726bb12c54d6f"
+ ],
+ "native/metadata/hash_c67b1a4ef78ad18c.zmt": [
+  "packs",
+  189255696,
+  44960,
+  "0a43cd14c22c7c44cba135abeb587a0472dc3c06e3b9432181f2ef0b107ed91f"
+ ],
+ "native/metadata/hash_930bd9edeb6a8fd9.zmt": [
+  "packs",
+  189202448,
+  17840,
+  "1c623e26831546c1a2cc152894d5bd6f4ff92e2a3cee125bdd5d963b4db23d3e"
  ],
  "native/motorbikes/double.zft": [
   "levels",

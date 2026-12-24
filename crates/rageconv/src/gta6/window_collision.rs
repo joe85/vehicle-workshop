@@ -349,21 +349,40 @@ pub(super) fn glass_records(raw: &[u8], child_count: usize) -> Option<Vec<(usize
     (pos == raw.len()).then_some(records)
 }
 
+// Empty 1x1 exporter placeholders have neither a projection nor a shatter map.
+pub(super) fn empty_glass_record(record: &[u8]) -> bool {
+    record[72..78] == [1, 0, 1, 0, 0, 0] && record[..48].iter().all(|&v| v == 0)
+}
+
 pub(super) fn remap_glass(
     raw: &[u8],
     children: &[usize],
     geometry: impl Fn(usize, u16) -> Option<u16>,
 ) -> Option<Vec<u8>> {
     let source = glass_records(raw, children.len())?;
-    let mut out = raw[..16 + 8 * source.len().next_multiple_of(2)].to_vec();
+    let original_count = source.len();
     let mut records = Vec::with_capacity(source.len());
     for (old, draw, bytes) in source {
         let child = children[old];
-        records.push((u16::try_from(child).ok()?, geometry(child, draw)?, bytes));
+        let Some(target) = geometry(child, draw) else {
+            // Some exporters point dummy entries at body paint. Keep the valid
+            // panes, but never silently drop a real damage map.
+            if empty_glass_record(bytes) {
+                continue;
+            }
+            return None;
+        };
+        records.push((u16::try_from(child).ok()?, target, bytes));
     }
     records.sort_by_key(|r| r.0);
-    if records.windows(2).any(|w| w[0].0 == w[1].0) {
+    if records.is_empty() || records.windows(2).any(|w| w[0].0 == w[1].0) {
         return None;
+    }
+    let header_len = 16 + 8 * records.len().next_multiple_of(2);
+    let mut out = raw[..header_len].to_vec();
+    if records.len() != original_count {
+        out[6..8].copy_from_slice(&(records.len() as u16).to_le_bytes());
+        out[12..].fill(0);
     }
     for (i, (child, geom, bytes)) in records.into_iter().enumerate() {
         let entry = 12 + 8 * i;
@@ -374,6 +393,8 @@ pub(super) fn remap_glass(
         out[start + 68..start + 70].copy_from_slice(&child.to_le_bytes());
         out[start + 70..start + 72].copy_from_slice(&geom.to_le_bytes());
     }
+    let size = u32::try_from(out.len()).ok()?;
+    out[8..12].copy_from_slice(&size.to_le_bytes());
     Some(out)
 }
 
@@ -400,20 +421,35 @@ mod glass_tests {
         assert_eq!(&out[212..216], &[14, 0, 128, 0]);
         assert_eq!(&out[256..260], b"data");
         assert!(remap_glass(&b, &[14, 4], |_, _| None).is_none());
+        // An unresolvable empty entry must not erase its neighbour's map.
+        b[160 + 72..160 + 78].copy_from_slice(&[1, 0, 1, 0, 0, 0]);
+        let partial = remap_glass(&b, &[1, 0], |child, _| (child == 1).then_some(9)).unwrap();
+        let rows = super::glass_records(&partial, 2).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].0, rows[0].1), (1, 9));
+        assert_eq!(&rows[0].2[112..116], b"data");
+        assert!(remap_glass(&b, &[1, 0], |child, _| (child == 0).then_some(9)).is_none());
         b[32 + 68] = 1;
         assert!(remap_glass(&b, &[14, 4], |_, g| Some(g)).is_none());
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct WindowMover {
+    pub name: String,
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
 // Registration can supply absolute animation coordinates relative to the
-// door. Rebase only our synthetic mover; the pane retains its source bind.
+// door. Preserve the closed pane position when rebasing the synthetic mover.
 pub(super) fn align_movers(
     sk: &mut crate::ir::Skeleton,
-    targets: &[(String, [f32; 3])],
+    targets: &[WindowMover],
     report: &mut ConversionReport,
 ) -> Result<(), String> {
     use crate::skeleton::derive::{local, set_local};
-    for (name, t) in targets {
+    for WindowMover { name, translation: t, rotation: q } in targets {
         let Some(pane) = name.strip_suffix("_mover") else {
             continue;
         };
@@ -437,27 +473,42 @@ pub(super) fn align_movers(
         };
         if kids.next().is_some()
             || !child.name.eq_ignore_ascii_case(pane)
-            || !t.iter().all(|x| x.is_finite())
+            || !t.iter().chain(q).all(|x| x.is_finite())
+            || (q.iter().map(|x| x * x).sum::<f32>() - 1.).abs() > 1e-4
         {
             continue;
         }
         let before = worlds_any(&sk.bones)?[wi];
-        sk.bones[mi].translation = NdArray::from_f32(vec![3], t);
+        // Native rigs put the translation channels on the mover alone.
+        // Some sources carry a rotated, independently sliding window instead.
+        const TRANSLATE: i64 = 0x70;
+        let sliding_leaf = child.flags & TRANSLATE != 0
+            && !sk.bones.iter().any(|b| b.parent == wi as i64);
+        set_local(&mut sk.bones[mi], *t, *q);
         let mover = worlds_any(&sk.bones)?[mi];
-        // This derived control moved in bind space. Its child stays in
-        // place, so only the control needs a new inverse.
+        // Recompute the inverse for every changed bind frame.
         sk.bones[mi].inverse_bind = Some(NdArray::from_f64(
             vec![4, 4], &la::try_inv4(&mover)?.concat(),
         ));
         let (offset, rotation) = local(&mover, &before)?;
-        set_local(&mut sk.bones[wi], offset, rotation);
+        if sliding_leaf {
+            // Use the mover's axes for runtime travel. The vertices and
+            // damage projection are in model space. Rebinding the leaf
+            // keeps the same closed mesh without rotating any descendants.
+            sk.bones[wi].flags &= !TRANSLATE;
+            set_local(&mut sk.bones[wi], offset, [0., 0., 0., 1.]);
+        } else {
+            set_local(&mut sk.bones[wi], offset, rotation);
+        }
         let after = worlds_any(&sk.bones)?[wi];
-        if before
-            .iter()
-            .flatten()
-            .zip(after.iter().flatten())
-            .any(|(a, b)| (a - b).abs() > 1e-5)
-        {
+        if sliding_leaf {
+            sk.bones[wi].inverse_bind = Some(NdArray::from_f64(
+                vec![4, 4], &la::try_inv4(&after)?.concat(),
+            ));
+            report.add("info", "skeleton", format!("Rebound sliding {pane} to {name} axes"));
+        }
+        let first_column = if sliding_leaf { 3 } else { 0 };
+        if (0..3).any(|i| (first_column..4).any(|j| (before[i][j] - after[i][j]).abs() > 1e-5)) {
             return Err(format!("Changed closed bind frame for {pane}"));
         }
         report.add(
@@ -526,7 +577,7 @@ pub(super) fn quarter_windows(src: &Fragment) -> Option<Fragment> {
             .find(|w| w.get("item_id").and_then(Value::as_int) == Some(ci as i128))?;
         let start = usize::try_from(w.get("offset_in_block")?.as_int()?).ok()?;
         let rec = raw.get(start..start + 112)?;
-        if rec[72..78] != [1, 0, 1, 0, 0, 0] || rec[..48].iter().any(|&v| v != 0) {
+        if !empty_glass_record(rec) {
             return None;
         }
         let gi = u16::from_le_bytes([rec[70], rec[71]]) as usize;
@@ -740,8 +791,7 @@ mod movement_tests {
     use super::*;
     use crate::ir::{Bone, Skeleton};
 
-    #[test]
-    fn rebased_mover_keeps_glass_at_seal() {
+    fn rotated_window() -> Skeleton {
         let bone = |name: &str, parent: i64, t: [f32; 3]| Bone {
             name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
             scale: NdArray::from_f32(vec![3], &[1.;3]),
@@ -757,14 +807,56 @@ mod movement_tests {
         let mut derived = Dict::new();
         derived.set("role", "window_mover");
         rig.bones[1].extras.set("derived", Value::Dict(derived));
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        rig.bones[1].rotation = NdArray::from_f32(vec![4], &[s, 0., 0., s]);
+        rig.bones[2].translation = NdArray::from_f32(vec![3], &[0.1, -0.2, 0.04]);
+        rig
+    }
+
+    #[test]
+    fn sliding_leaf_uses_mover_axes_and_keeps_closed_mesh() {
+        let mut rig = rotated_window();
+        rig.bones[1].flags = 0x77;
+        rig.bones[2].flags = 0x77;
+        let before = worlds_any(&rig.bones).unwrap();
+        let target = WindowMover {
+            name: "window_lf_mover".into(),
+            translation: [0.11, -0.97, 0.53],
+            rotation: [0., 0., 0., 1.],
+        };
+        align_movers(&mut rig, &[target], &mut ConversionReport::default()).unwrap();
+        let after = worlds_any(&rig.bones).unwrap();
+        assert_eq!(rig.bones[1].flags, 0x77);
+        assert_eq!(rig.bones[2].flags, 0x07);
+        let inverse = m4_of_nd(rig.bones[2].inverse_bind.as_ref().unwrap());
+        let skin = la::matmul4(&after[2], &inverse);
+        for i in 0..3 {
+            assert!((before[2][i][3] - after[2][i][3]).abs() < 1e-6);
+            assert_eq!(&after[1][i][..3], &after[2][i][..3]);
+            for j in 0..4 {
+                assert!((skin[i][j] - la::EYE4[i][j]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn rebased_mover_keeps_glass_at_seal() {
+        let mut rig = rotated_window();
         let original = worlds_any(&rig.bones).unwrap();
-        let target = [0.11,-0.97,0.53];
-        align_movers(&mut rig, &[("window_lf_mover".into(), target)], &mut ConversionReport::default()).unwrap();
-        assert_eq!(rig.bones[1].translation.to_f32(),target);
+        let target = WindowMover {
+            name: "window_lf_mover".into(),
+            translation: [0.11, -0.97, 0.53],
+            rotation: [0., 0., 0.001, 0.9999995],
+        };
+        align_movers(&mut rig, std::slice::from_ref(&target), &mut ConversionReport::default()).unwrap();
+        assert_eq!(rig.bones[1].translation.to_f32(), target.translation);
+        assert_eq!(rig.bones[1].rotation.to_f32(), target.rotation);
         let actual = worlds_any(&rig.bones).unwrap();
         let bind = m4_of_nd(rig.bones[1].inverse_bind.as_ref().unwrap());
         assert_eq!(bind, la::try_inv4(&actual[1]).unwrap());
-        for i in 0..3 {assert!((original[2][i][3]-actual[2][i][3]).abs()<1e-6);}
+        for (a, b) in original[2].iter().flatten().zip(actual[2].iter().flatten()) {
+            assert!((a - b).abs() < 1e-6);
+        }
     }
 
     #[test]

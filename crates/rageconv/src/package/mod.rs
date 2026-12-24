@@ -1,7 +1,9 @@
 mod document;
 mod handling;
+mod transport;
 mod identity;
 mod install;
+mod lights;
 mod vehicle;
 mod wheels;
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
@@ -71,22 +73,31 @@ fn register(
     d: &Layout,
     private: bool,
     private_family: bool,
+    lamps: &lights::Positions,
 ) -> Result<()> {
     doc.insert(t, name, private)?;
     family::clone(doc, t, name, private_family)?;
-    doc.registry(d, name, &fs::read(vi.join(&d.registry))?);
-    Ok(())
+    doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|s| s == "isolate-identity") {
         return identity::run(&args[1..]);
     }
-    let [root, lib, name, action, vi] = args else {
+    let [root, lib, name, action, vi, extra @ ..] = args else {
         return Err("Expected root, library, name, action and reference folder".into());
     };
     let vi = Path::new(vi);
     let layouts = layouts();
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts)
+    let tune = match extra {
+        [] => None,
+        [flag, values] if flag == "--tune" && matches!(action.as_str(), "prepare" | "rebuild") => {
+            let tune = serde_json::from_str(values)?;
+            handling::tuning::validate(&tune)?;
+            Some(tune)
+        }
+        _ => return Err("Invalid tuning arguments".into()),
+    };
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref())
 }
 #[cfg(test)]
 mod tests {
@@ -104,6 +115,7 @@ mod tests {
             );
         }
         let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        let mut incremental = Doc::stock(fs::read(vi.join(MASTER))?)?;
         for (name, t, hash) in [
             (
                 "wv_sample_gta5",
@@ -116,14 +128,32 @@ mod tests {
                 "788D5D98A03605C049A461B2037482353A51BA56EA01C92EBBD37FDEA9E8A0EB",
             ),
         ] {
-            register(&mut doc, &vi, name, t, &layouts[t], false, false)?;
+            register(&mut doc, &vi, name, t, &layouts[t], false, false, &Default::default())?;
             let report = family_graph::Graph::new(&doc)?.check(name, t)?;
             assert_eq!(report["components"], 1);
+            // Reproduce the original serialization schedule for the pinned
+            // hashes. The compact image must publish exactly the same blocks.
+            let layout = &layouts[t];
+            incremental.insert(t, name, false)?;
+            incremental.flush();
+            family::clone(&mut incremental, t, name, false)?;
+            incremental.registry(
+                layout,
+                name,
+                &fs::read(vi.join(&layout.registry))?,
+                &Default::default(),
+            )?;
+            incremental.flush();
             assert_eq!(
-                digest(&loose(3, doc.data.clone(), &[])),
+                digest(&loose(3, incremental.data.clone(), &[])),
                 hash.to_lowercase()
             );
         }
+        doc.flush();
+        assert!(doc.data.len() < incremental.data.len());
+        let compact = Doc::new(doc.data, 68, 0)?;
+        let original = Doc::new(incremental.data, 68, 0)?;
+        assert!(compact.blocks == original.blocks);
         Ok(())
     }
 }

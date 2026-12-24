@@ -1,12 +1,13 @@
 {
   "name": "vehicle-workshop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.5",
   "license": "0BSD",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
+    "test:simulation": "tsc --strict --skipLibCheck --target ES2022 --module commonjs --outDir ../work/simulation-tests tests/simulation.test.ts && node ../work/simulation-tests/tests/simulation.test.js",
     "tauri": "tauri"
   },
   "dependencies": {

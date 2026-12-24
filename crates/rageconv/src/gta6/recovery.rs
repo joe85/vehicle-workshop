@@ -148,7 +148,15 @@ struct Surface {
     glass: Vec<Face>,
     solid: Vec<Face>,
     draws: Vec<u16>,
+    has_body_mesh: bool,
 }
+fn pane_overlay(shader: Option<&str>) -> bool {
+    matches!(
+        shader,
+        Some("vehicle_badges" | "vehicle_decal" | "vehicle_decal2" | "vehicle_vehglass_inner")
+    )
+}
+
 fn surfaces(f: &Fragment) -> Option<Vec<Surface>> {
     let d = &f.drawable;
     let mut out: Vec<_> = d
@@ -161,8 +169,9 @@ fn surfaces(f: &Fragment) -> Option<Vec<Surface>> {
     let model = d.lods.iter().flatten().next()?.models.first()?;
     for (index, g) in model.geometries.iter().enumerate() {
         let Some(v) = GeomView::new(g) else { continue };
-        let glass =
-            d.shaders.get(g.shader_index as usize)?.name.as_deref() == Some("vehicle_vehglass");
+        let shader = d.shaders.get(g.shader_index as usize)?.name.as_deref();
+        let glass = shader == Some("vehicle_vehglass");
+        let overlay = pane_overlay(shader);
         if v.k == 0 || v.bi.len() < v.count() * v.k || v.bw.len() < v.count() * v.k {
             continue;
         }
@@ -189,6 +198,7 @@ fn surfaces(f: &Fragment) -> Option<Vec<Surface>> {
                     part.draws.push(index);
                 }
             } else {
+                part.has_body_mesh |= !overlay;
                 part.solid.push(tri);
             }
         }
@@ -306,7 +316,10 @@ impl Pane {
             .collect();
         let values: Vec<_> = faces.iter().flatten().map(|p| p[v] as f64).collect();
         let ([a, b, _], rank) = la::lstsq_n3(&basis, &values);
-        if rank != 3 || a.abs() > 1. || b.abs() > 3. {
+        // A sloping rear screen can run more than three metres horizontally
+        // per metre of rise. Keep the projected thickness and size checks.
+        let max_slope = if side { 3. } else { 5. };
+        if rank != 3 || a.abs() > 1. || b.abs() > max_slope {
             return None;
         }
         let mut x = [0.; 3];
@@ -439,7 +452,7 @@ fn project_empty_glass(src: &Fragment, parts: &[Surface]) -> Option<Vec<u8>> {
     let mut changed = false;
     for (child, draw, r) in super::window_collision::glass_records(raw, src.children.len())? {
         let project = || {
-            if r[..48].iter().any(|&b| b != 0) || r[72..78] != [1, 0, 1, 0, 0, 0] {
+            if !super::window_collision::empty_glass_record(r) {
                 return None;
             }
             let tag = src.children.get(child)?.bone_tag;
@@ -719,7 +732,34 @@ fn boot_limit(joints: &mut Dict, tag: i64) {
     joints.set("rotation_limits", Value::List(limits));
 }
 
+mod quarters;
+
 pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<Fragment> {
+    if let Some(split) = quarters::split_shared_pair(src) {
+        // Publish the extra joints only when every pane acquired a damage
+        // record. A partial fit must leave the original attachment intact.
+        let mut trial = ConversionReport::default();
+        if let Some(f) = recover_parts(&split, &mut trial) {
+            if f.extras
+                .get("recovered_glass_raw")
+                .and_then(Value::as_bytes)
+                .and_then(|raw| super::window_collision::glass_records(raw, f.children.len()))
+                .is_some_and(|records| records.len() == 6)
+            {
+                report.items.extend(trial.items);
+                report.add(
+                    "approximation",
+                    "physics",
+                    "Separated the shared rear quarter panes and their tint",
+                );
+                return Some(f);
+            }
+        }
+    }
+    recover_parts(src, report)
+}
+
+fn recover_parts(src: &Fragment, report: &mut ConversionReport) -> Option<Fragment> {
     let b = src.bound.as_ref()?;
     let bones = &src.drawable.skeleton.as_ref()?.bones;
     let names: Vec<_> = bones.iter().map(|x| x.name.to_ascii_lowercase()).collect();
@@ -875,11 +915,14 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
     if glass_missing {
         for (id, s) in surfaces.iter().enumerate() {
             let mut name = names[id].clone();
-            if s.draws.len() != 1 || s.glass.len() < 2 || !s.solid.is_empty() {
+            // A separate tint/decal on the same glass bone must follow it
+            // when it shatters. Keep rejecting actual body geometry.
+            if s.draws.len() != 1 || s.glass.len() < 2 || s.has_body_mesh {
                 continue;
             }
             let (lo, hi) = limits(&s.glass);
             if name.starts_with("misc_")
+                && s.solid.is_empty()
                 && bones[id].parent == 0
                 && child(id).is_none()
                 && !bones.iter().any(|b| b.parent == id as i64)
@@ -927,9 +970,6 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
             let Some(record) = pane.record(idx, s.draws[0]) else {
                 continue;
             };
-            let Some(collision) = pane_shape(&pane, name == "windscreen") else {
-                continue;
-            };
             let transform = matrix(pane.centre, pane.axes);
             if old.is_some() {
                 let original = &b.children[idx];
@@ -948,6 +988,11 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
                     .iter()
                     .all(|m| m.get("type").and_then(Value::as_int) == Some(0))
                 {
+                    // Existing glass collision needs only a damage map. The
+                    // 255-vertex limit applies only to a newly built bound.
+                    let Some(collision) = pane_shape(&pane, name == "windscreen") else {
+                        continue;
+                    };
                     let comp = f.bound.as_mut()?;
                     comp.children[idx] = collision;
                     comp.transforms[idx] = transform;
@@ -958,6 +1003,9 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
                     continue;
                 }
             } else {
+                let Some(collision) = pane_shape(&pane, name == "windscreen") else {
+                    continue;
+                };
                 let parent = bones
                     .get(bones[id].parent as usize)
                     .and_then(|p| f.children.iter().find(|c| c.bone_tag == p.tag))
@@ -1015,13 +1063,129 @@ pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<F
             Value::Nd(NdArray::from_f64(a.shape.clone(), &scaled)),
         );
     }
-    expand(f.bound.as_mut()?, src.children.len())?;
+    expand(f.bound.as_mut()?, |i, c| {
+        i >= src.children.len() || c.extras.get("fitted_pane").is_some()
+    })?;
     for note in notes {
         report.add("approximation", "physics", note);
     }
     Some(f)
 }
-fn expand(b: &mut Bound, initial: usize) -> Option<()> {
+
+// A swapped disc still fits the body at rest. Once expressed relative to
+// the wrong wheel, however, it steers around a pivot a full track away.
+pub(super) fn align_crossed_wheels(
+    f: &mut Fragment,
+    rig: &crate::ir::Skeleton,
+    report: &mut ConversionReport,
+) -> Result<(), String> {
+    let Some(b) = f.bound.as_mut() else {
+        return Ok(());
+    };
+    if b.kind != "composite"
+        || b.children.len() != f.children.len()
+        || b.transforms.len() != f.children.len()
+    {
+        return Ok(());
+    }
+    let worlds = worlds_any(&rig.bones)?;
+    let mut changed = Vec::new();
+    for axle in [["wheel_lf", "wheel_rf"], ["wheel_lr", "wheel_rr"]] {
+        let wheel = |name: &str| {
+            let bone = rig
+                .bones
+                .iter()
+                .position(|x| x.name.eq_ignore_ascii_case(name))?;
+            let tag = rig.bones[bone].tag;
+            let mut matches = f
+                .children
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.bone_tag == tag);
+            let (i, child) = matches.next()?;
+            let disc = &b.children[i];
+            if matches.next().is_some()
+                || disc.kind != "disc"
+                || rig.bones.iter().filter(|x| x.tag == tag).count() != 1
+                || f.children
+                    .iter()
+                    .any(|c| c.group_index == child.group_index && c.bone_tag != tag)
+            {
+                return None;
+            }
+            let radius = disc.extras.get("sphere_radius")?.as_f64()?;
+            let half = disc.extras.get("margin")?.as_f64()?;
+            if !(half > 0. && half < radius && radius.is_finite()) {
+                return None;
+            }
+            // Leave off-centre primitives and non-tyre shapes alone.
+            for key in ["box_center", "sphere_center"] {
+                let c = disc.extras.get(key)?.as_nd()?;
+                if c.size() != 3 || !(0..3).all(|k| c.get_f64(k).abs() <= 0.001) {
+                    return None;
+                }
+            }
+            for (key, sign) in [("box_min", -1.), ("box_max", 1.)] {
+                let a = disc.extras.get(key)?.as_nd()?;
+                if a.size() != 3
+                    || (sign * a.get_f64(0) - half).abs() > 0.001
+                    || (sign * a.get_f64(1) - radius).abs() > 0.001
+                    || !(0.75..=1.01).contains(&(sign * a.get_f64(2) / radius))
+                {
+                    return None;
+                }
+            }
+            let t = &b.transforms[i];
+            let centre = [0, 1, 2].map(|k| t.get_f64(4 * k + 3));
+            Some((
+                i,
+                worlds[bone],
+                centre,
+                [half as f32, radius as f32, radius as f32],
+            ))
+        };
+        let [Some(left), Some(right)] = axle.map(wheel) else {
+            continue;
+        };
+        let (_, left_world, left_centre, [left_half, ..]) = left;
+        let (_, right_world, right_centre, [right_half, ..]) = right;
+        let l = la::trans(&left_world);
+        let r = la::trans(&right_world);
+        // Require both centres to be within one tyre half-width of the opposite joint.
+        let near = |p: [f64; 3], q: [f64; 3], half: f32| {
+            la::norm3([0, 1, 2].map(|k| p[k] - q[k])) <= half as f64
+        };
+        if !(l[0] < 0.
+            && r[0] > 0.
+            && r[0] - l[0] > 2. * (left_half + right_half) as f64
+            && near(left_centre, r, left_half)
+            && near(right_centre, l, right_half))
+        {
+            continue;
+        }
+        for (i, world, _, half) in [left, right] {
+            b.transforms[i] = crate::skeleton::derive::m4_nd(&world);
+            // Native discs extend by the registered radius in both radial directions.
+            b.children[i].extras.set("box_max", nd(half));
+            b.children[i].extras.set("box_min", nd(half.map(|x| -x)));
+            changed.push(i);
+        }
+        report.add(
+            "approximation",
+            "physics",
+            format!(
+                "Centred crossed tyre collision on {} and {}",
+                axle[0], axle[1]
+            ),
+        );
+    }
+    if !changed.is_empty() {
+        expand(b, |i, _| changed.contains(&i)).ok_or("Cannot update wheel collision bounds")?;
+    }
+    Ok(())
+}
+
+fn expand(b: &mut Bound, include: impl Fn(usize, &Bound) -> bool) -> Option<()> {
     let vec = |x: &Dict, key: &str| -> Option<P> {
         let a = x.get(key)?.as_nd()?;
         Some([0, 1, 2].map(|j| a.get_f64(j) as f32))
@@ -1031,7 +1195,7 @@ fn expand(b: &mut Bound, initial: usize) -> Option<()> {
     let origin = vec(&b.extras, "sphere_center")?;
     let mut radius = b.extras.get("sphere_radius")?.as_f64()? as f32;
     for (i, (c, tr)) in b.children.iter().zip(&b.transforms).enumerate() {
-        if i < initial && c.extras.get("fitted_pane").is_none() {
+        if !include(i, c) {
             continue;
         }
         let half = vec(&c.extras, "box_max")?;
@@ -1058,6 +1222,72 @@ fn expand(b: &mut Bound, initial: usize) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossed_discs_follow_their_own_pivots_and_expand_ground_bounds() {
+        use crate::ir::{Bone, Skeleton};
+        let mut f = Fragment::default();
+        let mut rig = Skeleton::default();
+        let mut b = shape([1., 2., 0.09]);
+        b.kind = "composite".into();
+        for (name, x, y, swap) in [
+            ("wheel_lf", -0.78, 1.3, true),
+            ("wheel_rf", 0.78, 1.3, true),
+            ("wheel_lr", -0.78, -1.3, false),
+            ("wheel_rr", 0.78, -1.3, false),
+        ] {
+            let tag = rig.bones.len() as i64 + 1;
+            rig.bones.push(Bone {
+                tag,
+                name: name.into(),
+                parent: -1,
+                translation: NdArray::from_f32(vec![3], &[x, y, 0.19]),
+                scale: NdArray::from_f32(vec![3], &[1.; 3]),
+                rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+                ..Default::default()
+            });
+            f.children.push(FragmentChild {
+                bone_tag: tag,
+                group_index: tag - 1,
+                ..Default::default()
+            });
+            let mut disc = shape([0.11, 0.31, 0.27]);
+            disc.kind = "disc".into();
+            disc.extras.set("margin", 0.11f64);
+            disc.extras.set("sphere_radius", 0.31f64);
+            b.children.push(disc);
+            b.transforms
+                .push(matrix([if swap { -x } else { x + 0.02 }, y, 0.20], XYZ));
+        }
+        f.bound = Some(b);
+        let mut log = ConversionReport::default();
+        align_crossed_wheels(&mut f, &rig, &mut log).unwrap();
+        align_crossed_wheels(&mut f, &rig, &mut log).unwrap();
+        assert_eq!(log.items.len(), 1);
+        let b = f.bound.unwrap();
+        for i in 0..2 {
+            assert_eq!(
+                b.transforms[i].get_f64(3),
+                rig.bones[i].translation.get_f64(0)
+            );
+            assert!((b.transforms[i].get_f64(11) - 0.19).abs() < 1e-6);
+            assert!(
+                (b.children[i]
+                    .extras
+                    .get("box_min")
+                    .unwrap()
+                    .as_nd()
+                    .unwrap()
+                    .get_f64(2)
+                    + 0.31)
+                    .abs()
+                    < 1e-6
+            );
+        }
+        assert!((b.extras.get("box_min").unwrap().as_nd().unwrap().get_f64(2) + 0.12).abs() < 1e-6);
+        assert!((b.transforms[2].get_f64(3) + 0.76).abs() < 1e-6);
+        assert!((b.transforms[3].get_f64(3) - 0.80).abs() < 1e-6);
+    }
 
     #[test]
     fn only_empty_damage_maps_with_matching_draws_are_projected() {

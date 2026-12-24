@@ -283,10 +283,17 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool) ->
 /// Check links by following the final keys, independently of the clone's ID map.
 pub fn verify_private(d: &Doc, template: &str, name: &str) -> Result<()> {
     let model = d.model(name).ok_or("Missing private model")?.1;
+    if !d.ids(model, 64).contains(&j(&format!("{name}_handlinginfo"))) {
+        return Err(format!("{name}: missing private AI dependency").into());
+    }
+    verify_links(d, template, name)
+}
+
+pub fn verify_links(d: &Doc, template: &str, name: &str) -> Result<()> {
+    let model = d.model(name).ok_or("Missing private model")?.1;
     let old = u(d.model(template).ok_or("Missing donor")?.1, 172);
     let deps = d.ids(model, 64);
     if u(model, 172) != j(name)
-        || !deps.contains(&j(&format!("{name}_handlinginfo")))
         || !deps.contains(&j(&format!("{name}_vehicleinfostr")))
     {
         return Err(format!("{name}: broken private model dependencies").into());

@@ -65,7 +65,7 @@ pub fn repair_mesh_normals(
     where_: &str,
 ) -> VertexData {
     let mut result = v.clone();
-    repair_normals(&mut result, &mut triangles.clone(), true, false, report, where_);
+    repair_normals(&mut result, &mut triangles.clone(), false, report, where_);
     result
 }
 
@@ -88,14 +88,13 @@ pub fn use_livery_uv(v: &mut VertexData) -> bool {
 }
 
 /// Use the same surface orientation for gallery lighting and native geometry.
-pub fn repair_surface(g: &mut Geometry, smooth: bool, report: &mut ConversionReport, label: &str) {
-    repair_normals(&mut g.vertices, &mut g.indices, smooth, true, report, label);
+pub fn repair_surface(g: &mut Geometry, report: &mut ConversionReport, label: &str) {
+    repair_normals(&mut g.vertices, &mut g.indices, true, report, label);
 }
 
 fn repair_normals(
     v: &mut VertexData,
     triangles: &mut NdArray,
-    smooth: bool,
     repair_inconsistent: bool,
     report: &mut ConversionReport,
     where_: &str,
@@ -105,16 +104,27 @@ fn repair_normals(
         _ => return,
     };
     let p = rows_f32::<3>(&v.positions);
-    let n = rows_f32::<3>(normals);
+    // The packed frame stores direction only. A dot product against the
+    // raw source (often scaled with the object) is not a cosine.
+    let n: Vec<_> = rows_f32::<3>(normals).into_iter().map(|v| {
+        let len = v[0].hypot(v[1]).hypot(v[2]);
+        if len.is_normal() { v.map(|x| x / len) } else { [0.; 3] }
+    }).collect();
     let tris = tris_of(triangles);
     if n.len() != p.len() || tris.iter().flatten().any(|&i| i >= p.len()) {
         return;
     }
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    // Small triangles can change orientation on the native position grid.
+    // Measure the geometry the reader sees, leaving source coordinates intact.
+    use crate::geometry::formats::{dequantise, quant_params, quantise};
+    let grid = quant_params(&p);
+    let packed = dequantise(&quantise(&p, &grid), grid.offset, grid.scale, grid.k);
     let faces: Vec<[f32; 3]> = tris
         .iter()
         .map(|t| {
-            let (a, b) = (sub(p[t[1]], p[t[0]]), sub(p[t[2]], p[t[0]]));
+            let edge = |i| sub(packed[i], packed[t[0]]);
+            let (a, b) = (edge(t[1]), edge(t[2]));
             [
                 a[1] * b[2] - a[2] * b[1],
                 a[2] * b[0] - a[0] * b[2],
@@ -153,7 +163,9 @@ fn repair_normals(
         }
         inconsistent_surface = inconsistent(valid.len());
     }
-    if !inconsistent_surface && (!smooth || positive != tris.len()) {
+    // Winding and vertex-normal agreement are independent. Even mostly
+    // front-facing triangles can have bad normals on simplified LODs.
+    if !repair_inconsistent && positive != tris.len() {
         return;
     }
     let mut sums = vec![[0f32; 3]; p.len()];
@@ -170,6 +182,9 @@ fn repair_normals(
         .collect();
     let used: Vec<bool> = length.iter().map(|&l| l > 1e-12f32).collect();
     if !used.iter().any(|&u| u) {
+        if inconsistent_surface {
+            split_conflicting_normals(v, triangles, &tris, &faces, report, where_);
+        }
         return;
     }
     for i in 0..sums.len() {
@@ -239,6 +254,81 @@ fn repair_normals(
         "geometry",
         format!("{where_}: repaired {cnt} source normals from face areas"),
     );
+    if inconsistent_surface {
+        split_conflicting_normals(v, triangles, &tris, &faces, report, where_);
+    }
+}
+
+// A vertex shared by both sides of a sheet cannot have one normal that
+// agrees with both windings. Keep the original triangle order and clone
+// only conflicting corners when area-weighted repair was insufficient.
+fn split_conflicting_normals(
+    v: &mut VertexData,
+    triangles: &mut NdArray,
+    tris: &[[usize; 3]],
+    faces: &[[f32; 3]],
+    report: &mut ConversionReport,
+    label: &str,
+) {
+    let n = rows_f32::<3>(v.normals.as_ref().unwrap());
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // Zero-area triangles were already removed from the output indices.
+    let valid = || tris.iter().zip(faces).filter(|(_, f)| **f != [0.; 3]);
+    let agrees = |t: &[usize; 3], f: [f32; 3]| {
+        let sum = std::array::from_fn(|k| n[t[0]][k] + n[t[1]][k] + n[t[2]][k]);
+        let d = dot(f, sum);
+        d > 0. && d * d > 0.01_f32.powi(2) * dot(f, f) * dot(sum, sum)
+    };
+    let count = triangles.shape[0];
+    if count < 8 || valid().filter(|(t, f)| agrees(t, **f)).count() * 4 >= count * 3 {
+        return;
+    }
+
+    let mut order: Vec<i64> = (0..n.len() as i64).collect();
+    let mut normals = n.clone();
+    let mut flipped = vec![None; n.len()];
+    let mut indices = Vec::with_capacity(count * 3);
+    for (t, &face) in valid() {
+        if agrees(t, face) {
+            indices.extend(t.map(|i| i as u32));
+            continue;
+        }
+        let length = dot(face, face).sqrt();
+        if !length.is_normal() { return; }
+        let unit = face.map(|x| x / length);
+        for &i in t {
+            let cosine = dot(n[i], unit);
+            let index = if cosine > 0.01 {
+                i
+            } else if cosine < -0.01 {
+                // Reuse the opposite smooth normal across adjoining back faces.
+                *flipped[i].get_or_insert_with(|| {
+                    order.push(i as i64);
+                    normals.push(n[i].map(|x| -x));
+                    order.len() - 1
+                })
+            } else {
+                // Missing or grazing normals have no reliable sign.
+                order.push(i as i64);
+                normals.push(unit);
+                order.len() - 1
+            };
+            indices.push(index as u32);
+        }
+    }
+    if order.len() > 65536 || indices.len() != count * 3 {
+        return;
+    }
+    let mut split = crate::geometry::encode::permute_vertexdata(v, &order);
+    let normals = NdArray::from_f32(vec![order.len(), 3], &normals.concat());
+    *triangles = NdArray::from_u32(vec![count, 3], &indices);
+    if let Some(Some(uv)) = split.uvs.first() {
+        split.tangents = Some(derive_tangents(&split.positions, &normals, uv, triangles).0);
+    }
+    split.normals = Some(normals);
+    *v = split;
+    report.add("approximation", "geometry", format!(
+        "{label}: split {} vertices for conflicting face normals", order.len() - n.len()));
 }
 
 #[test]
@@ -257,6 +347,66 @@ fn livery_uv_uses_authored_coordinates_and_ignores_empty_channels() {
 }
 
 #[test]
+fn opposing_faces_keep_both_sides_and_vertex_attributes() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0., 0., 1.].repeat(3)));
+    g.vertices.uvs = vec![Some(NdArray::from_f32(vec![3, 2], &[0., 0., 1., 0., 0., 1.]))];
+    g.vertices.blend_indices = Some(NdArray::from_u8(vec![3, 1], &[4, 5, 6]));
+    g.vertices.colors = vec![Some(NdArray::from_u8(vec![3, 4], &[13; 12]))];
+    let mut faces = [0, 1, 2, 0, 2, 1].repeat(4);
+    faces.extend([1, 1, 2]);
+    g.indices = NdArray::from_u16(vec![9, 3], &faces);
+    let original = g.vertices.clone();
+    repair_surface(&mut g, &mut ConversionReport::default(), "panel");
+    let t = tris_of(&g.indices);
+    assert_eq!(t.len(), 8);
+    assert_eq!(g.vertices.count(), 6);
+    let order = [0, 1, 2, 0, 2, 1];
+    let expected = crate::geometry::encode::permute_vertexdata(&original, &order);
+    assert_eq!(g.vertices.positions, expected.positions);
+    assert_eq!(g.vertices.uvs, expected.uvs);
+    assert_eq!(g.vertices.blend_indices, expected.blend_indices);
+    assert_eq!(g.vertices.colors, expected.colors);
+    assert_eq!(g.vertices.tangents.as_ref().unwrap().shape, [6, 4]);
+    let n = rows_f32::<3>(g.vertices.normals.as_ref().unwrap());
+    for pair in t.chunks_exact(2) {
+        assert_eq!(pair, [[0, 1, 2], [3, 4, 5]]);
+        assert!(pair[0].iter().all(|&i| n[i][2] == 1.));
+        assert!(pair[1].iter().all(|&i| n[i][2] == -1.));
+    }
+    let mut report = ConversionReport::default();
+    repair_surface(&mut g, &mut report, "panel");
+    assert!(report.items.is_empty());
+}
+
+#[test]
+fn source_normal_scale_does_not_mask_bad_directions() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.indices = NdArray::from_u16(vec![8, 3], &[0, 1, 2].repeat(8));
+    for scale in [0.25, 1., 100.] {
+        g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0.8 * scale, 0., 0.4 * scale].repeat(3)));
+        repair_surface(&mut g, &mut ConversionReport::default(), "scaled");
+        assert_eq!(g.vertices.normals.as_ref().unwrap().to_f32(), [0., 0., 1.].repeat(3));
+    }
+}
+
+#[test]
+fn low_normal_agreement_is_repaired_even_when_most_faces_wind_correctly() {
+    let mut g = Geometry::default();
+    g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
+    g.vertices.normals = Some(NdArray::from_f32(vec![3, 3], &[0.8660254, 0., 0.5].repeat(3)));
+    let mut faces = [0, 1, 2].repeat(8);
+    faces.extend_from_slice(&[0, 2, 1]);
+    g.indices = NdArray::from_u16(vec![9, 3], &faces);
+    let original = g.indices.clone();
+    repair_surface(&mut g, &mut ConversionReport::default(), "simplified");
+    assert_eq!(g.indices, original);
+    assert_eq!(g.vertices.normals.unwrap().to_f32(), [0., 0., 1.].repeat(3));
+}
+
+#[test]
 fn reversed_normals_are_repaired_without_reversing_the_faces() {
     let mut g = Geometry::default();
     g.vertices.positions = NdArray::from_f32(vec![3, 3], &[0., 0., 0., 1., 0., 0., 0., 1., 0.]);
@@ -264,11 +414,11 @@ fn reversed_normals_are_repaired_without_reversing_the_faces() {
     let mut faces = [0, 1, 2].repeat(8);
     faces.extend_from_slice(&[0, 1, 1]);
     g.indices = NdArray::from_u16(vec![9, 3], &faces);
-    repair_surface(&mut g, false, &mut ConversionReport::default(), "mesh");
+    repair_surface(&mut g, &mut ConversionReport::default(), "mesh");
     assert_eq!(tris_of(&g.indices), vec![[0, 1, 2]; 8]);
     assert_eq!(g.vertices.normals.as_ref().unwrap().as_f64_vec(), [0., 0., 1.].repeat(3));
     let mut report = ConversionReport::default();
-    repair_surface(&mut g, false, &mut report, "mesh");
+    repair_surface(&mut g, &mut report, "mesh");
     assert!(report.items.is_empty());
 }
 

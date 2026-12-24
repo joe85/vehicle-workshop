@@ -5,13 +5,15 @@ pub const GROUND: &str = "rvr-ground.txt";
 pub const FLIGHT: &str = "rvr-vtol.txt";
 const NORMAL: &str = "HANDLING_TYPE_FLYING";
 const VERTICAL: &str = "HANDLING_TYPE_VERTICAL_FLYING";
-const FIELDS: [(&str, usize, usize, usize, f64, f64); 6] = [
-    ("fMass", 65, 208, 8, 1., 200000.),
-    ("fBrakeForce", 86, 528, 180, 0., 10.),
-    ("fHandBrakeForce", 86, 528, 204, 0., 10.),
-    ("fSteeringLock", 86, 528, 8, 0., 90.),
-    ("fLowSpeedTractionLossMult", 86, 528, 264, 0., 10.),
-    ("fOilVolume", 93, 352, 72, 0., 1000.),
+pub mod tuning;
+use tuning::Tune;
+// GTA V stores opening angles in degrees per flight mode. The pinned
+// 1.0.2.1 catalog stores radians in a separate, shared gear component.
+const GEAR_DOORS: [(&str, usize); 4] = [
+    ("fGearDoorFrontOpen", 40),
+    ("fGearDoorRearOpen", 44),
+    ("fGearDoorRearOpen2", 48),
+    ("fGearDoorRearMOpen", 52),
 ];
 const AIR: [(&str, usize); 20] = [
     ("fThrust", 0),
@@ -41,6 +43,13 @@ fn number(node: roxmltree::Node, key: &str) -> Option<f64> {
         .ok()
         .filter(|x| x.is_finite())
 }
+fn ai_path(vi: &Path, t: &str) -> PathBuf {
+    vi.join(format!(
+        "native/metadata/hash_{:016x}.zmt",
+        h(&format!("{t}/handlinginfo"))
+    ))
+}
+
 pub fn create(
     vi: &Path,
     source: &Path,
@@ -48,81 +57,83 @@ pub fn create(
     t: &str,
     name: &str,
     id: &str,
+    car: bool,
+    tune: &Tune,
 ) -> Result<Option<Vec<u8>>> {
-    if id.is_empty() || !source.join("handling.meta").is_file() {
-        return Ok(None);
-    }
-    let xml = fs::read_to_string(source.join("handling.meta"))?;
-    let doc = roxmltree::Document::parse(&xml)?;
-    let mut items = doc
-        .descendants()
-        .filter(|n| n.has_tag_name("Item") && text(*n, "handlingName").eq_ignore_ascii_case(id));
-    let Some(row) = items.next() else {
-        return Ok(None);
-    };
-    if items.next().is_some() {
-        return Err("Ambiguous handling ID".into());
-    }
-    if t == "216cstreamer" {
-        let mut modes = json!({});
-        for mode in row
-            .descendants()
-            .filter(|n| n.attribute("type") == Some("CFlyingHandlingData"))
-        {
-            let key = text(mode, "handlingType");
-            if !matches!(key, NORMAL | VERTICAL) {
-                continue;
-            }
-            if modes.get(key).is_some() {
-                return Err("Duplicate flight mode".into());
-            }
-            for (field, _) in AIR {
-                if let Some(ch) = mode.children().find(|n| n.has_tag_name(field)) {
-                    let keys: &[&str] = if field.starts_with("vec") {
-                        &["x", "y", "z"]
-                    } else {
-                        &["value"]
-                    };
-                    let values: Vec<_> = keys.iter().filter_map(|k| number(ch, k)).collect();
-                    if values.len() == keys.len() {
-                        modes[key][field] = json!(values)
-                    }
-                }
-            }
-        }
-        if [NORMAL, VERTICAL]
-            .iter()
-            .all(|k| modes[k]["fThrust"].is_array())
-        {
-            fs::write(folder.join(FLIGHT), serde_json::to_vec(&modes)?)?
-        }
-        return Ok(None);
-    }
-    let ai = vi.join(format!(
-        "native/metadata/hash_{:016x}.zmt",
-        h(&format!("{t}/handlinginfo"))
-    ));
+    let ai = ai_path(vi, t);
     if !ai.is_file() {
+        if !tune.is_empty() {
+            return Err("Missing native handling information".into());
+        }
         return Ok(None);
     }
-    let mut ground = json!({});
-    for (key, _, _, _, min, max) in FIELDS {
-        if let Some(v) = row
-            .children()
-            .find(|n| n.has_tag_name(key))
-            .and_then(|n| number(n, "value"))
-            .filter(|v| (min..=max).contains(v))
-        {
-            ground[key] = json!(v)
-        }
-    }
-    if ground == json!({}) {
+    let base = name.strip_suffix("_gta5").unwrap_or(name);
+    let mut ground = tuning::profile(source, base, id, car)?.values;
+    tuning::validate(tune)?;
+    ground.extend(tune.clone());
+    if ground.is_empty() {
         return Ok(None);
     }
     let mut raw = fs::read(ai)?;
     rekey_ai(&mut raw, t, name)?;
     fs::write(folder.join(GROUND), serde_json::to_vec(&ground)?)?;
     Ok(Some(loose(3, raw, &[])))
+}
+
+pub(super) fn flight(source: &Path, folder: &Path, id: &str) -> Result<()> {
+    if id.is_empty() || !source.join("handling.meta").is_file() {
+        return Ok(());
+    }
+    let xml = fs::read_to_string(source.join("handling.meta"))?;
+    // Ordinary planes inherit stock handling even if their other metadata is malformed.
+    if !xml.contains(VERTICAL) {
+        return Ok(());
+    }
+    let xml = rageconv::gta5::meta_xml(&xml);
+    let doc = roxmltree::Document::parse(&xml)?;
+    let mut items = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("Item") && text(*n, "handlingName").eq_ignore_ascii_case(id));
+    let Some(row) = items.next() else {
+        return Ok(());
+    };
+    if items.next().is_some() {
+        return Err("Ambiguous handling ID".into());
+    }
+
+    let mut modes = json!({});
+    for mode in row
+        .descendants()
+        .filter(|n| n.attribute("type") == Some("CFlyingHandlingData"))
+    {
+        let key = text(mode, "handlingType");
+        if !matches!(key, NORMAL | VERTICAL) {
+            continue;
+        }
+        if modes.get(key).is_some() {
+            return Err("Duplicate flight mode".into());
+        }
+        for (field, _) in AIR.into_iter().chain(GEAR_DOORS) {
+            if let Some(ch) = mode.children().find(|n| n.has_tag_name(field)) {
+                let keys: &[&str] = if field.starts_with("vec") {
+                    &["x", "y", "z"]
+                } else {
+                    &["value"]
+                };
+                let values: Vec<_> = keys.iter().filter_map(|k| number(ch, k)).collect();
+                if values.len() == keys.len() {
+                    modes[key][field] = json!(values)
+                }
+            }
+        }
+    }
+    if [NORMAL, VERTICAL]
+        .iter()
+        .all(|k| modes[k]["fThrust"].is_array())
+    {
+        fs::write(folder.join(FLIGHT), serde_json::to_vec(&modes)?)?
+    }
+    Ok(())
 }
 
 // CAIHandlingInfo.Name is a model hash. The map inside that record is
@@ -227,24 +238,53 @@ fn vector(p: &mut Pools, refs: &[u64]) -> u64 {
 fn components(p: &Pools, head: &[u8]) -> Vec<u64> {
     refs(p, q(head, 24), u(head, 16) as usize)
 }
-pub fn extend(
-    vi: &Path,
-    models: &BTreeMap<String, String>,
-    ground: &BTreeMap<String, Value>,
-    flights: &BTreeMap<String, Value>,
-) -> Result<Vec<u8>> {
+fn catalog(vi: &Path) -> Result<(Vec<u8>, Pools, usize)> {
+    const START: usize = 16 * 121;
     let raw = fs::read(vi.join(CATALOG))?;
     if digest(&raw) != "4d7adac9aba0ed0e68e7f182caefe062a41176b8456ab84312cb376aaef8becd" {
         return Err("Handling catalog version mismatch".into());
     }
-    let start = 16 * 121;
-    let mut pos = start;
+    let mut pos = START;
     let mut p = vec![vec![]];
     for i in 0..120 {
         let n = u(&raw, 12 + 16 * i) as usize;
         p.push(raw[pos..pos + n].to_vec());
         pos = (pos + n).next_multiple_of(16)
     }
+    Ok((raw, p, pos))
+}
+fn apply_gear_doors(p: &mut Pools, links: &mut [u64], modes: &Value) {
+    const GEAR: usize = 1;
+    let Some(link) = links.iter_mut().find(|r| loc(**r).0 == GEAR) else {
+        // Fixed-gear donors have no gear mechanism to configure.
+        return;
+    };
+    let mut gear = read(p, *link, 72);
+    let mut changed = false;
+    for (field, offset) in GEAR_DOORS {
+        // Both modes drive the same doors. Prefer the forward setting.
+        let degrees = [NORMAL, VERTICAL].into_iter().find_map(|mode| {
+            modes[mode][field][0].as_f64().filter(|v| v.abs() <= 180.0)
+        });
+        if let Some(angle) = degrees {
+            let bits = (angle as f32).to_radians().to_bits();
+            changed |= u(&gear, offset) != bits;
+            put(&mut gear, offset, bits);
+        }
+    }
+    if changed {
+        *link = push(p, GEAR, &gear, 8);
+    }
+}
+
+pub fn extend(
+    vi: &Path,
+    models: &BTreeMap<String, String>,
+    ground: &BTreeMap<String, Value>,
+    flights: &BTreeMap<String, Value>,
+) -> Result<Vec<u8>> {
+    let start = 16 * 121;
+    let (raw, mut p, pos) = catalog(vi)?;
     let mut heads = refs(&p, q(&p[62], 0), u16at(&p[62], 8));
     let mut ids: HashMap<u32, u64> = heads.iter().map(|&r| (u(&read(&p, r, 72), 8), r)).collect();
     for (air, values) in [(true, flights), (false, ground)] {
@@ -260,6 +300,7 @@ pub fn extend(
             );
             let mut links = components(&p, &head);
             if air {
+                apply_gear_doors(&mut p, &mut links, params);
                 for (mode, pool, base, len) in [(NORMAL, 3, 192, 352), (VERTICAL, 59, 32, 192)] {
                     let source = if pool == 3 {
                         links.clone()
@@ -295,26 +336,7 @@ pub fn extend(
                     }
                 }
             } else {
-                for (field, pool, size, off, min, max) in FIELDS {
-                    if let Some(mut v) = params[field].as_f64() {
-                        if !(min..=max).contains(&v) {
-                            return Err("Out of range handling setting".into());
-                        }
-                        if field == "fSteeringLock" {
-                            v = v.to_radians()
-                        }
-                        let idx = links
-                            .iter()
-                            .position(|&x| loc(x).0 == pool)
-                            .ok_or("Missing vehicle handling component")?;
-                        let original_length = u(&raw, 12 + 16 * (pool - 1)) as usize;
-                        if loc(links[idx]).1 < original_length {
-                            let data = read(&p, links[idx], size);
-                            links[idx] = push(&mut p, pool, &data, 16)
-                        }
-                        put(&mut p[pool], loc(links[idx]).1 + off, (v as f32).to_bits())
-                    }
-                }
+                tuning::apply(&mut p, &mut links, params)?;
             }
             put(&mut head, 8, key);
             put(&mut head, 16, links.len() as u32);
@@ -337,17 +359,21 @@ pub fn extend(
     let end = out.len() as u32;
     out[4..8].copy_from_slice(&end.to_be_bytes());
     out.extend(&raw[pos..]);
+    finish_psin(&mut out);
+    Ok(out)
+}
+
+pub(super) fn finish_psin(out: &mut [u8]) {
     let n = out.len();
     out[n - 12..n - 4].fill(0);
     let mut sum = 0x3fac7125u32;
-    for &x in &out {
+    for &x in out.iter() {
         sum = sum.wrapping_add(x as i8 as u32).wrapping_mul(0x401);
         sum ^= sum >> 6
     }
     sum = sum.wrapping_mul(9);
     out[n - 12..n - 8].copy_from_slice(&(n as u32).to_be_bytes());
     out[n - 8..n - 4].copy_from_slice(&(sum ^ (sum >> 11)).wrapping_mul(0x8001).to_be_bytes());
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -355,10 +381,152 @@ mod tests {
     use super::*;
 
     #[test]
+    fn flight_requires_both_modes_on_the_selected_handling_id() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let mode = |kind, thrust| format!(
+            r#"<Item type="CFlyingHandlingData"><handlingType>{kind}</handlingType><fThrust value="{thrust}"/></Item>"#
+        );
+        let forward = mode(NORMAL, 0.9);
+        let hover = mode(VERTICAL, 1.3);
+        fs::write(dir.join("handling.meta"), format!(
+            "<root><Item><handlingName>JET</handlingName>{forward}</Item>\
+             <Item><handlingName>OTHER</handlingName>{hover}</Item>\
+             <Item><handlingName>DUAL</handlingName>{hover}{forward}</Item></root>"
+        ))?;
+        for id in ["jet", "other", "missing"] {
+            flight(dir, dir, id)?;
+            assert!(!dir.join(FLIGHT).exists());
+        }
+        flight(dir, dir, "dual")?;
+        let modes = read_json(&dir.join(FLIGHT))?;
+        assert_eq!(modes[NORMAL]["fThrust"], json!([0.9]));
+        assert_eq!(modes[VERTICAL]["fThrust"], json!([1.3]));
+        Ok(())
+    }
+
+    #[test]
+    fn gear_doors_use_private_radians_and_preserve_other_fields() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        fs::write(dir.join("handling.meta"), r#"
+            <Item><handlingName>TEST</handlingName>
+              <Item type="CFlyingHandlingData">
+                <handlingType>HANDLING_TYPE_FLYING</handlingType>
+                <fThrust value="0.9"/><fGearDoorFrontOpen value="12"/>
+                <fGearDoorRearOpen value="-90"/><fGearDoorRearMOpen value="999"/>
+              </Item>
+              <Item type="CFlyingHandlingData">
+                <handlingType>HANDLING_TYPE_VERTICAL_FLYING</handlingType>
+                <fThrust value="1.3"/><fGearDoorFrontOpen value="90"/>
+                <fGearDoorRearOpen2 value="0"/>
+              </Item>
+            </Item>"#)?;
+        flight(dir, dir, "TEST")?;
+        let modes = read_json(&dir.join(FLIGHT))?;
+        let mut pools = vec![vec![], vec![0x55; 72]];
+        let mut expected = pools[1].clone();
+        let mut links = [3, 1, 59];
+        apply_gear_doors(&mut pools, &mut links, &json!({}));
+        apply_gear_doors(&mut pools, &mut [3, 59], &modes);
+        assert_eq!(pools[1].len(), 72);
+        apply_gear_doors(&mut pools, &mut links, &modes);
+        assert_eq!(links, [3, (72 << 20) | 1, 59]);
+        assert_eq!(&pools[1][..72], expected);
+        put(&mut expected, 40, 12_f32.to_radians().to_bits());
+        put(&mut expected, 44, (-std::f32::consts::FRAC_PI_2).to_bits());
+        put(&mut expected, 48, 0);
+        assert_eq!(read(&pools, links[1], 72), expected);
+        Ok(())
+    }
+
+    #[test]
     fn invalid_ai_blocks_return_an_error() {
         for data in [&[][..], &[0; 80], &[255; 1024]] {
             assert!(ai_layout(data).is_err());
         }
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn drive_bias_changes_only_the_private_driving_component() -> Result<()> {
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let name = "drive_test_gta5";
+        let donor = "banshee";
+        let models = BTreeMap::from([(name.to_owned(), donor.to_owned())]);
+        let stock = fs::read(vi.join(CATALOG))?;
+        let pool = |raw: &[u8]| {
+            let mut p = vec![vec![]];
+            let mut pos = 16 * 121;
+            for i in 0..120 {
+                let end = pos + u(raw, 12 + 16 * i) as usize;
+                p.push(raw[pos..end].to_vec());
+                pos = end.next_multiple_of(16);
+            }
+            p
+        };
+        let driving = |p: &Pools, model: &str| {
+            let head = refs(p, q(&p[62], 0), u16at(&p[62], 8))
+                .into_iter()
+                .map(|r| read(p, r, 72))
+                .find(|row| u(row, 8) == j(model))
+                .unwrap();
+            let link = components(p, &head)
+                .into_iter()
+                .find(|&r| loc(r).0 == 86)
+                .unwrap();
+            read(p, link, 528)
+        };
+        let original = driving(&pool(&stock), donor);
+        for bias in [0.0_f32, 0.375, 1.0, -0.1, 1.1] {
+            fs::write(
+                dir.join("handling.meta"),
+                format!(
+                    r#"<Item><handlingName>TEST</handlingName><fDriveBiasFront value="{bias}"/></Item>"#
+                ),
+            )?;
+            let created = create(&vi, dir, dir, donor, name, "test", true, &Tune::new())?;
+            if !(0.0..=1.0).contains(&bias) {
+                assert!(created.is_none());
+                continue;
+            }
+            assert!(created.is_some());
+            let ground = BTreeMap::from([(name.to_owned(), read_json(&dir.join(GROUND))?)]);
+            let out = pool(&extend(&vi, &models, &ground, &BTreeMap::new())?);
+            assert_eq!(driving(&out, donor), original);
+            let mut expected = original.clone();
+            put(&mut expected, 96, bias.to_bits());
+            assert_eq!(driving(&out, name), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn flight_family_roundtrip() -> Result<()> {
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        let mut tested = HashSet::new();
+        for (donor, layout) in layouts() {
+            if !stock.model(&donor).is_some_and(|(_, row)| u(row, 560) == vehicle::PLANE) {
+                continue;
+            }
+            for rekey in [false, true] {
+                let name = "test_vtol_gta5";
+                let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
+                register(&mut doc, &vi, name, &donor, &layout, true, rekey, &Default::default())?;
+                doc.flush();
+                let out = Doc::new(doc.data, 68, 0)?;
+                assert_eq!(u(out.model(&donor).unwrap().1, 172), j(&donor));
+                assert_eq!(u(out.model(name).unwrap().1, 172), j(name));
+                assert_eq!(family::verify_links(&out, &donor, name).is_ok(), rekey, "{donor}");
+            }
+            tested.insert(donor);
+        }
+        assert!(tested.contains("216cstreamer") && tested.contains("lazer"));
+        Ok(())
     }
 
     #[test]
@@ -399,7 +567,17 @@ mod tests {
                 }
             }
             assert_eq!(changed, 1);
-            register(&mut doc, &vi, &name, &t, &layout, true, true)?;
+            register(
+                &mut doc,
+                &vi,
+                &name,
+                &t,
+                &layout,
+                true,
+                true,
+                &Default::default(),
+            )?;
+            doc.flush();
             // Reopen serialized blocks so the assertions also cover relocation.
             let mut out = Doc::new(doc.data.clone(), 68, 0)?;
             family::verify_private(&out, &t, &name)?;
@@ -438,7 +616,7 @@ mod tests {
             assert!(family::verify_private(&out, &t, &name).is_err());
             tested += 1;
         }
-        assert_eq!(tested, 14);
+        assert_eq!(tested, 15);
         Ok(())
     }
 }

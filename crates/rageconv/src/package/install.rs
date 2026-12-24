@@ -1,10 +1,14 @@
 //! Publish a complete fleet and its catalog together. Stage each rename on
 //! the destination volume and undo completed moves on any publication error.
 use super::*;
+use handling::tuning::{self, Tune};
 use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
+#[path = "../../../../shared/vehicle_limit.rs"]
+mod vehicle_limit;
+
 type Fleet = BTreeMap<String, String>;
-fn plain(p: &Path) -> Result<()> {
+pub(super) fn plain(p: &Path) -> Result<()> {
     let m = fs::symlink_metadata(p)?;
     #[cfg(windows)]
     {
@@ -136,6 +140,20 @@ fn snapshot(
             }
         }
     }
+    if let Some(hash)=info.get("transport_sha256") {
+        let path=root.parent().and_then(Path::parent).ok_or("Invalid mod directory")?.join(transport::LEGACY_PATH);
+        plain(&path)?;
+        if *hash!=digest(&fs::read(path)?){return Err("Transport override was modified".into());}
+    }
+    for (file, key) in transport::STREAMS {
+        if let Some(hash) = info.get(key) {
+            let path = generated.join(file);
+            plain(&path)?;
+            if *hash != digest(&fs::read(path)?) {
+                return Err(format!("Aircraft metadata changed outside Workshop: {file}").into());
+            }
+        }
+    }
     Ok((names, info))
 }
 fn generate(
@@ -147,9 +165,12 @@ fn generate(
 ) -> Result<()> {
     println!("workshop:Registering {} vehicles", models.len());
     let mut d = Doc::stock(fs::read(vi.join(MASTER))?)?;
+    let native_layouts = d.model_layouts();
     let mut ground = BTreeMap::new();
     let mut flights = BTreeMap::new();
     let mut private_families = Vec::new();
+    let mut aircraft = false;
+    let mut rhd = std::collections::BTreeSet::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut hashes = json!({"ground":{},"profiles":{}});
@@ -172,8 +193,8 @@ fn generate(
                 values.insert(n.clone(), serde_json::from_slice(&bytes)?);
             }
         }
-        // Old packages keep their original registration when another car
-        // is installed. Only newly prepared ground packages opt in.
+        // Only rebuilt packages opt into rekeying their configuration and
+        // profile records. Aircraft use the handling catalog without a private AI file.
         let ini = fs::read_to_string(p.join("rvr-package.ini"))?;
         let option = |key: &str, value: &str| {
             ini.lines()
@@ -189,6 +210,14 @@ fn generate(
             handling::verify_ai(ai.get(16..).ok_or("Missing AI payload")?, n)?;
             private_families.push((n, t));
         }
+        let flight_family = option("family_handling", "flight") && flights.contains_key(n);
+        if flights.contains_key(n)
+            && (ground.contains_key(n)
+                || !d.model(t).is_some_and(|(_, row)| u(row, 560) == vehicle::PLANE))
+        {
+            return Err(format!("Unexpected flight handling family for {n}").into());
+        }
+        let lamps = lights::from_manifest(&ini)?;
         register(
             &mut d,
             vi,
@@ -196,21 +225,68 @@ fn generate(
             t,
             &layouts[t],
             ground.contains_key(n) || flights.contains_key(n),
-            private_family,
+            private_family || flight_family,
+            &lamps,
         )?;
         report["records"][n] = json!({"template":t});
-        if layouts[t].group.starts_with("cars_") && option("roof", "fixed") {
-            d.set_fixed_roof(n)?;
-            report["records"][n]["roof"] = json!("fixed");
+        if flight_family {
+            report["records"][n]["family_handling"] = json!("flight");
+        }
+        // Mirrored entries require their paired layout and animation overrides.
+        let car = layouts[t].group.starts_with("cars_");
+        let mut custom_layout = false;
+        if option("aircraft_entries", "right_left") {
+            let key = transport::register_layout(&mut d, n, t)?;
+            report["records"][n]["aircraft_layout"] = json!(key);
+            aircraft = true;
+            custom_layout = true;
+        } else if car && option("front_entries", "right_left") {
+            let key = transport::register_rhd(&mut d, n, &mut rhd)?;
+            report["records"][n]["rhd_layout"] = json!(key);
+            custom_layout = true;
+        }
+        if !custom_layout {
+            // Older scooter packages stored the same name under bike_layout.
+            let requested = ini.lines().filter_map(|l| l.split_once('=')).find_map(|(k, v)| {
+                match k.trim() {
+                    "source_layout" => Some(v.trim()),
+                    "bike_layout" if layouts[t].group == "motorbikes" => Some(v.trim()),
+                    _ => None,
+                }
+            });
+            if let Some(layout) = requested {
+                let key = transport::register_source(&mut d, n, &native_layouts, layout)?;
+                report["records"][n]["source_layout"] = json!({"name": layout, "applied": key});
+            }
+        }
+        if car {
+            let fixed = option("roof", "fixed");
+            d.set_car_flags(n, fixed)?;
+            if fixed {
+                report["records"][n]["roof"] = json!("fixed");
+            }
+            if let Some(axles) = wheels::from_manifest(&ini)? {
+                wheels::fit_axles(&mut d, n, axles, None)?;
+                report["records"][n]["wheel_axles"] = json!(axles);
+            }
+        }
+        if !lamps.is_empty() {
+            report["records"][n]["lamp_positions"] = json!(lamps);
+        }
+    }
+    if aircraft || !rhd.is_empty() {
+        let streams = transport::overlays(vi, aircraft, &rhd)?;
+        for ((file, key), data) in transport::STREAMS.into_iter().zip(streams) {
+            report[key] = json!(digest(&data));
+            fs::write(stage.join(file), data)?;
         }
     }
     report["private"] = json!(ground.keys().collect::<Vec<_>>());
     for (n, p) in dirs {
-        if p.join("rvr-wheels.txt").exists() {
+        if wheels::CUSTOM_WHEELS && p.join("rvr-wheels.txt").exists() {
             report["records"][n]["custom_wheels"] = wheels::link(&mut d, vi, p, n)?;
         }
     }
-    d.flush();
     for class in ["rhino", "maverick"] {
         for (n, t) in models {
             if t == class && vehicle::weapon(&mut d, &dirs[n], n, t)? {
@@ -225,12 +301,17 @@ fn generate(
         report["vtol"] = hashes;
         fs::write(stage.join(CATALOG), catalog)?;
     }
+    // Each flush relocates growing tables and leaves their old space in
+    // the image. Serialize once, after every vehicle has updated the blocks.
     d.flush();
     if !models.is_empty() {
         let serialized = Doc::new(std::mem::take(&mut d.data), 68, 0)?;
         let graph = family_graph::Graph::new(&serialized)?;
         for (name, template) in models {
             report["records"][name]["configuration"] = graph.check(name, template)?;
+            if report["records"][name]["family_handling"] == "flight" {
+                family::verify_links(&serialized, template, name)?;
+            }
         }
         for (name, template) in private_families {
             family::verify_private(&serialized, template, name)?;
@@ -243,6 +324,34 @@ fn generate(
     fs::write(stage.join(REPORT), serde_json::to_vec_pretty(&report)?)?;
     Ok(())
 }
+// Parked imports without local sources can bypass conversion entirely.
+// Move only Workshop's wheel files into the transaction scratch directory.
+// Schedule these before the directory rename so publish can undo both.
+fn stage_donor_wheels(
+    package: &Path,
+    name: &str,
+    stage: &Path,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let mut files = vec![package.join("rvr-wheels.txt")];
+    for kind in ["rim", "tyre"] {
+        for suffix in ["", "_mid", "_hi"] {
+            files.push(package.join("addon").join(format!("{kind}_{name}{suffix}.zdr")));
+        }
+    }
+    for file in files {
+        if file.try_exists()? {
+            plain(&file)?;
+            if !file.is_file() {
+                return Err("Unexpected wheel resource directory".into());
+            }
+            let target = stage.join(file.file_name().unwrap());
+            moves.push((file, target));
+        }
+    }
+    Ok(())
+}
+
 fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (i, (from, to)) in moves.iter().enumerate() {
         let op = || -> Result<()> {
@@ -315,6 +424,10 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
+    stamp_with(src, &tuning::load(src)?)
+}
+
+fn stamp_with(src: &Path, tune: &Tune) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
@@ -334,8 +447,28 @@ fn stamp(src: &Path) -> Result<String> {
         hash.update(p.file_name().unwrap().as_encoded_bytes());
         hash.update(Sha256::digest(fs::read(p)?))
     }
+    if !tune.is_empty() {
+        hash.update(tuning::FILE.as_bytes());
+        hash.update(serde_json::to_vec(tune)?);
+    }
     Ok(digest(&hash.finalize()))
 }
+// Publish settings on the import volume with the same rollback as the package.
+// A failed conversion can leave a prepared cache, but its stamp won't match.
+fn stage_tune(src: &Path, temp: &Path, tune: &Tune, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(tuning::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(),temp.join("prior-tune")));
+    }
+    if !tune.is_empty() {
+        let staged=temp.join("new-tune");
+        fs::write(&staged,serde_json::to_vec_pretty(tune)?)?;
+        moves.push((staged,file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -343,9 +476,12 @@ fn prepare(
     cache: &Path,
     layouts: &BTreeMap<String, Layout>,
     force: bool,
+    edits: Option<&Tune>,
 ) -> Result<PathBuf> {
     plain(src)?;
-    let key = stamp(src)?;
+    let saved = tuning::load(src)?;
+    let tune = edits.unwrap_or(&saved);
+    let key = stamp_with(src, tune)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -355,8 +491,8 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts)?;
-    if stamp(src)? != key {
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune)?;
+    if stamp_with(src, tune)? != key || tuning::load(src)? != saved {
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
@@ -396,6 +532,7 @@ pub fn change(
     action: &str,
     vi: &Path,
     layouts: &BTreeMap<String, Layout>,
+    edits: Option<&Tune>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -410,6 +547,12 @@ pub fn change(
     }
     let src = library.join(base);
     let app = library.parent().ok_or("Invalid library")?;
+    if action == "tuning" {
+        plain(library)?;
+        plain(&src)?;
+        println!("{}", tuning::describe(vi, &src, base, layouts)?);
+        return Ok(());
+    }
     let prepared = app.join("prepared");
     dir(&prepared)?;
     let cache = prepared.join(name);
@@ -423,7 +566,13 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        prepare(vi, &src, name, &cache, layouts, false)?;
+        prepare(vi, &src, name, &cache, layouts, edits.is_some(), edits)?;
+        if let Some(tune) = edits {
+            let temp = tempfile::tempdir_in(app)?;
+            let mut moves = vec![];
+            stage_tune(&src, temp.path(), tune, &mut moves)?;
+            publish(&moves)?;
+        }
         println!("workshop:Ready to install");
         return Ok(());
     }
@@ -517,6 +666,9 @@ pub fn change(
     if install == before.0.contains_key(name) {
         return Err("Vehicle state changed. Refresh Workshop.".into());
     }
+    // Recheck under the installation lock before conversion or moving any files.
+    // A rebuild replaces one active package, including on older oversized fleets.
+    vehicle_limit::check_install(before.0.len(), usize::from(install))?;
     let mut models = before.0.clone();
     let mut dirs: BTreeMap<_, _> = models.keys().map(|n| (n.clone(), root.join(n))).collect();
     if install || rebuild {
@@ -534,7 +686,10 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits)?;
+            if let Some(tune) = edits {
+                stage_tune(&src, trash.path(), tune, &mut moves)?;
+            }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
             for dir in ["", "addon"] {
@@ -551,13 +706,16 @@ pub fn change(
                     fs::copy(&path, dst.join(dir).join(file))?;
                 }
             }
-            if replacing {
+            if wheels::CUSTOM_WHEELS && replacing {
                 preserve_wheel_selection(old, &dst)?;
             }
             dst
         };
         models.insert(name.into(), verified(&incoming, name, layouts)?);
         dirs.insert(name.into(), incoming.clone());
+        if !wheels::CUSTOM_WHEELS {
+            stage_donor_wheels(&incoming, name, stage, &mut moves)?;
+        }
         moves.push((incoming, active));
     } else {
         models.remove(name);
@@ -587,6 +745,22 @@ pub fn change(
         }
         if stage.join(CATALOG).exists() {
             moves.push((stage.join(CATALOG), catalog))
+        }
+    }
+    // Migrate only Workshop-owned overrides already verified by snapshot.
+    if before.1.get("transport_sha256").is_some() {
+        moves.push((mods.join(transport::LEGACY_PATH), stage.join("previous-transport")));
+    }
+    for (file, key) in transport::STREAMS {
+        let next = stage.join(file);
+        let path = generated.join(file);
+        if before.1.get(key).is_some() {
+            moves.push((path.clone(), stage.join(format!("previous-{file}"))));
+        } else if next.exists() && path.try_exists()? {
+            return Err(format!("Another mod owns {file}").into());
+        }
+        if next.exists() {
+            moves.push((next, path));
         }
     }
     for file in [MASTER, REPORT] {
@@ -619,6 +793,27 @@ mod tests {
         fs::write(&next, "{}")?;
         preserve_wheel_selection(old.path(), staged.path())?;
         assert_eq!(read_json(&next)?, json!({}));
+        Ok(())
+    }
+    #[test]
+    fn tuning_invalidates_cache_and_rolls_back_with_failed_publish() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let original = stamp(&src)?;
+        let first = Tune::from([("fDriveBiasFront".into(), 0.7)]);
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &first, &mut moves)?;
+        publish(&moves)?;
+        assert_ne!(stamp(&src)?, original);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first)?);
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &Tune::new(), &mut moves)?;
+        moves.push((src.join("missing"), src.join("target")));
+        assert!(publish(&moves).is_err());
+        assert_eq!(tuning::load(&src)?, first);
+        publish(&moves[..1])?;
+        assert_eq!(stamp(&src)?, original);
         Ok(())
     }
     #[test]
@@ -663,6 +858,37 @@ mod tests {
         let rebuilt = read_json(&tmp.path().join(REPORT))?;
         assert_eq!(rebuilt["vtol"]["sha256"], info["vtol"]["sha256"]);
         assert_eq!(rebuilt["sha256"], info["sha256"]);
+        for (_, key) in transport::STREAMS {
+            assert_eq!(rebuilt[key], info[key]);
+        }
+        Ok(())
+    }
+    #[test]
+    fn donor_wheels_strip_only_owned_files_and_roll_back() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let parked = tmp.path().join("parked");
+        let active = tmp.path().join("active");
+        let stage = tmp.path().join("stage");
+        fs::create_dir_all(parked.join("addon"))?;
+        fs::create_dir(&stage)?;
+        fs::write(parked.join("rvr-wheels.txt"), b"legacy")?;
+        for file in ["rim_demo.zdr", "tyre_demo_hi.zdr", "rim_other.zdr", "demo.zft"] {
+            fs::write(parked.join("addon").join(file), b"test")?;
+        }
+        let mut moves = Vec::new();
+        stage_donor_wheels(&parked, "demo", &stage, &mut moves)?;
+        assert_eq!(moves.len(), 3);
+        moves.push((parked.clone(), active.clone()));
+        moves.push((tmp.path().join("missing"), tmp.path().join("unused")));
+        assert!(publish(&moves).is_err());
+        assert!(parked.join("rvr-wheels.txt").is_file());
+        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 4);
+        moves.pop();
+        publish(&moves)?;
+        assert!(!active.join("rvr-wheels.txt").exists());
+        assert_eq!(fs::read_dir(active.join("addon"))?.count(), 2);
+        assert!(active.join("addon/rim_other.zdr").is_file());
+        assert!(active.join("addon/demo.zft").is_file());
         Ok(())
     }
     #[test]

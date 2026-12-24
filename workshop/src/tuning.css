@@ -1,0 +1,125 @@
+.vehicleTabs,.labPhoto,.tuneActions,.tuneNav,.tuneRow,.tuneScale,.tuneLoading,.driveSplit,.dynTop,.dynTop button,.dynTitle,.dynBottom,.dynRivals,.dynResults,.dynMarkers{display:flex;align-items:center}
+.vehicleIdentity>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vehicleTabs{gap:4px;padding:4px;border:1px solid var(--border);border-radius:10px;background:#111114;flex:none}
+.vehicleTabs button{padding:8px 15px;font-weight:600;gap:7px;color:#ceced5;font-size:14px}
+.vehicleTabs button[aria-pressed=true]{background:#392c1e;color:var(--amber);box-shadow:inset 0 0 0 1px #70512a}
+.vehicleDetails[open]{display:flex;flex-direction:column;overflow:hidden}
+dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:96vw;background:#151518}
+.labView:not([hidden]),.tune,.tuneControls,.dyn,.dynPanel{display:flex;flex-direction:column;min-height:0;min-width:0}
+.vehicleDetails>article{min-height:0;overflow:auto;border-radius:0}
+.hasTabs>article,.labView{flex:1}
+.vehicleDetails>.vehicleTitle{flex:none;margin:0;height:auto;min-height:81px;padding:12px 68px 12px 20px;background:linear-gradient(115deg,#252529,#19191d);border-bottom:1px solid var(--border)}
+.labPhoto{width:112px;aspect-ratio:2;flex:none;justify-content:center;background:#111114;border-radius:7px;overflow:hidden;border:1px solid #48484c}
+.labPhoto img{width:100%;height:100%;object-fit:cover}
+.vehicleIdentity{display:grid;min-width:0;gap:3px}
+.vehicleIdentity h2[title]{padding:0;font-size:clamp(21px,2vw,30px)}
+.vehicleIdentity h2:before{display:none}
+.vehicleIdentity span{font-size:13px;color:#b5b4be}
+.vehicleDetails>.close{top:21px;right:17px;background:transparent}
+@media(max-width:1130px){
+ .vehicleDetails>.vehicleTitle{gap:9px;padding-inline:14px 60px}
+ .vehicleTitle .editName,.vehicleTitle .deleteVehicle{padding:8px;font-size:0;gap:0}
+ .vehicleTabs button{padding-inline:10px}
+}
+.tune{flex:1}
+.tune button:disabled{cursor:default;opacity:.45}
+.tuneNav{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--border);padding:0 6px;flex:none}
+.tuneNav button{flex:1 1 33%;font-size:13px;position:relative;padding:9px 4px;border-radius:0;color:#c7c7cd;border-bottom:2px solid transparent}
+.tuneNav button[aria-pressed=true]{color:var(--amber);border-color:currentColor;font-weight:600}
+.tuneNav i{position:absolute;right:1px;top:8px;width:4px;height:4px;background:var(--amber);border-radius:50%}
+.tuneBody{display:grid;grid-template-columns:clamp(360px,31vw,480px) minmax(0,1fr);min-height:0;flex:1}
+.tuneControls{background:#1c1c20;border-right:1px solid var(--border)}
+.tuneList,.dyn{overflow:auto;scrollbar-width:thin;scrollbar-color:#545459 transparent;overscroll-behavior:contain}
+.tuneList{padding:0 19px 14px}
+.tuneField{padding:16px 0}
+.tuneField+.tuneField,.tuneSummary{border-top:1px solid var(--border)}
+.tuneRow{gap:6px}
+.tuneRow label{font-size:16px;font-weight:600;margin-right:auto;min-width:0}
+.tune small{font:12px/1.45 Consolas,monospace;color:#aaaab6;display:block;overflow-wrap:anywhere;margin-top:3px;user-select:text}
+.tuneRow input{background:#101013;border:1px solid #515159;border-radius:6px;width:90px;font-size:15px;padding:6px;text-align:right;font-variant-numeric:tabular-nums}
+.tuneRow input[aria-invalid=true]{border-color:#ff977f}
+.tuneRow button{color:var(--amber);padding:5px}
+.tune p{font-size:13px;color:#c1c1cb;line-height:1.45;margin:7px 0}
+.tune input[type=range]{display:block;width:100%;margin:10px 0 5px;cursor:pointer;accent-color:var(--amber)}
+.tuneScale,.driveSplit{justify-content:space-between;gap:6px;font-size:12px;color:#b4b4bf;font-variant-numeric:tabular-nums}
+.driveSplit{color:var(--amber);font-weight:600}
+.tune b{color:var(--amber);font-weight:600;background:none;margin:0;padding:0}
+.tuneSummary{padding:14px 0}
+.tuneSummary summary{color:var(--amber);cursor:pointer;font-size:14px}
+.tuneActions{justify-content:flex-end;gap:16px;padding:10px 19px;border-top:1px solid var(--border);font-size:14px;min-height:58px}
+.tuneActions button{padding:9px 14px;font-weight:600}
+.tuneActions span{margin-left:auto;color:#c6c6ce}
+.tuneActions button:nth-child(2):not(.tuneApply){margin-left:auto;color:#ffa58a}
+.tuneApply,.dynRivals button{background:var(--amber);color:#211607}
+.tuneApply:hover,.dynRivals button:hover{background:#ffcd80}
+.gearEditor{padding:16px 0 10px;font-variant-numeric:tabular-nums}
+.gearHeader,.gearHeader button{display:flex;align-items:center;gap:6px}
+.gearHeader label{font-size:15px;font-weight:600}
+.gearHeader select,.gearGrid input{background:#101013;border:1px solid #515159;border-radius:6px;color:inherit;padding:6px;font-size:14px;width:100%;min-width:0}
+.gearHeader select{width:54px;cursor:pointer}
+.gearHeader button,.gearGrid button{padding:6px;color:var(--amber);font-size:13px}
+.gearHeader button{margin-left:auto}
+.gearGrid{display:grid;align-items:center;grid-template-columns:1fr 86px minmax(82px,1.3fr) 26px;gap:9px}
+.gearHead{margin-top:16px;color:#aaaab6;font-size:11px;text-transform:uppercase;letter-spacing:1px}
+.gearEntry{padding:9px 0;border-bottom:1px solid var(--border)}
+.gearEntry label{font-weight:600;font-size:14px}
+.gearEntry small{font-weight:400;margin-top:0}
+.gearGrid input[aria-invalid=true]{border-color:#ff977f}
+.gearEntry p[role=alert]{color:#ffad94;margin:4px 0 0}
+.gearSpeed,.gearReverse{font-size:13px;color:#ceced5}
+.gearSpeed i{display:block;height:3px;background:var(--amber);border-radius:2px;margin-top:5px}
+.gearReverse{color:#aaaab6}
+.tuneReview{padding:18px 0}
+.tuneReview button{width:100%;justify-content:space-between;gap:12px;padding:12px 6px;font-size:14px;border-bottom:1px solid var(--border)}
+.tuneReview span{font-variant-numeric:tabular-nums}
+.tuneReview p{margin-top:18px}
+.tuneLoading,.tuneError{padding:20px 24px;gap:12px}
+.tuneError{color:#ffa58a;max-height:22vh;overflow:auto;overflow-wrap:anywhere}
+.dyn{--gap:clamp(9px,1vw,17px);padding:var(--gap);gap:var(--gap);font-variant-numeric:tabular-nums;background:#101013}
+.dynTop,.dynTitle,.dynBottom,.dynResults,.dynMarkers{justify-content:space-between;gap:8px}
+.dynTop h3{font-size:16px;letter-spacing:-.2px}
+.dynTop button{color:var(--amber);font-size:13px;gap:6px}
+.dynInfo,.dynMessage{font-size:14px;line-height:1.55;color:#ddd9d3;background:#2b241c;border-radius:9px;padding:12px 15px}
+.dynStats,.dynPanels{display:grid;gap:var(--gap);grid-template-columns:repeat(4,minmax(0,1fr))}
+.dynStats>div,.dynPanel{background:linear-gradient(140deg,#202024,#19191c);border-radius:12px;border:1px solid #38383e;padding:clamp(10px,1vw,16px);min-width:0}
+.dynStats small,.dynDials small{font:600 11px "Segoe UI",sans-serif;text-transform:uppercase;color:#babac3;letter-spacing:1.25px;margin:0 0 4px}
+.dynStats strong,.dynDials strong,.dynResults strong{font-size:clamp(21px,1.87vw,31px);font-weight:650;letter-spacing:-.7px}
+.dynStats span,.dynStats>div>div,.dynTitle span,.dynBottom,.dynRivals,.dynResults,.dynResults small,.dynDials span{font:12px "Segoe UI",sans-serif;color:#b5b5bf;font-variant-numeric:tabular-nums}
+.dynStats>div>div{margin-top:2px}
+.dynPanels{min-height:0;flex:1 0 calc(438px + var(--gap));grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(219px,1fr))}
+.dynPanel{gap:7px}
+.dynTitle h4{margin:0;font-size:clamp(14px,1.1vw,17px);font-weight:600}
+.dynDials{display:grid;align-items:center;grid-template-columns:1fr 1fr .6fr;gap:4%;min-height:0;flex:1}
+.dynGauge,.dynPlot{display:block;width:100%;height:100%;min-height:0;min-width:0;overflow:visible}
+.dynPlot{flex:1}
+.dynDials>div{border:1px solid var(--border);padding:12px 4px;background:#131315;text-align:center;border-radius:10px}
+.dynDials strong{display:block;color:var(--amber);font-size:clamp(30px,3vw,44px);line-height:1.1}
+.dynBottom{min-height:22px;white-space:nowrap}
+.dynBottom button{font-size:12px;border:1px solid #54545c;padding:6px 10px;gap:5px}
+.dynKey{display:flex;align-items:center;gap:6px;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.dynKey i{height:0;border-radius:0;background:none;border-width:2px 0 0;width:17px;flex:none}
+.dynRivals{gap:8px}
+.dynRivals select{font:14px "Segoe UI";background:#151518;border:1px solid #48484f;border-radius:7px;color:#eee;padding:5px 9px;min-width:0;flex:1;cursor:pointer}
+.dynRivals button{font-size:13px;padding:7px 15px;font-weight:600;gap:6px}
+.dynTrack{flex:1;background:#111114;border-radius:8px;display:grid;grid-template-rows:1fr 1fr 15px;padding:5px 22px 3px 10px;min-height:0;position:relative}
+.dynTrack:after{content:"";position:absolute;right:12px;top:6px;bottom:20px;width:8px;background:repeating-conic-gradient(#bbb 0 25%,#333 0 50%) 0 0/8px 8px}
+.dynTrack>div:not(.dynMarkers){position:relative;background:linear-gradient(90deg,#ffffff0d 1px,transparent 1px) 0 0/25% 100%;min-height:0}
+.dynTrack>div:first-child{border-bottom:1px dashed #44444b}
+.dynCar{width:15%;max-width:68px;height:80%;position:absolute;top:10%}
+.dynMarkers{font:10px Consolas,monospace;color:#aaaab3}
+.dynResults>div:last-child{text-align:right}
+.dynResults>div{max-width:35%;min-width:0}
+.dynResults strong{font-size:17px;color:var(--amber);letter-spacing:0}
+.dynResults>div:last-child strong{color:#95b4d6}
+.dynResults small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
+@media(max-width:1130px){
+ .tuneBody{grid-template-columns:340px minmax(0,1fr)}
+ .dynPanels{min-height:1007px;flex-basis:auto;grid-template-columns:1fr;grid-template-rows:repeat(4,245px)}
+ .dynStats{grid-template-columns:1fr 1fr}
+ .tuneNav button{font-size:12px;padding-inline:4px}
+ .tuneList{padding-inline:14px}
+}
+@media(max-height:780px){
+ .vehicleDetails>.vehicleTitle{min-height:64px;padding-block:7px}
+ .labPhoto{width:94px}
+ .vehicleDetails>.close{top:13px} .tuneActions{min-height:48px;padding-block:6px}  .dyn{--gap:9px}  .dynStats>div,.dynPanel{padding:9px 11px}  .dynStats strong{font-size:21px}  .dynStats small{margin-bottom:0}  @media(min-width:1131px){.dynPanels{flex-basis:419px;grid-template-rows:repeat(2,minmax(205px,1fr))}} }

@@ -403,7 +403,8 @@ fn lighting(
             * (1. + 0.9 * fresnel)
             * (reflection[k] * 1.92 + sky * 29. + 12. * fresnel)
             * visibility.sqrt();
-        (base + spec * spec).sqrt() * contact
+        let pearl = m.pearl.map_or(0., |p| p.reflectivity * (p.colour[k] as f32 / 255.).powi(2));
+        (base + spec * spec * (1. + pearl)).sqrt() * contact
     });
     tone_map(color)
 }
@@ -696,6 +697,8 @@ mod tests {
                 &HashMap::new(),
                 &("606060".into(), "ffffff".into()),
                 flying,
+                None,
+                None,
             )
         };
         let plane = make("vehicle_paint1", true);
@@ -726,6 +729,8 @@ mod tests {
                 &HashMap::new(),
                 &Default::default(),
                 false,
+                None,
+                None,
             )
         });
         bake_visibility(&mut draws, &mats);
@@ -824,6 +829,9 @@ mod tests {
             gloss: 0.,
             tex: None,
             color: [0.; 3],
+            uses_livery_uv: false,
+            body_atlas: false,
+            pearl: None,
             lit: false,
         }];
         ground(&mut draws, &mats, "bike");
@@ -843,6 +851,9 @@ mod tests {
             gloss: 0.,
             tex: None,
             color: [0.; 3],
+            uses_livery_uv: false,
+            body_atlas: false,
+            pearl: None,
             lit: false,
         }];
         let floor = Floor::new(&[d], &mats);

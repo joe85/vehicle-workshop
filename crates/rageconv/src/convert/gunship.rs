@@ -62,8 +62,9 @@ pub fn pilot_slots(path: &Path) -> Vec<(usize, String)> {
     let Ok(data) = std::fs::read(&xml) else { return vec![] };
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
     let Ok(text) = std::str::from_utf8(data) else { return vec![] };
+    let text = crate::gta5::meta_xml(text);
     let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-    let Ok(doc) = roxmltree::Document::parse_with_options(text, opts) else { return vec![] };
+    let Ok(doc) = roxmltree::Document::parse_with_options(&text, opts) else { return vec![] };
     let matches: Vec<roxmltree::Node> = doc
         .root_element()
         .descendants()

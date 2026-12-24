@@ -16,7 +16,8 @@ pub const STEERED: [&str; 2] = ["lf", "rf"];
 pub fn role_flags(role: &str) -> i64 {
     match role {
         "wheel_turn" | "caliper" | "brakedisc" | "plate" | "lamp" | "panel_marker" => 0x0007,
-        "drive" | "window_mover" => 0x0077,
+        "drive" | "window_mover" | "wiper_mover" => 0x0077,
+        "wiper" => 0x0007,
         "door_droop" => 0x000f,
         _ => panic!("unknown derived bone role {role}"),
     }
@@ -143,6 +144,8 @@ impl FromValue for DerivedBone {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DerivationPlan {
     pub mode: String,
+    /// Source hub index and derived carrier name, for skinning only.
+    pub caliper_meshes: Vec<(usize, String)>,
     pub bones: Vec<DerivedBone>,
     pub reparented: Vec<(String, String, String)>,
     pub skipped: Vec<(String, String)>,
@@ -241,6 +244,21 @@ pub fn worlds_any<T: Trs>(bones: &[T]) -> Result<Vec<M4>, String> {
         get(bones, &mut out, i, 0)?;
     }
     Ok(out.into_iter().map(|m| m.unwrap()).collect())
+}
+
+// Steering, drive and caliper helpers copy a pivot, not a mesh scale.
+// Divide out only the source bone's own R*S column lengths, leaving inherited
+// scale intact. The original wheel/hub keeps its scale under the new parent.
+fn pivot_frame(bone: &Bone, mut world: M4) -> Result<M4, String> {
+    for (axis, scale) in bone.scl().into_iter().enumerate() {
+        if !scale.is_normal() || scale < 0.0 {
+            return Err(format!("invalid pivot scale for bone {}", bone.name));
+        }
+        for row in &mut world[..3] {
+            row[axis] /= scale;
+        }
+    }
+    Ok(world)
 }
 
 /// `_local`: (translation, quaternion) of `world` relative to `parent_world`; refuses non-rigid results.
@@ -370,6 +388,7 @@ fn round4_list(v: &[f64]) -> String {
 // --------------------------------------------------------------------------------------------- geometry evidence
 pub struct HubGeo {
     pub vertices: usize,
+    pub caliper_only: bool,
     pub centroid: Vec<f64>,
     pub box_centre: Vec<f64>,
 }
@@ -462,9 +481,22 @@ fn hub_geometry(drawable: Option<&Drawable>, bones: &[Bone], worlds: &[M4]) -> R
             bx[j] = (lo + hi) / 2.0;
         }
         let corner = hubs.iter().find(|(h, _)| *h == b).unwrap().1;
-        out.push((corner.to_string(), HubGeo { vertices: loc.len(), centroid: c, box_centre: bx }));
+        out.push((corner.to_string(), HubGeo {
+            vertices: loc.len(), centroid: c, box_centre: bx,
+            caliper_only: caliper_only(&loc),
+        }));
     }
     Ok(out)
+}
+
+// A disc spans the axle. Only transfer a compact one-sided brake assembly
+// that clears the spindle. Leave full rotors and mixed assemblies alone.
+fn caliper_only(points: &[[f64; 3]]) -> bool {
+    points.len() >= 12
+        && points.iter().all(|p| p[0].abs() < 0.22 && (0.03..0.36).contains(&p[1].hypot(p[2])))
+        && [1, 2].iter().any(|&axis| {
+            points.iter().all(|p| p[axis] > 0.015) || points.iter().all(|p| p[axis] < -0.015)
+        })
 }
 
 /// Fit the rear mount to a plate face rigidly attached to `bumper`.
@@ -702,6 +734,18 @@ fn cargo_markers(d: &Drawable, idx: &[(String, usize)], worlds: &[M4]) -> Vec<(&
 
 /// Bounds of rigid emitter triangles (float32 lo, hi), before output LOD selection, in insertion order.
 pub fn rear_emitters(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f32; 3])> {
+    emitter_bounds(d, bones, true)
+}
+
+pub(crate) fn rear_lamp_bounds(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f32; 3])> {
+    emitter_bounds(d, bones, false).into_iter().filter(|(name, _, hi)| {
+        hi[1] < 0. && matches!(name.as_str(), "taillight_l" | "taillight_r" | "brakelight_l" |
+            "brakelight_r" | "brakelight_m" | "indicator_lr" | "indicator_rr" |
+            "reversinglight_l" | "reversinglight_r")
+    }).collect()
+}
+
+fn emitter_bounds(d: &Drawable, bones: &[Bone], rear_only: bool) -> Vec<(String, [f32; 3], [f32; 3])> {
     let mut boxes: Vec<(String, [f32; 3], [f32; 3])> = Vec::new();
     let lod = match d.lods.iter().flatten().next() {
         Some(l) => l,
@@ -723,7 +767,7 @@ pub fn rear_emitters(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f3
             uniq.dedup();
             for k in uniq {
                 let name = bones[gv.palette[k as usize] as usize].name.to_lowercase();
-                if !(name.starts_with("brakelight_") || name.starts_with("taillight_") || name.starts_with("reversinglight_")) {
+                if rear_only && !(name.starts_with("brakelight_") || name.starts_with("taillight_") || name.starts_with("reversinglight_")) {
                     continue;
                 }
                 let ok = |v: usize| ids[v] == k && rigid[v];
@@ -758,7 +802,169 @@ pub fn rear_emitters(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f3
             }
         }
     }
-    boxes.into_iter().filter(|(_, lo, hi)| hi[1] < 0.0 && hi[1] - lo[1] < 0.6f32).collect()
+    boxes.into_iter().filter(|(_, lo, hi)| (!rear_only || hi[1] < 0.0) && hi[1] - lo[1] < 0.6f32).collect()
+}
+
+/// Registry coordinates are in vehicle space, including lights parented
+/// to a hatch or door. Some source pivots are only animation origins.
+pub fn lamp_positions(source: &Drawable, rig: &Skeleton) -> Result<Dict, String> {
+    let mut lamps = Dict::new();
+    for (name, p) in lamp_points(source, rig)? {
+        lamps.set(name, Value::List(p.into_iter().map(Value::Float).collect()));
+    }
+    Ok(lamps)
+}
+
+pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f64; 3])>, String> {
+    let bounds = source.skeleton.as_ref()
+        .map(|s| emitter_bounds(source, &s.bones, false)).unwrap_or_default();
+    let mut lamps = Vec::new();
+    for (bone, world) in rig.bones.iter().zip(worlds_any(&rig.bones)?) {
+        let name = bone.name.to_ascii_lowercase();
+        // Lens children select a surface in the drawable, not a new light source.
+        if name.ends_with("_glass") { continue; }
+        if !name.contains("light") && !name.starts_with("indicator_") && !name.starts_with("marker_") {
+            continue;
+        }
+        let mut p = la::trans(&world);
+        if let Some((_, lo, hi)) = bounds.iter().find(|(n, _, _)| n == &name) {
+            if (0..3).any(|k| p[k] < lo[k] as f64 - 0.05 || p[k] > hi[k] as f64 + 0.05) {
+                p = [0, 1, 2].map(|k| (lo[k] as f64 + hi[k] as f64) * 0.5);
+            }
+        }
+        if p.iter().all(|v| v.is_finite()) && p.iter().any(|v| v.abs() > 0.001) {
+            lamps.push((name, p));
+        }
+    }
+    Ok(lamps)
+}
+
+// Vertical ray from inside the cabin. Ignore upward-facing exterior panels.
+fn ceiling_hit(x: f32, y: f32, [a, b, c]: [[f32; 3]; 3]) -> Option<f32> {
+    let det = (b[1]-c[1])*(a[0]-c[0]) + (c[0]-b[0])*(a[1]-c[1]);
+    if det >= -1e-9 {
+        return None;
+    }
+    let u = ((b[1]-c[1])*(x-c[0]) + (c[0]-b[0])*(y-c[1])) / det;
+    let v = ((c[1]-a[1])*(x-c[0]) + (a[0]-c[0])*(y-c[1])) / det;
+    let w = 1. - u - v;
+    (u >= -1e-5 && v >= -1e-5 && w >= -1e-5).then_some(u*a[2] + v*b[2] + w*c[2])
+}
+
+// Only a standalone, rigid, thin light surface is safe to rebind as a unit.
+// Shared batches (for instance, dash and roof lights together) stay intact.
+pub(crate) fn cabin_emitter(d: &Drawable, g: &Geometry) -> Option<[f32; 3]> {
+    if shader_name(d, g) != "vehicle_lightsemissive" {
+        return None;
+    }
+    let bones = &d.skeleton.as_ref()?.bones;
+    let v = GeomView::new(g)?;
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for &i in v.faces.iter().flatten() {
+        let p = v.positions.get(i)?;
+        let bone = bones.get(*v.palette.get(v.dominant(i) as usize)? as usize)?;
+        if v.max_weight(i) != 255 || !fixed_cabin_surface(bone) {
+            return None;
+        }
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let [w, l, h] = [0, 1, 2].map(|k| hi[k] - lo[k]);
+    if !(0.02..=0.32).contains(&w) || !(0.01..=0.25).contains(&l) || h > 0.05 || h > w.min(l) {
+        return None;
+    }
+    Some([0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5))
+}
+
+fn fixed_cabin_surface(b: &Bone) -> bool {
+    matches!(b.name.to_ascii_lowercase().as_str(), "chassis" | "bodyshell" | "interior" | "roof")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CabinLight {
+    Joint([f32; 3]),
+    Emitter([f32; 3]),
+    Headliner([f32; 3]),
+}
+
+impl CabinLight {
+    pub fn position(self) -> [f32; 3] {
+        match self {
+            Self::Joint(p) | Self::Emitter(p) | Self::Headliner(p) => p,
+        }
+    }
+}
+
+/// Prefer the named joint, then a unique emitter against the headliner.
+/// Only approximate between the seats when there is a confirmed fixed roof.
+pub fn cabin_light(d: &Drawable, enclosed: bool) -> Option<CabinLight> {
+    let bones = &d.skeleton.as_ref()?.bones;
+    let idx = name_index(bones);
+    let worlds = worlds_any(bones).ok()?;
+    let point = |name| Some(la::trans(&worlds[lookup(&idx, name)?]).map(|v| v as f32));
+    if let Some(p) = point("interiorlight") {
+        return (p.iter().all(|v| v.is_finite()) && p.iter().any(|v| v.abs() > 0.001))
+            .then_some(CabinLight::Joint(p));
+    }
+    if !enclosed {
+        return None;
+    }
+    let a = point("seat_dside_f")?;
+    let b = point("seat_pside_f")?;
+    if a[0]*b[0] >= 0. || (a[1]-b[1]).abs() > 0.35 {
+        return None;
+    }
+    let [x, y, z] = [0, 1, 2].map(|k| (a[k] + b[k]) * 0.5);
+    let lod = d.lods.iter().flatten().next()?;
+    let geometries = || lod.models.iter().flat_map(|m| &m.geometries);
+    let candidates: Vec<_> = geometries().filter_map(|g| cabin_emitter(d, g))
+        .filter(|p| (p[0]-x).abs() < 0.18 && (-0.85..=0.35).contains(&(p[1]-y))
+            && (0.5..=1.35).contains(&(p[2]-z))).collect();
+    let mut probes = vec![([x, y, z], [f32::NEG_INFINITY; 3])];
+    if let [p] = candidates.as_slice() {
+        probes.push((*p, [f32::NEG_INFINITY; 3]));
+    }
+    let fixed: Vec<_> = bones.iter().map(fixed_cabin_surface).collect();
+    for g in geometries() {
+        let shader = shader_name(d, g);
+        if shader.contains("glass") || shader.contains("emissive") {
+            continue;
+        }
+        let Some(view) = GeomView::new(g) else { continue };
+        for face in &view.faces {
+            if face.iter().any(|&i| i >= view.count() || view.positions[i][2] < z + 0.4) {
+                continue;
+            }
+            let tri = face.map(|i| view.positions[i]);
+            if !face.iter().all(|&i| view.palette.get(view.dominant(i) as usize)
+                    .and_then(|&bone| fixed.get(bone as usize)) == Some(&true)) {
+                continue;
+            }
+            for (p, lining) in &mut probes {
+                if tri.iter().all(|v| v[1] < p[1]) || tri.iter().all(|v| v[1] > p[1]) {
+                    continue;
+                }
+                for (hit, dx) in lining.iter_mut().zip([-0.14, 0., 0.14]) {
+                    if let Some(h) = ceiling_hit(p[0] + dx, p[1], tri) {
+                        if (0.5..=1.35).contains(&(h - z)) {
+                            *hit = hit.max(h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let continuous = |hits: &[f32; 3]| hits.iter().all(|h| (h - hits[1]).abs() < 0.06);
+    if let Some((p, hits)) = probes.get(1) {
+        if continuous(hits) && (0.0..=0.06).contains(&(hits[1] - p[2])) {
+            return Some(CabinLight::Emitter(*p));
+        }
+    }
+    let lining = probes[0].1;
+    continuous(&lining).then_some(CabinLight::Headliner([x, y, lining[1] - 0.02]))
 }
 
 // --------------------------------------------------------------------------------------------- planning
@@ -800,7 +1006,24 @@ pub(crate) fn window_door(bones: &[Bone], pane: usize) -> Option<usize> {
     is_door(bones.get(door)?).then_some(door)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HighBeams {
+    pub points: [[f32; 3]; 2],
+    pub emitters: [Option<&'static str>; 2],
+    pub glass: [bool; 2],
+}
+
 pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable>) -> Result<DerivationPlan, String> {
+    plan_with_cabin(src, mode, drawable, None)
+}
+
+fn plan_with_cabin(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
+                   cabin: Option<[f32; 3]>) -> Result<DerivationPlan, String> {
+    plan_with_lights(src, mode, drawable, cabin, None)
+}
+
+fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
+                    cabin: Option<[f32; 3]>, beams: Option<HighBeams>) -> Result<DerivationPlan, String> {
     if !MODES.contains(&mode) {
         return Err(format!(
             "derived bone mode must be one of ('native', 'keep-hierarchy', 'off'), not '{mode}'"));
@@ -860,6 +1083,8 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
         let wparent: Option<String> = if bones[wi].parent >= 0 { Some(bones[bones[wi].parent as usize].name.clone()) } else { None };
         let hi = lookup(&idx, &hn);
         let hub_world = match hi { Some(h) => worlds[h], None => worlds[wi] };
+        let wheel_frame = pivot_frame(&bones[wi], worlds[wi])?;
+        let hub_frame = pivot_frame(&bones[hi.unwrap_or(wi)], hub_world)?;
         let hub_src = if hi.is_some() { hn.clone() } else { wn.clone() };
         let hub_note: Vec<String> = if hi.is_some() {
             vec![]
@@ -873,25 +1098,57 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
         let steered = STEERED.contains(&c);
         let turn = format!("wheel_turn_{c}");
         let mut has_turn = false;
+        let mut bike_steered = false;
         if steered {
-            if let Some(wp) = &wparent {
-                has_turn = add(&mut plan, &turn, wp, worlds[wi], "wheel_turn",
-                    &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
-                    vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
-                    vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
-                          that rig geometry has no GTA V source, so it is not reproduced".into()]);
-                if has_turn && mode == "native" {
-                    plan.reparented.push((bones[wi].name.clone(), wp.clone(), turn.clone()));
-                    if let Some(h) = hi {
-                        plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), turn.clone()));
-                        hparent = Some(turn.clone());
+            if c == "lf" && lookup(&idx, "wheel_rf").is_none() {
+                if let Some(fi) = lookup(&idx, "forks_u") {
+                    let hb = lookup(&idx, "handlebars");
+                    let (top, hb_under_forks) = match hb {
+                        Some(hi) if bones[fi].parent == hi as i64 => (hi, false),
+                        Some(hi) if bones[hi].parent == fi as i64 => (fi, true),
+                        _ => (fi, false),
+                    };
+                    let fork_parent = if bones[top].parent >= 0 {
+                        bones[bones[top].parent as usize].name.clone()
+                    } else {
+                        "chassis".into()
+                    };
+                    has_turn = add(&mut plan, &turn, &fork_parent, worlds[fi], "wheel_turn",
+                        &format!("world = source {} world (steering pivot at the upper fork joint, native motorcycle convention)", bones[fi].name),
+                        vec![bones[fi].name.clone()], "VN relation; SI (fork pivot)",
+                        vec!["native GTA VI places wheel_turn_lf -> handlebars -> forks_u at the upper fork/steering joint".into()]);
+                    if has_turn && mode == "native" {
+                        if hb_under_forks {
+                            let hbi = hb.unwrap();
+                            plan.reparented.push((bones[hbi].name.clone(), bones[fi].name.clone(), turn.clone()));
+                            plan.reparented.push((bones[fi].name.clone(), fork_parent, bones[hbi].name.clone()));
+                        } else {
+                            plan.reparented.push((bones[top].name.clone(), fork_parent, turn.clone()));
+                        }
+                    }
+                    bike_steered = has_turn;
+                }
+            }
+            if !bike_steered {
+                if let Some(wp) = &wparent {
+                    has_turn = add(&mut plan, &turn, wp, wheel_frame, "wheel_turn",
+                        &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
+                        vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
+                        vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
+                              that rig geometry has no GTA V source, so it is not reproduced".into()]);
+                    if has_turn && mode == "native" {
+                        plan.reparented.push((bones[wi].name.clone(), wp.clone(), turn.clone()));
+                        if let Some(h) = hi {
+                            plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), turn.clone()));
+                            hparent = Some(turn.clone());
+                        }
                     }
                 }
             }
         }
         let cal_parent: Option<String> = if hi.is_some() {
             hparent.clone()
-        } else if has_turn && mode == "native" {
+        } else if has_turn && !bike_steered && mode == "native" {
             Some(turn.clone())
         } else {
             wparent.clone()
@@ -899,22 +1156,26 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
         let mut gnote = vec![];
         if let Some((_, g)) = geo.iter().find(|(k, _)| k == c) {
             gnote.push(format!(
-                "source geometry skinned to {hn}: {} vertices, centroid {} and box centre {} in the hub frame \
-                 (corroborates the hub as the caliper carrier: axial offset ~0, centred on the axle height)",
+                "source geometry skinned to {hn}: {} vertices, centroid {} and box centre {} in the hub frame",
                 g.vertices, round4_list(&g.centroid), round4_list(&g.box_centre)));
         }
         let mut notes = hub_note.clone();
         notes.extend(gnote);
-        add(&mut plan, &format!("caliper_{c}"), &py_str_opt(&cal_parent), hub_world, "caliper",
+        let added = add(&mut plan, &format!("caliper_{c}"), &py_str_opt(&cal_parent), hub_frame, "caliper",
             &format!("world = source {hub_src} world; parent = parent of {hub_src} (native: caliper is the hub's sibling, \
                       identity relative to the hub)"),
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", notes);
+        if mode == "native" && added && geo.iter().any(|(k, g)| k == c && g.caliper_only) {
+            if let Some(h) = hi {
+                plan.caliper_meshes.push((h, format!("caliper_{c}")));
+            }
+        }
         let disc_parent = if hi.is_some() { hn.clone() } else { wn.clone() };
         add(&mut plan, &format!("brakedisc_{c}"), &disc_parent, hub_world, "brakedisc",
             &format!("world = source {hub_src} world; parent = {disc_parent} (native: brakedisc is the hub's child, identity)"),
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", hub_note.clone());
         if let Some(wp) = &wparent {
-            add(&mut plan, &format!("wheel_{c}_drive"), wp, worlds[wi], "drive",
+            add(&mut plan, &format!("wheel_{c}_drive"), wp, wheel_frame, "drive",
                 &format!("world = source {wn} world; parent = source parent of {wn} ({wp}; native: unsteered \
                           suspension frame)"),
                 vec![wn.clone()], "VN position relation (native 12/12); rotation SI",
@@ -938,15 +1199,24 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
             let mover = format!("{window}_mover");
             // Native front doors on Banshee, Elegy and Dominator have a
             // separate hinge frame. Keep the door and glass bind worlds intact.
-            if corner.ends_with('f') && bones[di].parent >= 0
-                && bones[bones[di].parent as usize].name.eq_ignore_ascii_case("chassis")
+            // A door can be nested under a fixed windscreen in the source.
+            // Anchor its hinge to the chassis, independently of breakable glass.
+            // Leave moving or unknown intermediate joints alone.
+            let parent = bones.get(bones[di].parent as usize);
+            let chassis_hinge = parent.is_some_and(|p| {
+                p.name.eq_ignore_ascii_case("chassis")
+                    || (matches!(p.name.to_ascii_lowercase().as_str(), "windscreen" | "windscreen_r")
+                        && p.flags & 8 == 0
+                        && bones.get(p.parent as usize).is_some_and(|b| b.name.eq_ignore_ascii_case("chassis")))
+            });
+            if corner.ends_with('f') && chassis_hinge
                 && bones[di].scale.as_f64_vec().iter().all(|&s| la::isclose(s, 1.0, 1e-6))
                 && bones[di].flags & 8 != 0
             {
                 let droop = format!("door_droop_{side}_f");
                 if add(&mut plan, &droop, "chassis", worlds[di], "door_droop", "front door hinge",
                        vec![door.clone()], "VN front door hierarchy", vec![]) {
-                    plan.reparented.push((door.clone(), "chassis".into(), droop));
+                    plan.reparented.push((door.clone(), bones[bones[di].parent as usize].name.clone(), droop));
                 }
             }
             if add(&mut plan, &mover, &door, worlds[wi], "window_mover", "closed window bind frame",
@@ -1015,7 +1285,16 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
                 }
             }
         }
-        let emitters = rear_emitters(d, bones);
+        let emitters = rear_lamp_bounds(d, bones);
+        for (name, _, _) in &emitters {
+            let glass = format!("{name}_glass");
+            if let Some(i) = lookup(&idx, name) {
+                if lookup(&idx, &glass).is_none() {
+                    add(&mut plan, &glass, name, worlds[i], "lamp", "rear lens at lamp origin",
+                        vec![name.clone()], "VN rear lamp hierarchy, HY lens origin", vec![]);
+                }
+            }
+        }
         let em = |n: &str| emitters.iter().find(|(k, _, _)| k == n);
         for side in ["l", "r"] {
             let tail = format!("taillight_{side}");
@@ -1034,6 +1313,51 @@ pub fn plan_derived_bones(src: &Skeleton, mode: &str, drawable: Option<&Drawable
                         "shared centre reverse lamp", vec![reverse.clone()], "HY shared rear assembly", vec![]);
                 }
             }
+        }
+    }
+    if let ("native", Some(pair)) = (mode, beams) {
+        for (i, side) in ["l", "r"].into_iter().enumerate() {
+            let high = format!("headlight_hi_{side}");
+            let low = format!("headlight_{side}");
+            let source = pair.emitters[i].and_then(|n| lookup(&idx, n))
+                .or_else(|| lookup(&idx, &low)).or_else(|| lookup(&idx, &format!("{low}f")));
+            let frame = if let Some(j) = lookup(&idx, &high) {
+                worlds[j]
+            } else {
+                let Some(j) = source.or_else(|| lookup(&idx, "chassis")) else { continue };
+                let mut pose = worlds[j];
+                for k in 0..3 { pose[k][3] = pair.points[i][k] as f64; }
+                let parent = source.and_then(|s| bones.get(bones[s].parent as usize))
+                    .map(|b| b.name.as_str()).unwrap_or("chassis");
+                if lookup(&idx, parent).is_none() || !add(&mut plan, &high, parent, pose, "lamp",
+                    "high beam at paired inner emitter or shared headlamp", vec![bones[j].name.clone()],
+                    "VN high beam tag, HY source mount", vec![]) { continue; }
+                pose
+            };
+            if pair.glass[i] {
+                add(&mut plan, &format!("{high}_glass"), &high, frame, "lamp", "high beam lens",
+                    vec![high.clone()], "VN high beam lens hierarchy", vec![]);
+            }
+        }
+    }
+    if let ("native", Some(p)) = (mode, cabin) {
+        let lamp = "interiorlight";
+        let mut mount = lookup(&idx, lamp).map(|i| worlds[i]);
+        if mount.is_none() {
+            if let Some(i) = ["interior", "bodyshell", "chassis"].iter().find_map(|n| lookup(&idx, n)) {
+                let mut frame = worlds[i];
+                for k in 0..3 {
+                    frame[k][3] = p[k] as f64;
+                }
+                if add(&mut plan, lamp, &bones[i].name, frame, "lamp", "high-detail cabin light mount",
+                       vec!["seat_dside_f".into(), "seat_pside_f".into()], "HY cabin placement", vec![]) {
+                    mount = Some(frame);
+                }
+            }
+        }
+        if let Some(frame) = mount {
+            add(&mut plan, "interiorlight_glass", lamp, frame, "lamp", "lens at lamp origin",
+                vec![lamp.into()], "VN interior light hierarchy", vec![]);
         }
     }
     Ok(plan)
@@ -1082,7 +1406,15 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
     for (bn, old, new) in &plan.reparented {
         let i = lookup(&names, &bn.to_lowercase()).unwrap();
         let ni = lookup(&names, &new.to_lowercase()).unwrap();
-        let (t, q) = local(&worlds[ni], &worlds[i])?;
+        let frame = if new.starts_with("wheel_turn_") {
+            pivot_frame(&bones[i], worlds[i])?
+        } else {
+            if !bones[i].scl().iter().all(|&s| la::isclose(s, 1.0, 1e-6)) {
+                return Err(format!("cannot reparent scaled bone {bn}"));
+            }
+            worlds[i]
+        };
+        let (t, q) = local(&worlds[ni], &frame)?;
         let b = &mut bones[i];
         b.parent = ni as i64;
         if new.starts_with("door_droop_") {
@@ -1093,9 +1425,6 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
         r.set("from", old.clone());
         r.set("to", new.clone());
         b.extras.set("reparented", Value::Dict(r));
-        if !b.scale.as_f64_vec().iter().all(|&s| la::isclose(s, 1.0, 1e-6)) {
-            return Err(format!("cannot reparent scaled bone {bn}"));
-        }
     }
     let after = worlds_any(&bones)?;
     for i in 0..src.bones.len() {
@@ -1153,23 +1482,34 @@ fn repair_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Re
         }
         let [pos, wheel, far, mate, mate_wheel] = [h, w, wrong, peer, pw].map(|i| la::trans(&worlds[i]));
         let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let (axis, value) = if let Some(x) = mirrored_hub_x(pos, wheel, mate, mate_wheel) {
-            (0, x)
+        let mut corrected = worlds[h];
+        if let Some(x) = mirrored_hub_x(pos, wheel, mate, mate_wheel) {
+            corrected[0][3] = x;
         } else if (wheel[1] - far[1]).abs() >= 1.0 && la::norm3(sub(pos, far)) <= 0.15
             && la::norm3(sub(mate, mate_wheel)) <= 0.15 && (wheel[1] - mate_wheel[1]).abs() <= 0.15 {
-            (1, wheel[1] + mate[1] - mate_wheel[1])
+            corrected[1][3] = wheel[1] + mate[1] - mate_wheel[1];
+        } else if wheel[0].abs() > 0.3 && (wheel[0] + mate_wheel[0]).abs() < 0.05
+            && (wheel[1] - far[1]).abs() > 1.0
+            && (pos[1] - wheel[1]).hypot(pos[2] - wheel[2]) > 0.025
+            && (1..3).all(|k| (wheel[k] - mate_wheel[k]).abs() < 0.025
+                && ((pos[k] - wheel[k]) - (mate[k] - mate_wheel[k])).abs() < 0.025) {
+            // Both donor hubs can be equally stale. Match the wheel axis,
+            // preserving a plausible inboard disc offset along the axle.
+            corrected[1][3] = wheel[1];
+            corrected[2][3] = wheel[2];
+            if !(-0.12..=0.025).contains(&((pos[0] - wheel[0]) * wheel[0].signum())) {
+                corrected[0][3] = wheel[0];
+            }
         } else {
             continue;
-        };
-        let mut corrected = worlds[h];
-        corrected[axis][3] = value;
+        }
         let parent = bones[h].parent as usize;
-        let (t, q) = local(&worlds[parent], &corrected)?;
+        let (t, q) = local(&worlds[parent], &pivot_frame(&bones[h], corrected)?)?;
         let b = &mut bones[h];
         set_local(b, t, q);
         b.inverse_bind = Some(m4_nd(&la::try_inv4(&corrected)?));
         add_report(report, "approximation", format!(
-            "{}: corrected {} from {:.4} to {:.4} using hub_{opposite}", b.name, ["X", "Y"][axis], pos[axis], value));
+            "{}: aligned brake pivot from {:.4?} to {:.4?} using the wheel pair", b.name, pos, la::trans(&corrected)));
     }
     Ok(Skeleton { bones, extras: src.extras.clone() })
 }
@@ -1221,13 +1561,25 @@ fn align_rear_lamps(src: &Skeleton, drawable: Option<&Drawable>, report: &mut Op
 }
 
 pub fn derive_skeleton(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
-                       mut report: Option<&mut ConversionReport>) -> Result<(Skeleton, DerivationPlan), String> {
+                       report: Option<&mut ConversionReport>) -> Result<(Skeleton, DerivationPlan), String> {
+    derive_with_cabin(src, mode, drawable, report, None)
+}
+
+pub(crate) fn derive_with_cabin(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
+                       report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>)
+                       -> Result<(Skeleton, DerivationPlan), String> {
+    derive_with_lights(src, mode, drawable, report, cabin, None)
+}
+
+pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
+                       mut report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>, beams: Option<HighBeams>)
+                       -> Result<(Skeleton, DerivationPlan), String> {
     let mut src = src.clone();
     if mode == "native" {
         src = repair_hubs(&src, &mut report)?;
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
-    let plan = plan_derived_bones(&src, mode, drawable)?;
+    let plan = plan_with_lights(&src, mode, drawable, cabin, beams)?;
     let out = apply_plan(&src, &plan)?;
     if report.is_some() {
         if mode == "off" {
@@ -1259,8 +1611,242 @@ pub fn derive_skeleton(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
 }
 
 #[cfg(test)]
+mod cabin_tests {
+    use super::*;
+
+    #[test]
+    fn shared_high_beams_follow_parent_without_replacing_low_beams() {
+        let bone = |name: &str, parent, x, y| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &[x, y, 0.]),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let rig = Skeleton { bones: vec![bone("chassis", -1, 0., 0.), bone("bumper_f", 0, 0., 2.),
+            bone("headlight_l", 1, -0.5, 0.), bone("headlight_r", 1, 0.5, 0.)], ..Default::default() };
+        let beams = Some(HighBeams { points: [[-0.5, 2., 0.],[0.5, 2., 0.]], glass: [true; 2],
+            ..Default::default() });
+        let (out, _) = derive_with_lights(&rig, "native", None, None, None, beams).unwrap();
+        assert_eq!(out.bones.len(), 8);
+        let world = worlds_any(&out.bones).unwrap();
+        for (low, high, tag) in [(2,4,0xd20d), (3,6,0xd1f3)] {
+            assert_eq!(out.bones[high].parent, 1);
+            assert_eq!(out.bones[high].tag, tag);
+            assert_eq!(world[high], world[low]);
+            assert_eq!(out.bones[high+1].parent, high as i64);
+        }
+        assert!(plan_with_lights(&out, "native", None, None, beams).unwrap().bones.is_empty());
+        assert!(plan_with_lights(&rig, "off", None, None, beams).unwrap().bones.is_empty());
+    }
+
+    #[test]
+    fn cabin_ray_requires_an_overhead_interior_face() {
+        let [a, b, c] = [[-1., -1., 1.], [0., 1., 1.2], [1., -1., 1.]];
+        assert_eq!(ceiling_hit(0., 0., [a, b, c]), Some(1.1));
+        assert_eq!(ceiling_hit(0., 0., [a, c, b]), None);
+        assert_eq!(ceiling_hit(1., 0., [a, b, c]), None);
+        assert_eq!(ceiling_hit(0., 0., [a, a, c]), None);
+    }
+
+    #[test]
+    fn cabin_mount_is_opt_in_and_respects_existing_joints() {
+        let bone = |name: &str, parent, z| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &[0., 0., z]),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton { bones: vec![bone("chassis", -1, 0.), bone("bodyshell", 0, 0.25)],
+            ..Default::default() };
+        let pos = Some([0., 0., 1.]);
+        assert!(plan_with_cabin(&rig, "native", None, None).unwrap().bones.is_empty());
+        assert!(plan_with_cabin(&rig, "off", None, pos).unwrap().bones.is_empty());
+        let (out, _) = derive_with_cabin(&rig, "native", None, None, pos).unwrap();
+        assert_eq!((out.bones[2].tag, out.bones[2].parent), (37995, 1));
+        assert_eq!((out.bones[3].tag, out.bones[3].parent), (49949, 2));
+        assert_eq!(worlds_any(&out.bones).unwrap()[3][2][3], 1.);
+        assert!(plan_with_cabin(&out, "native", None, pos).unwrap().bones.is_empty());
+        rig.bones.push(bone("interiorlight", 0, 0.75));
+        let (out, _) = derive_with_cabin(&rig, "native", None, None, pos).unwrap();
+        assert_eq!(out.bones.len(), 4);
+        assert_eq!(worlds_any(&out.bones).unwrap()[3][2][3], 0.75);
+    }
+
+    #[test]
+    #[ignore = "set CABIN_YFT to an enclosed car with a mount or headliner"]
+    fn cabin_mount_survives_native_translation() {
+        let source = crate::gta5::read_yft(std::env::var_os("CABIN_YFT").unwrap()).unwrap();
+        let d = &source.fragment.drawable;
+        let rig = d.skeleton.as_ref().unwrap();
+        let light = cabin_light(d, true).unwrap();
+        let p = light.position();
+        if !rig.bones.iter().any(|b| b.name.eq_ignore_ascii_case("interiorlight")) {
+            assert_eq!(cabin_light(d, false), None);
+        }
+        let (out, _) = derive_with_cabin(rig, "native", Some(d), None, Some(p)).unwrap();
+        let native = crate::skeleton::translate::translate_skeleton(&out, None, None).unwrap();
+        let bones = &native.skeleton.bones;
+        let lens = bones.iter().position(|b| b.tag == 49949).unwrap();
+        let lamp = bones[lens].parent as usize;
+        assert_eq!(bones[lamp].tag, 37995);
+        let world = worlds_any(bones).unwrap()[lamp];
+        assert!((0..3).all(|k| (world[k][3] - p[k] as f64).abs() < 1e-5));
+        eprintln!("Cabin lamp from {light:?}");
+        if let CabinLight::Emitter(_) = light {
+            use crate::gta6::from_v::{materials_and_geometry, PrepareOptions, SkeletonStage};
+            use crate::materials::registry::ShaderRegistry;
+            let opt = PrepareOptions { cabin_light: Some(light), lods: Some(vec![0]), ..Default::default() };
+            let stage = SkeletonStage {
+                bones: out.bones.clone(), remap: (0..out.bones.len() as i64).collect(),
+                skeleton: out, joint_limits: Value::None, derived_bones: Value::None,
+            };
+            let mut isolated = d.clone();
+            let mut expected = 0;
+            for model in &mut isolated.lods[0].as_mut().unwrap().models {
+                model.geometries.retain(|g| shader_name(d, g) == "vehicle_lightsemissive");
+                for g in &model.geometries {
+                    if cabin_emitter(d, g) == Some(p) {
+                        expected += g.indices.size() / 3;
+                    }
+                }
+            }
+            let (sh, lods, _) = materials_and_geometry(&source, &isolated, &stage, &ShaderRegistry::load().unwrap(),
+                &opt, &mut ConversionReport::default(), &mut vec![]).unwrap();
+            let mut bound = 0;
+            for g in lods[0].as_ref().unwrap().models.iter().flat_map(|m| &m.geometries) {
+                let palette = g.bone_palette.as_ref().unwrap();
+                if palette.iter().any(|&i| stage.bones[i as usize].name == "interiorlight") {
+                    // Every encoded palette includes the root. Check the actual
+                    // per-vertex joint stream instead of assuming it has weight.
+                    use crate::geometry::vertexblock as vb;
+                    let enc = g.encoded.as_ref().unwrap();
+                    let block = vb::parse(&enc.vertex_block, Some(&enc.declaration)).unwrap();
+                    let data = vb::to_vertexdata(&block).unwrap();
+                    let indices = data.blend_indices.unwrap();
+                    assert_eq!(indices.size(), block.count);
+                    for i in 0..block.count {
+                        assert_eq!(stage.bones[indices.get_int(i) as usize].name, "interiorlight");
+                    }
+                    assert_eq!(sh[g.shader_index as usize].name.as_deref(), Some("standard_vehicle_2lyr_reflector"));
+                    bound += g.indices.size() / 3;
+                }
+            }
+            assert!(expected > 0);
+            assert_eq!(bound, expected);
+            eprintln!("{bound} ceiling reflector triangles bound to interiorlight");
+        }
+    }
+}
+
+#[cfg(test)]
 mod axle_tests {
     use super::*;
+
+    #[test]
+    fn transfer_only_brackets_clear_of_the_rotating_disc() {
+        let mut bracket = vec![[0., -0.12, -0.07]; 16];
+        bracket.push([0., -0.09, 0.07]);
+        assert!(caliper_only(&bracket));
+        bracket.push([0., 0.12, 0.]);
+        assert!(!caliper_only(&bracket));
+    }
+
+    #[test]
+    fn motorcycle_steers_at_the_fork_without_moving_the_wheel() {
+        let bone = |name: &str, parent, height| Bone {
+            name: name.into(), parent,
+            translation: NdArray::from_f32(vec![3], &[0., 0., height]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            ..Default::default()
+        };
+        for bars_first in [false, true] {
+            let (top, child, fork) = if bars_first {
+                ("handlebars", "forks_u", 2)
+            } else {
+                ("forks_u", "handlebars", 1)
+            };
+            let rig = Skeleton { bones: vec![
+                bone("chassis", -1, 0.), bone(top, 0, 0.8), bone(child, 1, 0.1),
+                bone("forks_l", fork, -0.3), bone("wheel_lf", 3, -0.4),
+                bone("wheel_lr", 0, 0.1),
+            ], ..Default::default() };
+            let before = worlds_any(&rig.bones).unwrap();
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            let after = worlds_any(&out.bones).unwrap();
+            let parent = |i: usize| out.bones[i].parent as usize;
+            let bars = parent(fork as usize);
+            assert_eq!(out.bones[bars].name, "handlebars");
+            assert_eq!(out.bones[parent(bars)].name, "wheel_turn_lf");
+            assert_eq!(parent(4), 3);
+            assert_eq!(parent(3), fork as usize);
+            for i in 0..rig.bones.len() {
+                for (a, b) in before[i].iter().flatten().zip(after[i].iter().flatten()) {
+                    assert!((a - b).abs() < 1e-5, "{}", rig.bones[i].name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn steering_pivot_preserves_scaled_wheel_and_hub_worlds() {
+        let bone = |name: &str, parent, scale: [f32; 3]| Bone {
+            name: name.into(), parent,
+            translation: NdArray::from_f32(vec![3], &[-0.75, 1.4, 0.12]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0.38268343, 0.9238795]),
+            scale: NdArray::from_f32(vec![3], &scale),
+            ..Default::default()
+        };
+        for hub in [false, true] {
+            let mut rig = Skeleton { bones: vec![
+                bone("chassis", -1, [1.; 3]),
+                bone("wheel_lf", 0, [0.9999924, 0.99998474, 0.9999771]),
+            ], ..Default::default() };
+            if hub {
+                rig.bones.push(bone("hub_lf", 0, [0.97, 1., 1.02]));
+            }
+            let before = worlds_any(&rig.bones).unwrap();
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            let after = worlds_any(&out.bones).unwrap();
+            let pivot = &out.bones[out.bones[1].parent as usize];
+            assert_eq!(pivot.name, "wheel_turn_lf");
+            assert_eq!(pivot.scl(), [1.; 3]);
+            for i in 1..rig.bones.len() {
+                assert_eq!(rig.bones[i].scale, out.bones[i].scale);
+                for (a, b) in before[i].iter().flatten().zip(after[i].iter().flatten()) {
+                    assert!((a - b).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn symmetric_stale_hubs_follow_wheel_axes_without_spinning_the_calipers() {
+        let bone = |name: &str, parent, t: [f32; 3]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton { bones: vec![bone("chassis", -1, [0.;3])], ..Default::default() };
+        for c in CORNERS {
+            let side = if c.starts_with('l') { -1. } else { 1. };
+            let y = if c.ends_with('f') { 1.3 } else { -1.2 };
+            rig.bones.push(bone(&format!("wheel_{c}"), 0, [side*0.78,y,0.18]));
+            rig.bones.push(bone(&format!("hub_{c}"), 0, [side*0.84,y+0.12,0.03]));
+        }
+        let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let ws = worlds_any(&out.bones).unwrap();
+        for c in CORNERS {
+            let get = |stem: &str| out.bones.iter().position(|b| b.name == format!("{stem}_{c}")).unwrap();
+            let (w,h,d,a) = (get("wheel"), get("hub"), get("brakedisc"), get("caliper"));
+            assert_eq!(out.bones[d].parent, h as i64);
+            assert_eq!(out.bones[a].parent, out.bones[w].parent);
+            for i in [h,d,a] {
+                assert!((0..3).all(|k| (ws[i][k][3]-ws[w][k][3]).abs() < 1e-5));
+            }
+        }
+    }
 
     #[test]
     fn only_repair_a_one_sided_outboard_hub() {
@@ -1301,6 +1887,25 @@ mod axle_tests {
         for k in 0..3 {
             assert!((before[3][k][3] - after[3][k][3]).abs() < 1e-5);
         }
+        // The glass is not the hinge. Reparent the door, keeping the entire
+        // door subtree in its original bind pose.
+        rig.bones.push(bone("windscreen_r", 0, [0., -1.4, 0.5]));
+        rig.bones[1].parent = 4;
+        rig.bones[1].flags = 0xf;
+        let (fixed, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let hinge = &fixed.bones[fixed.bones[1].parent as usize];
+        assert_eq!(hinge.name, "door_droop_dside_f");
+        assert_eq!(hinge.parent, 0);
+        let before = worlds_any(&rig.bones).unwrap();
+        let after = worlds_any(&fixed.bones).unwrap();
+        for i in 0..before.len() {
+            for k in 0..3 {
+                assert!((before[i][k][3] - after[i][k][3]).abs() < 1e-5);
+            }
+        }
+        rig.bones[4].flags = 8;
+        let (moving, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        assert_eq!(moving.bones[1].parent, 4);
         rig.bones.push(bone("trim", 2, [0.; 3]));
         assert_eq!(window_door(&rig.bones, 3), None);
     }

@@ -75,8 +75,13 @@ struct Vehicle {
 }
 #[derive(Serialize)]
 struct Dashboard {
+    vehicle_limit: usize,
+    limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
+    vise_version: Option<String>,
+    browser: setup::PluginState,
+    vtol: setup::PluginState,
     manual: bool,
     packaging: bool,
     previews: bool,
@@ -106,7 +111,7 @@ fn safe(s: &str) -> bool {
         && !s.starts_with('.')
         && !s.ends_with('.')
         && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || b"_-+.".contains(&c))
         && !matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
         && !(stem.len() == 4
             && (stem.starts_with("com") || stem.starts_with("lpt"))
@@ -267,9 +272,15 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         }
     }
     cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
+    let runner = setup::runner(&dir);
     Ok(Dashboard {
+        vehicle_limit: launcher::vehicle_limit::MAX_INSTALLED,
+        limit_warning: launcher::vehicle_limit::warning(),
         launcher: setup::target(&dir),
-        runner: setup::runner(&dir),
+        browser: setup::Plugin::Browser.state(runner.as_deref()),
+        vtol: setup::Plugin::Vtol.state(runner.as_deref()),
+        vise_version: runner.as_deref().and_then(setup::vise_version),
+        runner,
         manual: dir.join("runner-path.txt").is_file(),
         packaging: converter::binary().is_file() && references::game(&dir).is_some(),
         previews: converter::binary().is_file(),
@@ -281,13 +292,34 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
 }
 
 #[tauri::command]
+async fn car_tuning(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        converter::source(&dir.join("imports"), base)?;
+        let mut cmd = converter::package(&vehicles_root(&dir), &dir, &name, "tuning")?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let output = cmd.output().map_err(err)?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(err)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn change_package(
     app: tauri::AppHandle,
     name: String,
     action: String,
+    tune: Option<std::collections::BTreeMap<String, f64>>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let dir = data(&app)?;
     let valid_import = action == "delete" && name.strip_suffix("_gta5").is_some_and(safe);
     if !(safe(&name) || valid_import)
@@ -299,20 +331,29 @@ async fn change_package(
     {
         return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
     }
-    if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
-        launcher::initialize(&root).map_err(err)?;
-    }
     let job = if action == "prepare" {
         Some(jobs::Job::new(&name, "prepare")?)
     } else {
         None
     };
     tauri::async_runtime::spawn_blocking(move || {
-        if action == "rebuild" {
-            launcher::closed().map_err(err)?;
+        // Preparing or deleting an uninstalled import leaves the live game files alone.
+        if matches!(action.as_str(), "install" | "rebuild" | "uninstall")
+            || (action == "delete" && root.join(&name).try_exists().map_err(err)?)
+        {
+            launcher::ensure_game_closed().map_err(err)?;
+        }
+        if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
+            launcher::initialize(&root).map_err(err)?;
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        if let Some(tune) = tune {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected tune for this operation".into());
+            }
+            cmd.arg("--tune").arg(serde_json::to_string(&tune).map_err(err)?);
+        }
         cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
         #[cfg(windows)]
         {
@@ -346,7 +387,11 @@ async fn change_package(
                 .unwrap_or("Package update failed")
                 .into());
         }
-        Ok(())
+        Ok(if matches!(action.as_str(), "install" | "rebuild") {
+            setup::flight_plugin(&dir, &root, Some(&name))
+        } else {
+            None
+        })
     })
     .await
     .map_err(err)?
@@ -362,7 +407,7 @@ fn use_launcher(app: tauri::AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
-async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Option<usize>> {
+async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Option<(usize, Option<String>)>> {
     if vehicles_root(&data(&app)?) != root {
         return Err("Refresh Workshop after changing folders.".into());
     }
@@ -371,7 +416,8 @@ async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Opti
         .pick_folder().await else { return Ok(None) };
     tauri::async_runtime::spawn_blocking(move || {
         if setup::target(&data(&app)?).as_ref() != Some(&root) { return Err("Launcher target changed.".into()); }
-        launcher::install_selected(source.path(), &root).map(Some).map_err(err)
+        let count = launcher::install_selected(source.path(), &root).map_err(err)?;
+        Ok(Some((count, setup::flight_plugin(&data(&app)?, &root, None))))
     }).await.map_err(err)?
 }
 
@@ -525,6 +571,8 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
+            setup::check_vise_update,
+            setup::install_plugin,
             open_repository,
             updates::check_update,
             updates::install_update,
@@ -535,6 +583,7 @@ fn main() {
             choose,
             inspect_archive,
             import_selected,
+            car_tuning,
             change_package,
             jobs::cancel_vehicle_jobs,
             gallery_image
@@ -547,6 +596,15 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn safe_accepts_plus_and_rejects_unsafe_names() {
+        assert!(safe("blista2+hi.ytd"));
+        assert!(safe("blista.ytd"));
+        assert!(!safe("../x.ytd"));
+        assert!(!safe("a/b.ytd"));
+        assert!(!safe("CON"));
+        assert!(!safe(".hidden"));
+    }
     #[test]
     #[ignore = "requires a local vehicle archive and empty test library"]
     fn import_fixture() {

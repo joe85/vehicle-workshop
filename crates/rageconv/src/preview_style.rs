@@ -144,15 +144,16 @@ fn parse_xml(data: &[u8]) -> Option<Element> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     // expat decodes the declared encoding; only UTF-8 (and its ASCII subset) is supported here.
     let text = std::str::from_utf8(data).ok()?;
+    let text = crate::gta5::meta_xml(text);
     let opts = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()
     };
-    let doc = roxmltree::Document::parse_with_options(text, opts).ok()?;
+    let doc = roxmltree::Document::parse_with_options(&text, opts).ok()?;
     Some(Element::from_node(doc.root_element()))
 }
 
-pub fn model_entry(folder: &Path, filename: &str, model: &str) -> Option<Element> {
+pub(crate) fn meta_root(folder: &Path, filename: &str) -> Option<Element> {
     let path = folder.join(filename);
     let meta = std::fs::metadata(&path).ok()?;
     if !meta.is_file() || meta.len() > 8_000_000 {
@@ -166,7 +167,11 @@ pub fn model_entry(folder: &Path, filename: &str, model: &str) -> Option<Element
     {
         return None;
     }
-    let root = parse_xml(&data)?;
+    parse_xml(&data)
+}
+
+pub fn model_entry(folder: &Path, filename: &str, model: &str) -> Option<Element> {
+    let root = meta_root(folder, filename)?;
     let m = model.to_lowercase();
     root.iter("Item")
         .into_iter()
@@ -280,7 +285,7 @@ fn is_decimal(s: &str) -> bool {
 
 /// A local paint choice uses the source variation schema so the gallery and
 /// installed vehicle can share a finish without rewriting the imported file.
-fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
+fn local_paint(folder: &Path, model: &str) -> Option<Element> {
     model_entry(folder, "workshop-paint.meta", model)
         .filter(|row| {
             let items = row.findall("colors/Item/indices");
@@ -291,10 +296,115 @@ fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
             let mut ids = text.split_whitespace();
             (0..2).all(|_| ids.next().and_then(|s| s.parse::<usize>().ok()).is_some_and(|i| i < COLORS.len()))
         })
-        .or_else(|| model_entry(folder, "carvariations.meta", model))
 }
 
-fn fixed_paints(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 2]> {
+fn paint_variation(folder: &Path, model: &str) -> Option<Element> {
+    local_paint(folder, model).or_else(|| model_entry(folder, "carvariations.meta", model))
+}
+
+/// Optional per-import choices. A blank first sign can be intentional, so
+/// never replace it just because a sibling happens to contain artwork.
+#[derive(Clone, Default)]
+pub struct LocalFinish {
+    pub liveries: std::collections::HashMap<usize, String>,
+    pub matte: std::collections::HashSet<usize>,
+}
+
+pub fn local_finish(
+    folder: &Path,
+    model: &str,
+    drawable: &crate::ir::Drawable,
+    assets: &std::collections::HashMap<String, crate::ir::Texture>,
+) -> LocalFinish {
+    let mut finish = LocalFinish::default();
+    let Some(row) = local_paint(folder, model) else { return finish };
+    let mut enabled = row.findall("colors/Item/liveries/Item").into_iter().enumerate()
+        .filter(|(_, item)| item.get("value") == Some("true"));
+    let number = enabled.next().map(|(i, _)| i + 1).filter(|_| enabled.next().is_none());
+    let matte = row.findtext("matte", "").trim().to_lowercase();
+    for (i, shader) in drawable.shaders.iter().enumerate() {
+        let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
+        let sampler = |key| param(key)?.value.get("name")?.as_str().map(str::to_lowercase);
+        match (shader.name.as_deref(), number) {
+            (Some("vehicle_paint3"), Some(slot)) if param("matDiffuseColor")
+                .and_then(|p| p.value.as_nd())
+                .is_some_and(|v| v.as_f64_vec().starts_with(&[2., 1., 1.])) =>
+            {
+                let Some(second) = sampler("DiffuseSampler2") else { continue };
+                let Some(prefix) = second.strip_suffix("_sign_1") else { continue };
+                let name = format!("{prefix}_sign_{slot}");
+                if assets.get(&name).is_some_and(|t| !t.mips.is_empty()) {
+                    finish.liveries.insert(i, name);
+                }
+            }
+            (Some("vehicle_mesh"), _) if !matte.is_empty() && assets.contains_key(&matte)
+                && sampler("DiffuseSampler").as_ref() == Some(&matte)
+                && !sampler("SpecSampler").is_some_and(|s| assets.contains_key(&s)) =>
+            {
+                finish.matte.insert(i);
+            }
+            _ => {}
+        }
+    }
+    finish
+}
+
+#[test]
+fn local_finish_requires_one_available_livery_and_respects_supplied_specular() {
+    use crate::ir::{Drawable, Shader, ShaderParam, Texture};
+    use crate::value::{Dict, NdArray, Value};
+    use std::collections::HashMap;
+    let dir = tempfile::tempdir().unwrap();
+    let set = |first| std::fs::write(dir.path().join("workshop-paint.meta"), format!(
+        r#"<root><Item><modelName>car</modelName><colors><Item><indices>105 105</indices>
+        <liveries><Item value="{first}"/><Item value="true"/></liveries>
+        </Item></colors><matte>Canvas</matte></Item></root>"#
+    )).unwrap();
+    let sampler = |key: &str, name: &str| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        ShaderParam { name: Some(key.into()), value: Value::Dict(fields), ..Default::default() }
+    };
+    let mut d = Drawable::default();
+    d.shaders.push(Shader {
+        name: Some("vehicle_paint3".into()),
+        params: vec![sampler("DiffuseSampler2", "Body_sign_1"), ShaderParam {
+            name: Some("matDiffuseColor".into()),
+            value: Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.])),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    d.shaders.push(Shader {
+        name: Some("vehicle_mesh".into()),
+        params: vec![sampler("DiffuseSampler", "canvas"), sampler("SpecSampler", "finish")],
+        ..Default::default()
+    });
+    let resolve = |assets: &HashMap<String, Texture>| local_finish(dir.path(), "car", &d, assets);
+    let mut assets = HashMap::from([("canvas".into(), Texture::default())]);
+    assert!(resolve(&assets).matte.is_empty());
+    set(false);
+    assert!(resolve(&assets).liveries.is_empty());
+    assets.insert("body_sign_2".into(), Texture { mips: vec![vec![255; 4]], ..Default::default() });
+    let choices = resolve(&assets);
+    assert_eq!(choices.liveries[&0], "body_sign_2");
+    assert!(choices.matte.contains(&1));
+    assets.insert("finish".into(), Texture::default());
+    assert!(resolve(&assets).matte.is_empty());
+    set(true);
+    assert!(resolve(&assets).liveries.is_empty());
+}
+
+/// The first factory paint is independent of the gallery's visibility fallback.
+pub fn first_primary(folder: &Path, model: &str) -> Option<[u8; 3]> {
+    let row = paint_variation(folder, model)?;
+    let indices = row.findtext("colors/Item/indices", "").replace(',', " ");
+    let id = indices.split_whitespace().next()?.parse::<usize>().ok()?;
+    let (r, g, b) = hex_rgb(COLORS.get(id)?);
+    Some([r, g, b])
+}
+
+fn fixed_colours(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 3]> {
     let variation = paint_variation(folder, model)?;
     let items = variation.findall("colors/Item");
     if items.len() != 1 {
@@ -302,14 +412,94 @@ fn fixed_paints(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 2]> {
     }
     let txt = items[0].findtext("indices", "").replace(',', " ");
     let ids: Vec<&str> = txt.split_whitespace().collect();
-    Some([0, 1].map(|slot| {
+    Some([0, 1, 2].map(|slot| {
         let id = ids.get(slot).filter(|s| is_decimal(s))?.parse::<usize>().ok()?;
         let (r, g, b) = hex_rgb(COLORS.get(id)?);
         Some([r, g, b])
     }))
 }
 
-pub(crate) fn fixed_car_paints(folder: &Path, model: &str) -> [Option<[u8; 3]>; 2] {
+fn fixed_paints(folder: &Path, model: &str) -> Option<[Option<[u8; 3]>; 2]> {
+    let [primary, secondary, _] = fixed_colours(folder, model)?;
+    Some([primary, secondary])
+}
+
+/// Only a fixed car variation can supply an unambiguous pearl. Preserve
+/// the base and secondary slots, including a valid black primary (ID 0).
+pub fn car_pearl(folder: &Path, model: &str) -> Option<[u8; 3]> {
+    let [Some(base), _, Some(pearl)] = fixed_colours(folder, model)? else { return None };
+    (base != pearl && model_entry(folder, "vehicles.meta", model)
+        .is_some_and(|row| row.findtext("type", "").trim().eq_ignore_ascii_case("VEHICLE_TYPE_CAR")))
+        .then_some(pearl)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PearlFinish {
+    pub colour: [u8; 3],
+    pub reflectivity: f32,
+    pub roughness: f32,
+}
+
+pub fn pearl_finish(shader: &crate::ir::Shader, colour: Option<[u8; 3]>) -> Option<PearlFinish> {
+    let colour = colour?;
+    let get = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key))?
+        .value.as_nd().map(|v| v.as_f64_vec());
+    if !shader.name.as_deref()?.starts_with("vehicle_paint")
+        || !get("matDiffuseColor")?.starts_with(&[2., 1., 1.]) {
+        return None;
+    }
+    let positive = |name| get(name)?.first().copied().filter(|v| v.is_finite() && *v > 0.);
+    let reflectivity = positive("reflectivePower")?.min(1.) as f32;
+    let falloff = positive("specularFalloffMult")? as f32;
+    Some(PearlFinish { colour, reflectivity, roughness: (2. / (falloff + 2.)).sqrt() })
+}
+
+/// A secondary-colour mesh modulates the diffuse texture, including
+/// fabric grain. Do not infer a tint from the texture name or brightness.
+pub fn secondary_mesh(s: &crate::ir::Shader) -> bool {
+    s.name.as_deref() == Some("vehicle_mesh") && s.params.iter().any(|p| {
+        p.name.as_deref() == Some("matDiffuseColor")
+            && p.value.as_nd().is_some_and(|v| v.as_f64_vec().starts_with(&[2., 2., 2.]))
+    })
+}
+
+pub fn tint_secondary(data: &mut [u8], tint: [u8; 3]) {
+    for pixel in data.chunks_exact_mut(4) {
+        for (v, c) in pixel.iter_mut().zip(tint) {
+            *v = ((*v as u16 * c as u16 + 127) / 255) as u8;
+        }
+    }
+}
+
+#[test]
+fn tint_preserves_fabric_detail_and_alpha() {
+    let mut data = [126, 124, 126, 255, 255, 255, 255, 41];
+    tint_secondary(&mut data, [192, 14, 26]);
+    assert_eq!(data, [95, 7, 13, 255, 192, 14, 26, 41]);
+}
+
+/// Some vehicles use vehicle_tire for both rubber and smooth hardware.
+/// Only estimate reflections for the flat-normal material if the actual
+/// sidewall is separate. Preserve the diffuse map, even when it is black.
+pub fn wheel_reflection(s: &crate::ir::Shader, shaders: &[crate::ir::Shader]) -> Option<f32> {
+    use crate::ir::Shader;
+    let uses = |shader: &Shader, key: &str, name: &str| shader.params.iter().any(|p| {
+        p.name.as_deref() == Some(key)
+            && p.value.get("name").and_then(|v| v.as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+    });
+    if s.name.as_deref() != Some("vehicle_tire")
+        || !uses(s, "BumpSampler", "blanknormal")
+        || !uses(s, "SpecSampler", "vehicle_generic_smallspecmap")
+        || !shaders.iter().any(|other| other.name == s.name && uses(other, "SpecSampler", "vehicle_generic_tyrewall_spec"))
+    {
+        return None;
+    }
+    let power = s.params.iter().find(|p| p.name.as_deref() == Some("reflectivePower"))?
+        .value.as_nd()?.as_f64_vec().first().copied()?;
+    (power.is_finite() && power > 0.).then_some(power.min(1.) as f32)
+}
+
+pub fn fixed_car_paints(folder: &Path, model: &str) -> [Option<[u8; 3]>; 2] {
     if model_entry(folder, "vehicles.meta", model)
         .is_some_and(|row| py_strip(&row.findtext("type", "")).eq_ignore_ascii_case("VEHICLE_TYPE_CAR"))
     {
@@ -360,6 +550,13 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
         fixed_car_paints(folder, "car"),
         [Some([13, 17, 22]), Some([140, 144, 149])]
     );
+    set(colors("000 027 027 131"));
+    assert_eq!(car_pearl(folder, "car"), Some([192, 14, 26]));
+    assert_eq!(fixed_car_paints(folder, "car"), [Some([13, 17, 22]), Some([192, 14, 26])]);
+    set(colors("0 27 0"));
+    assert_eq!(car_pearl(folder, "car"), None);
+    set(colors("0 27 27") + &colors("0 27 111"));
+    assert_eq!(car_pearl(folder, "car"), None);
     set(colors("0 999"));
     assert_eq!(fixed_car_paints(folder, "car"), [Some([13, 17, 22]), None]);
     set(colors("0 18") + &colors("1 2"));
@@ -380,7 +577,9 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
     assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
 }
 
-/// Use the first valid combination so repeat renders have the same finish.
+/// Use a repeatable source pair for the gallery. A near-black first swatch
+/// hides panel details in the studio, so look for a clearer factory option
+/// on cars only. Fixed paint and conversion use their own selection above.
 pub fn paints(
     folder: &Path,
     model: &str,
@@ -399,22 +598,32 @@ pub fn paints(
         );
     }
     if let Some(row) = paint_variation(folder, model) {
-        for item in row.findall("colors/Item/indices") {
-            let txt = item.text.clone().unwrap_or_default().replace(',', " ");
-            let parts: Vec<&str> = txt.split_whitespace().take(2).collect();
-            let ids: Option<Vec<i64>> = parts.iter().map(|p| p.parse::<i64>().ok()).collect();
-            let Some(ids) = ids else { continue };
-            if !ids.is_empty() && 0 <= ids[0] && (ids[0] as usize) < COLORS.len() {
-                let second = if ids.len() > 1 && 0 <= ids[1] && (ids[1] as usize) < COLORS.len() {
-                    ids[1]
-                } else {
-                    ids[0]
-                };
-                return (
-                    COLORS[ids[0] as usize].into(),
-                    COLORS[second as usize].into(),
-                );
-            }
+        let items = row.findall("colors/Item/indices");
+        let mut pairs = items.iter().filter_map(|item| {
+            let text = item.text.as_deref()?.replace(',', " ");
+            let mut parts = text.split_whitespace();
+            let primary = *COLORS.get(parts.next()?.parse::<usize>().ok()?)?;
+            let secondary = match parts.next() {
+                Some(id) => COLORS.get(id.parse::<i64>().ok()? as usize).copied().unwrap_or(primary),
+                None => primary,
+            };
+            Some((primary, secondary))
+        });
+        if let Some(first) = pairs.next() {
+            let peak = |hex: &str| {
+                let (r, g, b) = hex_rgb(hex);
+                r.max(g).max(b)
+            };
+            let (primary, secondary) = if peak(first.0) <= 40
+                && !aircraft(folder, model, bones)
+                && !motorcycle(folder, model, bones)
+                && !watercraft(folder, model, bones)
+            {
+                pairs.find(|pair| peak(pair.0) >= 96).unwrap_or(first)
+            } else {
+                first
+            };
+            return (primary.into(), secondary.into());
         }
     }
     if aircraft(folder, model, bones) {
@@ -422,4 +631,39 @@ pub fn paints(
     } else {
         ("A31B21".into(), "A31B21".into())
     }
+}
+
+#[test]
+fn gallery_uses_a_visible_factory_pair_without_changing_fixed_paint() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path();
+    let write = |file: &str, data: &str| {
+        std::fs::write(folder.join(file),
+            format!("<root><Item><modelName>test</modelName>{data}</Item></root>")).unwrap();
+    };
+    let colors = |ids: &[&str]| {
+        let rows: String = ids.iter().map(|id| format!("<Item><indices>{id}</indices></Item>")).collect();
+        write("carvariations.meta", &format!("<colors>{rows}</colors>"));
+    };
+    let check = |a: usize, b: usize| {
+        assert_eq!(paints(folder, "test", None, &[]), (COLORS[a].into(), COLORS[b].into()));
+    };
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
+    colors(&["0 0", "2 2", "29 5", "112 0"]);
+    check(29, 5);
+    assert_eq!(fixed_car_paints(folder, "test"), [None; 2]);
+    colors(&["147 27", "5 0"]);
+    check(5, 0);
+    colors(&["0 0", "1 1"]);
+    check(0, 0);
+    colors(&["0 27"]);
+    check(0, 27);
+    colors(&["29 5", "112 0"]);
+    check(29, 5);
+    colors(&["0 0", "29 5"]);
+    write("vehicles.meta", "<type>VEHICLE_TYPE_HELI</type>");
+    check(0, 0);
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
+    write("workshop-paint.meta", "<colors><Item><indices>0 27</indices></Item></colors>");
+    check(0, 27);
 }
