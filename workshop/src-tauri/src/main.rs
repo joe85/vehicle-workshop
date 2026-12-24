@@ -315,6 +315,18 @@ fn command_json<T: serde::de::DeserializeOwned>(mut cmd: std::process::Command) 
 }
 
 #[tauri::command]
+async fn car_identifier(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).args(["workshop", "identifier"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -358,6 +370,7 @@ async fn change_package(
     action: String,
     plate: Option<serde_json::Value>,
     restore_plates: Option<bool>,
+    identifier: Option<serde_json::Value>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -396,6 +409,12 @@ async fn change_package(
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action, tune.as_ref())?;
+        if let Some(id) = identifier {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected car identifier for this operation".into());
+            }
+            cmd.arg("--identifier").arg(serde_json::to_string(&id).map_err(err)?);
+        }
         if restore_plates == Some(true) {
             if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
                 return Err("Unexpected plate removal for this operation".into());
@@ -671,6 +690,7 @@ fn main() {
             inspect_archive,
             import_selected,
             car_tuning,
+            car_identifier,
             car_plate,
             car_plate_support,
             change_package,

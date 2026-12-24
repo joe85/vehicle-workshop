@@ -158,6 +158,7 @@
       "Install": "Install",
       "Handling": "Handling",
       "Handling and design": "Handling and design",
+      "Apply design": "Apply design",
       "Apply plate": "Apply plate",
       "Restore plates": "Restore plates"
     },
@@ -648,11 +649,22 @@
       "skipForNow": "Skip for now"
     }
   },
+  "identifier": {
+    "title": "Car Identifier",
+    "categories": "Design categories",
+    "make": "Make",
+    "model": "Model",
+    "donor": "Donor default",
+    "hint": "Click either line to edit the in-game name. Leave a line blank to use the donor’s text.",
+    "reset": "Reset edits",
+    "restore": "Restore imported names",
+    "invalid": "Use printable text up to 255 UTF-8 bytes per line.",
+    "check": "Check car identifier"
+  },
   "plate": {
     "title": "License plate",
     "texas": "Texas",
     "blank": "Blank",
-    "none": "No plate",
     "alt": "Reviewed license plate",
     "restore": "Restore game plates",
     "undo": "Undo restore",

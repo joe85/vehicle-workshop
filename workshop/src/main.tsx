@@ -508,8 +508,8 @@ function Workshop(){
     const {root,vehicle_limit,limit_warning}=data
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
-    const kind=!changes?"Install":changes.tune?(plateChanged?"Handling and design":"Handling"):
-      changes.restorePlates?"Restore plates":"Apply plate"
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier?"Handling and design":"Handling"):
+      changes.identifier?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")
