@@ -24,7 +24,7 @@
 
 ## Getting started
 
-You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **VIctory Suspect** or **Darner**. Workshop can install VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **VIctory Suspect** or **Darner**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
 2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `victory-suspect.exe` or `darner.exe`. Darner is not auto-detected, so select it manually. For Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`, not the launcher folder.
@@ -59,6 +59,18 @@ Open **All Vehicles** and select a vehicle to see its gallery. Close the game, t
 
 **Uninstall** keeps the converted package for later. **Delete** permanently removes the imported copy, previews, package and saved name. Your original archive stays intact. If you registered the vehicle in-game, **cancel either action**.
 
+### Wheels
+
+Workshop converts the car's own rims and puts a stock GTA VI tire around them. Rims keep the light and dark parts of their textures, but not their hue, so a bronze rim comes out gray. Rims that take the vehicle's wheel color still do. A car keeps the donor's wheels if its rims can't be separated from its tires, or if its front and rear wheels differ in size.
+
+If a car's own wheels look wrong, you can keep the donor's wheels for that car. Save a text file named `workshop-wheels.json` in its import folder, `%LOCALAPPDATA%\local.rageconv.workshop\imports\<car>`, with this line:
+
+```json
+{"wheels": "stock"}
+```
+
+Then rebuild the car. Remove the file and rebuild to go back to its own wheels. Deleting the import also deletes this choice.
+
 ## Tune a car
 
 Open **All Vehicles**, select an imported car and choose **Tune car** next to **Overview**. You can tune a car before its first install or change one you’ve already installed. Workshop needs the original import to rebuild the car.
@@ -84,6 +96,12 @@ Workshop keeps the donor’s suspension settings. It ignores suspension values i
 Workshop starts with a stock GTA VI car called the **donor**. It then reads the matching entry in the mod’s `handling.meta`. **Imported** marks values Workshop could translate. **Donor** marks settings supplied by the stock car, including engine torque and inertia. If the mod has no matching handling file, you can still tune the donor settings.
 
 Expand **Handling source** to see the donor, how many values came from the import and which fields Workshop skipped. GTA V gear counts, clutch settings, drive force and top speed do not transfer directly. Your edits take priority over both sources. Edited sliders show **Tuned**.
+
+### Choose a different donor
+
+In **Tune car**, expand **Handling source** and click the pencil beside **Donor**. The recommended car stays at the top as you search by make, model, category or spawn name. Select a vehicle and review the changes before applying them. Choose the recommended car again to restore automatic selection.
+
+The picker offers 193 stock profiles for GTA VI 1.0.2.1. Workshop reads the selected vehicle’s resources from your local game files. A donor change can affect lights, seating, suspension and wheels as well as handling. Vehicles with more than four wheels keep their stock wheel dimensions. For the closest fit, start with a donor that has a similar body and wheel layout. Workshop checks the registration files, but unusual combinations still need testing in game.
 
 | Tab | What you can adjust |
 | --- | --- |
@@ -112,7 +130,7 @@ You can spawn by name without installing the Workshop extension. Launch the game
 
 ### Spawn with the optional Workshop menu
 
-**One-time setup** requires VISE 0.9.1 with the VISE menu. If you have an older version, upgrade it with the [official VISE installer](https://github.com/letilav0/VISE/releases/tag/v0.9.1) first.
+**One-time setup** requires VISE with the VISE menu. **Settings → Runner and VISE** checks for updates when you open Settings. Close GTA VI and choose **Upgrade** to install a newer stable release. Workshop verifies the Windows runner bundle against GitHub’s SHA-256 digest and keeps your menu selection. If Workshop can’t identify your installation, use the [official VISE installer](https://github.com/letilav0/VISE/releases/latest).
 
 1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
 2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.

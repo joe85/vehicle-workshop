@@ -1,8 +1,10 @@
 mod document;
+mod donors;
 mod handling;
 mod transport;
 mod identity;
 mod install;
+pub(crate) mod plate;
 mod lights;
 mod vehicle;
 mod wheels;
@@ -32,12 +34,10 @@ const MASTER: &str = "lights_and_vehicleinfo.zmt";
 const REPORT: &str = "rvr-generated.txt";
 #[derive(serde::Deserialize)]
 struct Layout {
+    #[serde(skip)]
+    manual_only: bool,
     root: usize,
     used: usize,
-    types: Vec<u32>,
-    local: Vec<Schema>,
-    #[cfg(test)]
-    expected: String,
     group: String,
     registry: String,
     identity: String,
@@ -73,13 +73,23 @@ fn register(
     d: &Layout,
     private: bool,
     private_family: bool,
-    lamps: &lights::Positions,
+    lamps: &lights::Lamps,
 ) -> Result<()> {
     doc.insert(t, name, private)?;
-    family::clone(doc, t, name, private_family)?;
+    family::clone(doc, t, name, private_family, lamps)?;
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [action, path] = args {
+        if action == "plate-support" {
+            let source = Path::new(path);
+            install::plain(source)?;
+            let base = source.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
+            let files = vehicle::body_sources(source, base)?;
+            println!("{}", rageconv::convert::pipeline::supports_plate(&files)?);
+            return Ok(());
+        }
+    }
     if args.first().is_some_and(|s| s == "isolate-identity") {
         return identity::run(&args[1..]);
     }
@@ -87,17 +97,30 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("Expected root, library, name, action and reference folder".into());
     };
     let vi = Path::new(vi);
-    let layouts = layouts();
-    let tune = match extra {
-        [] => None,
-        [flag, values] if flag == "--tune" && matches!(action.as_str(), "prepare" | "rebuild") => {
-            let tune = serde_json::from_str(values)?;
-            handling::tuning::validate(&tune)?;
-            Some(tune)
+    let layouts = donors::all();
+    let mut plate = None;
+    let mut tune = None;
+    let mut args = extra.iter();
+    while let Some(flag) = args.next() {
+        if !matches!(action.as_str(), "prepare" | "rebuild") {
+            return Err("Unexpected customization for this operation".into());
         }
-        _ => return Err("Invalid tuning arguments".into()),
-    };
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref())
+        match flag.as_str() {
+            "--tune" if tune.is_none() => {
+                let values: handling::tuning::Settings = serde_json::from_str(args.next().ok_or("Missing tune")?)?;
+                handling::tuning::validate(&values.values)?;
+                tune = Some(values);
+            }
+            "--plate" if plate.is_none() => {
+                let path = args.next().ok_or("Missing plate path")?;
+                let design = plate::load(Path::new(path))?.ok_or("Missing plate design")?;
+                plate = Some(plate::Change::Apply(design));
+            }
+            "--restore-plates" if plate.is_none() => plate = Some(plate::Change::Restore),
+            _ => return Err("Invalid customization arguments".into()),
+        }
+    }
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref())
 }
 #[cfg(test)]
 mod tests {
@@ -107,13 +130,6 @@ mod tests {
     fn registry_parity() -> Result<()> {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
         let layouts = layouts();
-        for (t, l) in &layouts {
-            assert_eq!(
-                digest(&vehicle::identity(&vi, l, t, "layout_fixture")?),
-                l.expected,
-                "{t}"
-            );
-        }
         let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
         let mut incremental = Doc::stock(fs::read(vi.join(MASTER))?)?;
         for (name, t, hash) in [
@@ -136,7 +152,7 @@ mod tests {
             let layout = &layouts[t];
             incremental.insert(t, name, false)?;
             incremental.flush();
-            family::clone(&mut incremental, t, name, false)?;
+            family::clone(&mut incremental, t, name, false, &Default::default())?;
             incremental.registry(
                 layout,
                 name,
@@ -156,5 +172,36 @@ mod tests {
         assert!(compact.blocks == original.blocks);
         Ok(())
     }
+    /// The game removes these entries by name, so a second copy in another file breaks the first one.
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn model_and_wheel_entries_are_published_once() -> Result<()> {
+        const ENTRIES: [u32; 2] = [0x35113883, 0x06b510a2];
+        const SHARED_ROOT: usize = 68;
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let name = "published_once_gta5";
+        let published = |doc: &Doc, root: usize| -> Vec<u32> {
+            doc.array(&doc.blocks[root].1, 40, 8)
+                .chunks_exact(8)
+                .map(|p| &doc.blocks[loc(q(p, 0)).0])
+                .filter(|(t, row)| ENTRIES.contains(t) && q(row, 8) == h(name))
+                .map(|(t, _)| *t)
+                .collect()
+        };
+        for (t, l) in &layouts() {
+            let stock = fs::read(vi.join(&l.identity))?;
+            let own = vehicle::identity(&vi, l, t, name)?;
+            let changed = (0..stock.len()).filter(|&i| stock[i] != own[i]);
+            assert_eq!(stock.len(), own.len(), "{t}");
+            assert!(changed.into_iter().all(|i| (l.key..l.key + 8).contains(&i)), "{t}");
+            assert!(published(&Doc::new(own, l.root, l.used)?, l.root).is_empty(), "{t}");
+        }
+        let layout = &layouts()["banshee"];
+        let mut shared = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        register(&mut shared, &vi, name, "banshee", layout, false, false, &Default::default())?;
+        assert_eq!(published(&shared, SHARED_ROOT), ENTRIES);
+        Ok(())
+    }
 }
 mod assemblies;
+mod rim_paint;

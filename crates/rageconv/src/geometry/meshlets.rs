@@ -8,6 +8,10 @@ use crate::pyobj::ToValue;
 use crate::value::{Dict, NdArray, Obj, Value};
 
 pub const MAX_VERTS: usize = 128;
+/// Largest triangle count and vertex list length of one geometry. Each meshlet stores where it starts in both as a
+/// 16-bit number. Past this the start wraps to zero and the game draws the wrong triangles: shredded panels.
+/// The largest of 4,004 stock geometries has 53,062 triangles and a list of 58,578.
+pub const MAX_START: usize = u16::MAX as usize;
 pub const MAX_TRIS: usize = 128;
 pub const U16_PAD: u16 = 0x0000;
 

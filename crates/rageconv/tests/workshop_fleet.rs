@@ -1,7 +1,19 @@
 //! Exercise real imports without touching Workshop's cache or the live game.
 //! Set WORKSHOP_IMPORTS and WORKSHOP_REFERENCE_DIR and run
 //! cargo test --release --test workshop_fleet -- --ignored --nocapture
-use std::{env, fs, path::PathBuf, process::Command};
+//!
+//! For a before/after check, set WORKSHOP_BASELINE_EXE to a previous rageconv
+//! executable. WORKSHOP_FIXTURES accepts space-separated import folder names
+//! or * for every import. WORKSHOP_EXPECTED_CHANGES lists the exact set of
+//! models expected to change (default empty). See docs/fleet-materials.md.
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+mod fleet_materials;
 
 // Inspect the loose file that VISE reads, independently of the conversion report.
 // An existing _mid file with just one drawable still leaves a gap in-game.
@@ -27,12 +39,13 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
     let gpu = &cpu[(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) & !15) as usize..];
     let table = middle.then(|| ptr(drawable + 0xb0));
     if let Some(table) = table {
-        assert_eq!(word(table + 0x18), 2, "expected two streaming ranges");
+        // Two authored ranges plus two fallback slots filled from the far level.
+        assert_eq!(word(table + 0x18), 4, "expected four body streaming ranges");
     }
     let mut first = 0;
     for slot in 0..4 {
-        if middle && slot < 2 {
-            assert_eq!(f32::from_bits(dword(drawable + 0x70 + slot * 4)), [30.0, 9998.0][slot]);
+        if middle {
+            assert_eq!(f32::from_bits(dword(drawable + 0x70 + slot * 4)), [30.0, 9998.0, 9998.0, 9998.0][slot]);
         } else if dword(drawable + 0x50 + slot * 8) == 0 {
             continue;
         }
@@ -105,45 +118,167 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
     }
 }
 
+fn prepare(exe: &Path, work: &Path, model: &str, refs: &Path) -> Option<PathBuf> {
+    let root = work.join("mods/stream/vehicles");
+    fs::create_dir_all(&root).unwrap();
+    let name = format!("{model}_gta5");
+    let status = Command::new(exe)
+        .arg("workshop")
+        .arg(&root)
+        .arg(work.join("imports"))
+        .args([&name, "prepare"])
+        .arg(refs)
+        .env_remove("RAGECONV_CANCEL_PIPE")
+        .status()
+        .unwrap_or_else(|e| panic!("Cannot run {}: {e}", exe.display()));
+    if !status.success() {
+        eprintln!("{model} failed to convert with {} ({status})", exe.display());
+        return None;
+    }
+    Some(work.join("prepared").join(name).join("rust-ready"))
+}
+
+fn fixtures(imports: &Path) -> BTreeSet<String> {
+    let cases = env::var("WORKSHOP_FIXTURES")
+        .unwrap_or_else(|_| "bmfgt3tt ghost24 a80 fmgt romero bell47 falcon".into());
+    if cases.trim() == "*" {
+        return fs::read_dir(imports)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.file_type().unwrap().is_dir())
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+    }
+    cases.split_whitespace().map(str::to_owned).collect()
+}
+
+// The writer gives separate meshes their own shader copies. Count authored
+// materials by ID for fixture checks, verifying that every copy still agrees.
+// The baseline comparison above these checks always sees the full audit.
+fn source_bindings<'a>(
+    stem: &str,
+    rows: impl Iterator<Item = &'a serde_json::Value>,
+) -> Vec<&'a serde_json::Value> {
+    let mut bindings = std::collections::BTreeMap::new();
+    for row in rows {
+        let id = row["source_material"]["id"]
+            .as_u64()
+            .expect("source material ID");
+        if let Some(first) = bindings.insert(id, row) {
+            for field in [
+                "source", "target", "bucket", "outputs", "diffuse", "normal", "specular", "finish",
+            ] {
+                assert_eq!(
+                    first[field], row[field],
+                    "{stem}: inconsistent {field} for source {id}"
+                );
+            }
+        }
+    }
+    bindings.into_values().collect()
+}
+
+#[test]
+fn copies_and_distinct_sources_with_the_same_texture() {
+    use serde_json::json;
+    let a = json!({"shader":1, "source_material":{"id":1}, "diffuse":"metal"});
+    let b = json!({"shader":2, "source_material":{"id":2}, "diffuse":"metal"});
+    let copy = json!({"shader":3, "source_material":{"id":1}, "diffuse":"metal"});
+    assert_eq!(source_bindings("car", [a, b, copy].iter()).len(), 2);
+}
+
+#[test]
+#[should_panic(expected = "inconsistent diffuse")]
+fn rejects_conflicting_shader_copies() {
+    use serde_json::json;
+    let a = json!({"shader":1, "source_material":{"id":1}, "diffuse":"metal"});
+    let b = json!({"shader":2, "source_material":{"id":1}, "diffuse":"plastic"});
+    source_bindings("car", [a, b].iter());
+}
+
 #[test]
 #[ignore = "requires local Workshop imports and game references"]
 fn rebuild_vehicle_fixtures() {
     let imports = PathBuf::from(env::var_os("WORKSHOP_IMPORTS").unwrap());
-    let refs = env::var_os("WORKSHOP_REFERENCE_DIR").unwrap();
-    let cases =
-        env::var("WORKSHOP_FIXTURES").unwrap_or_else(|_| "bmfgt3tt ghost24 a80 fmgt romero bell47 falcon".into());
-    assert!(!cases.trim().is_empty());
-    for model in cases.split_whitespace() {
+    let refs = PathBuf::from(env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let baseline = env::var_os("WORKSHOP_BASELINE_EXE").map(PathBuf::from);
+    let cases = fixtures(&imports);
+    assert!(!cases.is_empty(), "No Workshop imports selected");
+    let expected: BTreeSet<_> = env::var("WORKSHOP_EXPECTED_CHANGES")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        expected.is_empty() || baseline.is_some(),
+        "Set WORKSHOP_BASELINE_EXE to compare materials"
+    );
+    assert!(
+        expected.is_subset(&cases),
+        "Unselected expected changes: {:?}",
+        &expected - &cases
+    );
+    let mut changed = BTreeSet::new();
+    let mut failed = BTreeSet::new();
+    for model in cases.iter().map(String::as_str) {
         assert!(model.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
         let temp = tempfile::tempdir().unwrap();
-        let library = temp.path().join("imports");
-        let root = temp.path().join("mods/stream/vehicles");
-        let dst = library.join(model);
+        let dst = temp.path().join("imports").join(model);
         fs::create_dir_all(&dst).unwrap();
-        fs::create_dir_all(&root).unwrap();
+        // Separate package caches prevent a hit from masking a regression.
+        let before = temp.path().join("before");
+        let input = before.join("imports").join(model);
+        if baseline.is_some() {
+            fs::create_dir_all(&input).unwrap();
+        }
         for entry in fs::read_dir(imports.join(model)).unwrap() {
             let file = entry.unwrap().path();
             if matches!(
                 file.extension().and_then(|s| s.to_str()),
                 Some("yft" | "ytd" | "meta")
-            ) {
-                fs::copy(&file, dst.join(file.file_name().unwrap())).unwrap();
+            ) || (baseline.is_some()
+                && matches!(
+                    file.file_name().and_then(|s| s.to_str()),
+                    Some("workshop-plate.json" | "workshop-tune.json")
+                ))
+            {
+                let filename = file.file_name().unwrap();
+                fs::copy(&file, dst.join(filename)).unwrap();
+                if baseline.is_some() {
+                    fs::copy(dst.join(filename), input.join(filename)).unwrap();
+                }
             }
         }
         let name = format!("{model}_gta5");
-        let status = Command::new(env!("CARGO_BIN_EXE_rageconv"))
-            .arg("workshop")
-            .arg(&root)
-            .arg(&library)
-            .args([&name, "prepare"])
-            .arg(&refs)
-            .env_remove("RAGECONV_CANCEL_PIPE")
-            .status()
-            .unwrap();
-        assert!(status.success(), "{model} failed to convert");
-        let pkg = temp.path().join("prepared").join(&name).join("rust-ready");
+        let current = prepare(
+            Path::new(env!("CARGO_BIN_EXE_rageconv")),
+            temp.path(),
+            model,
+            &refs,
+        );
+        // Run both sides even for unsupported imports. Never classify a
+        // missing package as an unchanged vehicle or an expected change.
+        let old = baseline
+            .as_deref()
+            .and_then(|exe| prepare(exe, &before, model, &refs));
+        let Some(pkg) = current.filter(|_| baseline.is_none() || old.is_some()) else {
+            failed.insert(model);
+            continue;
+        };
         let audit: serde_json::Value =
             serde_json::from_slice(&fs::read(pkg.join("rvr-materials.json")).unwrap()).unwrap();
+        if let Some(old) = old {
+            let differences = fleet_materials::compare(&name, &old, &pkg, &audit);
+            if !differences.is_empty() {
+                let label = if expected.contains(model) {
+                    "expected"
+                } else {
+                    "UNEXPECTED"
+                };
+                eprintln!("{model} ({label}):\n  {}", differences.join("\n  "));
+                changed.insert(model.to_owned());
+            }
+        }
         let custom = pkg.join("rvr-wheels.txt").exists();
         // Compare assigned textures with the source, not just the number of
         // exported materials. Multiple surfaces can reference the same map.
@@ -173,9 +308,19 @@ fn rebuild_vehicle_fixtures() {
             check_body(&body, suffix == "_mid", model == "bell47");
             let rows = audit[&stem]["materials"].as_array().unwrap();
             if let Some(expected) = &defaults {
-                let mut actual: Vec<_> = rows.iter()
-                    .filter(|r| r["source"] == "default" && r["target"] == "standard_vehicle")
-                    .filter_map(|r| r["diffuse"].as_str().map(str::to_lowercase))
+                // The source list includes only default materials with a
+                // diffuse sampler. Untextured ones use the layered shader.
+                let bindings = source_bindings(&stem, rows.iter().filter(|r| {
+                    r["source"] == "default" && r["target"] == "standard_vehicle"
+                }));
+                let mut actual: Vec<_> = bindings
+                    .iter()
+                    .map(|r| {
+                        r["diffuse"]
+                            .as_str()
+                            .expect("legacy diffuse")
+                            .to_lowercase()
+                    })
                     .collect();
                 actual.sort();
                 assert_eq!(&actual, expected, "legacy diffuse bindings in {stem}");
@@ -212,10 +357,10 @@ fn rebuild_vehicle_fixtures() {
                 assert_eq!(projected, 6, "{stem} should have six projected shatter maps");
             }
             if model == "ghost24" {
-                let mut paints: Vec<_> = rows
-                    .iter()
-                    .filter(|r| r["source"] == "vehicle_paint1")
-                    .collect();
+                let mut paints = source_bindings(
+                    &stem,
+                    rows.iter().filter(|r| r["source"] == "vehicle_paint1"),
+                );
                 assert_eq!(paints.len(), 2, "{stem}");
                 paints.sort_by_key(|r| r["finish"]["SpecularColor"][0].as_f64().unwrap().to_bits());
                 let [weak, strong] = paints[..] else {
@@ -224,20 +369,34 @@ fn rebuild_vehicle_fixtures() {
                 for paint in &paints {
                     let finish = &paint["finish"];
                     assert_eq!(paint["specular"], finish["binding"], "{stem}");
-                    assert!(finish["smoothness"].as_f64().unwrap() > 0.0);
                 }
                 assert_ne!(weak["diffuse"], strong["diffuse"]);
                 assert_ne!(weak["specular"], strong["specular"]);
-                assert_eq!(weak["finish"]["smoothness"], strong["finish"]["smoothness"]);
+                // The pearl shader stores the same highlight width as linear
+                // roughness, while the solid finish stores its complement.
+                let smooth = weak["finish"]["smoothness"].as_f64().unwrap();
+                let rough = strong["finish"]["roughness"].as_f64().unwrap();
+                assert!(
+                    smooth > 0.0 && rough > 0.0 && (smooth + rough - 1.0).abs() < 1e-6,
+                    "{stem}"
+                );
                 assert!(
                     weak["finish"]["intensity"].as_f64().unwrap()
                         < strong["finish"]["intensity"].as_f64().unwrap()
                 );
-                let trim: Vec<_> = rows.iter().filter(|r| r["diffuse"] == "dz53").collect();
+                let trim = source_bindings(&stem, rows.iter().filter(|r| r["diffuse"] == "dz53"));
                 assert_eq!(trim.len(), 2, "{stem} is missing reflective trim");
                 for material in trim {
                     assert_eq!(material["target"], "standard_vehicle", "{stem}");
-                    assert_eq!(material["specular"], "amg_metal1", "{stem}");
+                    let finish = &material["finish"];
+                    assert_eq!(finish["SpecularTex"], "amg_metal1", "{stem}");
+                    assert_eq!(finish["method"], "mesh gloss to roughness", "{stem}");
+                    assert_eq!(material["specular"], finish["binding"], "{stem}");
+                    assert_eq!(
+                        material["specular"],
+                        format!("rvc_rough_{:08x}", rageconv::hashes::joaat("amg_metal1")),
+                        "{stem}"
+                    );
                     assert_eq!(material["normal"], "native:AD54F974B44DD962", "{stem}");
                 }
             }
@@ -270,4 +429,17 @@ fn rebuild_vehicle_fixtures() {
             }
         }
     }
+    if baseline.is_some() {
+        eprintln!(
+            "Compared {} of {} vehicles. Changed: {changed:?}",
+            cases.len() - failed.len(),
+            cases.len()
+        );
+    }
+    assert!(
+        failed.is_empty() && changed == expected,
+        "Failed to build: {failed:?}. Unexpected: {:?}, missing: {:?}",
+        &changed - &expected,
+        &expected - &changed
+    );
 }

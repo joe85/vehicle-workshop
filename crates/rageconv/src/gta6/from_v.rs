@@ -394,6 +394,7 @@ fn _dtype_used(_: DType) {}
 use crate::convert::geometry::{repair_surface, translate_geometry};
 use crate::gta6::lamp_lenses::{self, SplitLenses, Variants};
 use crate::gta6::panel_returns::{dash_backs, door_returns};
+use crate::gta6::unique_materials;
 use crate::gta6::vertex_requirements::{fill_missing, required_slots};
 use crate::hashes::name_hash;
 use crate::ir::{
@@ -401,11 +402,16 @@ use crate::ir::{
 };
 use crate::materials::mapping::{self, MaterialPlan};
 use crate::materials::registry::ShaderRegistry;
+use crate::skeleton::derive::{derive_with_lights, DerivationPlan};
+use crate::skeleton::shared::SharedRig;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
+    pub plate_mounts: crate::convert::plates::Mounts,
+    pub plate: Option<Texture>,
     pub front_entries: crate::convert::entry::FrontEntries,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
@@ -416,6 +422,8 @@ pub struct PrepareOptions {
     pub group_draw_buckets: bool,
     pub no_panel_bounds: bool,
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
+    /// Joints of all detail files. Without them the file gets joints of its own.
+    pub shared_rig: Option<SharedRig>,
     pub lods: Option<Vec<usize>>,
     pub lod_distances: Option<Vec<f64>>,
     pub prune_shaders: bool,
@@ -781,10 +789,57 @@ pub struct SkeletonStage {
     /// translated VI bones (ir form with extras gta6 attach_hash/mirror)
     pub bones: Vec<crate::ir::Bone>,
     pub skeleton: Skeleton,
+    /// V bones with the names that they have in the VI skeleton
+    pub source_bones: Vec<crate::ir::Bone>,
     /// `tsk.bone_remap`: V bone index -> VI bone index
     pub remap: Vec<i64>,
     pub joint_limits: Value,
     pub derived_bones: Value,
+}
+
+/// A GTA V body with repaired physics and wipers, and its own joints.
+struct Rigged<'a> {
+    body: Cow<'a, Fragment>,
+    wipers: Option<Drawable>,
+    skeleton: Skeleton,
+    plan: DerivationPlan,
+}
+
+impl<'a> Rigged<'a> {
+    fn new(source: &'a Fragment, report: &mut ConversionReport, o: &PrepareOptions) -> Result<Self, String> {
+        let mut body = Cow::Borrowed(source);
+        if let Some(quartered) = super::window_collision::quarter_windows(source) {
+            report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
+            body = Cow::Owned(quartered);
+        }
+        let native = o.derived_bones == "native";
+        let recover = o.recover_physics && !o.tank;
+        if recover {
+            if let Some(recovered) = super::recovery::recover(&body, report) {
+                body = Cow::Owned(recovered);
+            }
+        }
+        let wipers = if recover && native { super::wipers::prepare(&body.drawable, report) } else { None };
+        let drawable = wipers.as_ref().unwrap_or(&body.drawable);
+        let own = drawable.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
+        let cabin = o.cabin_light.map(|lamp| lamp.position());
+        let (mut skeleton, plan) =
+            derive_with_lights(own, &o.derived_bones, Some(drawable), Some(&mut *report), cabin, o.high_beams)?;
+        super::window_collision::align_movers(&mut skeleton, &o.window_movers, report)?;
+        if o.tank && native {
+            skeleton = crate::convert::tank::gunner_markers(&skeleton)?;
+        }
+        // Derivation and lamp placement must see the native frame first.
+        o.plate_mounts.apply(&mut skeleton);
+        Ok(Self { body, wipers, skeleton, plan })
+    }
+}
+
+/// The joints that `prepare_from_gta5` gives this body.
+pub fn own_rig(source: &Fragment, o: &PrepareOptions) -> Result<SharedRig, String> {
+    let Rigged { body, wipers, skeleton, .. } = Rigged::new(source, &mut ConversionReport::default(), o)?;
+    let limits = wipers.as_ref().unwrap_or(&body.drawable).extras.get("joints").cloned();
+    Ok(SharedRig { skeleton, limits })
 }
 
 /// Materials and geometry of `prepare_from_gta5` (between the skeleton and physics stages).
@@ -804,30 +859,30 @@ pub(crate) fn prepare_level(
     body_rig: &mut Option<crate::skeleton::translate::TranslatedSkeleton>,
 ) -> Result<Fragment, String> {
     use crate::convert::tank;
-    use crate::skeleton::{derive::derive_with_lights, translate::translate_skeleton};
-    let quartered = super::window_collision::quarter_windows(&g5.fragment);
-    if quartered.is_some() {
-        report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
-    }
-    let original = quartered.as_ref().unwrap_or(&g5.fragment);
-    let recovered = if o.recover_physics && !o.tank {
-        super::recovery::recover(original, report)
-    } else { None };
-    let src0 = recovered.as_ref().unwrap_or(original);
-    let wipers = if o.recover_physics && !o.tank && o.derived_bones == "native" {
-        super::wipers::prepare(&src0.drawable, report)
-    } else { None };
+    use crate::skeleton::translate::translate_skeleton;
+    let Rigged { body, wipers, skeleton: mut sk5, plan: dplan } = Rigged::new(&g5.fragment, report, o)?;
+    let src0 = body.as_ref();
     let d5 = wipers.as_ref().unwrap_or(&src0.drawable);
     let reg = ShaderRegistry::load()?;
     // ---- skeleton
-    let sk_in = d5.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
-    let (mut sk5, dplan) = derive_with_lights(sk_in, &o.derived_bones, Some(d5), Some(&mut *report),
-        o.cabin_light.map(|lamp| lamp.position()), o.high_beams)?;
-    super::window_collision::align_movers(&mut sk5, &o.window_movers, report)?;
-    if o.tank && o.derived_bones == "native" {
-        sk5 = tank::gunner_markers(&sk5)?;
+    let mut source_bones = d5.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?.bones.clone();
+    let mut limits = d5.extras.get("joints");
+    // V bone index -> index in the joint list of the car
+    let mut places: Vec<usize> = (0..sk5.bones.len()).collect();
+    if let Some(shared) = &o.shared_rig {
+        let mut rig = shared.clone();
+        places = rig.add(&sk5.bones)?;
+        if rig.skeleton.bones.len() != shared.skeleton.bones.len() {
+            return Err("The joint list of the car misses joints of this file".into());
+        }
+        sk5 = rig.skeleton;
+        limits = shared.limits.as_ref();
+        for (bone, &place) in source_bones.iter_mut().zip(&places) {
+            bone.name.clone_from(&sk5.bones[place].name);
+        }
     }
-    let mut tsk = translate_skeleton(&sk5, d5.extras.get("joints"), Some(&mut *report))?;
+    let mut tsk = translate_skeleton(&sk5, limits, Some(&mut *report))?;
+    tsk.bone_remap = places.iter().map(|&place| tsk.bone_remap[place]).collect();
     if let Some(plan) = o.aircraft_entries {
         crate::convert::entry::bind_aircraft_entries(&mut tsk,plan)?;
         report.add("approximation", SUB, "Bound canopy roles to authored aircraft entry sides using paired native animations");
@@ -898,12 +953,13 @@ pub(crate) fn prepare_level(
     for (source, target) in &dplan.caliper_meshes {
         if let Some(index) = bones.iter().position(|b| b.name == *target) {
             remap[*source] = index as i64;
-            report.add("info", SUB, format!("Bound {} geometry to {target}", sk_in.bones[*source].name));
+            report.add("info", SUB, format!("Bound {} geometry to {target}", source_bones[*source].name));
         }
     }
     let stage = SkeletonStage {
         bones,
         skeleton: sk.clone(),
+        source_bones,
         remap,
         joint_limits: Value::List(tsk.joint_limits.iter().map(|j| j.to_value()).collect()),
         derived_bones: dplan.as_dict(),
@@ -933,6 +989,10 @@ pub(crate) fn prepare_level(
             let mut old: Vec<Option<Shader>> = shaders.into_iter().map(Some).collect();
             shaders = used.iter().map(|&i| old[i as usize].take().unwrap()).collect();
         }
+    }
+    let copies = unique_materials::unshare(&mut shaders, &mut lods);
+    if copies > 0 {
+        report.add("info", "materials", format!("{copies} material copies: no model uses a material twice"));
     }
     report.add(
         "info",
@@ -1376,14 +1436,17 @@ pub fn materials_and_geometry(
     let assets = o.texture_assets.as_ref();
     let skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
     let streams = crate::gta6::vertex_requirements::stream_masks(d5, o.lods.as_deref());
-    for (index, rec) in sg.shaders.iter().enumerate() {
+    let variants = d5.shaders.iter().filter_map(crate::convert::plates::source);
+    for (index, original) in (0..sg.shaders.len()).chain(variants).enumerate() {
+        let rec = &sg.shaders[original];
+        let custom = index >= sg.shaders.len();
         let masked = d5.shaders.get(index).is_some_and(|shader| {
             mapping::masked_overlay(shader, assets, &decode_rgba_bytes)
                 || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
         });
         let body_atlas = assets.is_some_and(|a| mapping::emissive_body_atlas(d5, index, a));
-        let black_trim = d5.shaders.get(index)
-            .and_then(|s| mapping::shared_black_trim(s, assets?)).is_some();
+        let shared_trim = d5.shaders.get(index)
+            .and_then(|s| mapping::shared_black_trim(s, assets?));
         let source = d5.shaders.get(index);
         let plate = source.is_some_and(|s| s.name.as_deref() == Some("vehicle_licenseplate"));
         let trim = source.filter(|s| crate::preview_style::secondary_mesh(s)).and_then(|s| {
@@ -1394,6 +1457,12 @@ pub fn materials_and_geometry(
             let tex = assets?.get(&diffuse)?;
             (!tex.mips.is_empty() && tex.depth <= 1).then_some((diffuse, paint))
         });
+        let finish = if trim.is_some() || plate || o.matte_trim.contains(&index) {
+            Some(mapping::TrimFinish::Textured)
+        } else {
+            shared_trim
+        };
+        let chrome = finish == Some(mapping::TrimFinish::Chrome);
         let mut plan = mapping::translate_with_streams(
             rec,
             &names,
@@ -1408,7 +1477,7 @@ pub fn materials_and_geometry(
             o.paint_layers.contains_key(&index) || d5.shaders.get(index).is_some_and(|s|
                 mapping::primary_paint_skin(s, assets, &decode_rgba_bytes).is_some()),
             body_atlas,
-            black_trim || trim.is_some() || plate || o.matte_trim.contains(&index),
+            finish,
         )?;
         let here = shaders.len() as i64;
         if chrome_candidate(&plan, assets)? {
@@ -1417,14 +1486,28 @@ pub fn materials_and_geometry(
         let mut mat = plan.material.clone();
         if plate && plan.target.as_deref() == Some("standard_vehicle") {
             let background = plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("PlateBgTex") && a.action == "texture");
-            if !background {
+            if let Some(tx) = o.plate.as_ref().filter(|_|custom) {
+                let name = tx.name.as_deref().ok_or("Missing plate texture name")?;
+                let key = tx.key64.ok_or("Missing plate key")?;
+                if assets.is_some_and(|map| map.values().any(|t| t.key64 == tx.key64 || t.name_hash == tx.name_hash)) {
+                    return Err("Plate texture name already in use".into());
+                }
+                if !finishes.iter().any(|t| t.key64 == tx.key64) {
+                    finishes.push(tx.clone());
+                }
+                let m = mat.as_mut().ok_or("Missing plate material")?;
+                m.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "Workshop plate", tx.name_hash)?;
+                let slot = m.schema.param("DiffuseTex")?.slot.ok_or("Missing plate slot")? as usize;
+                m.textures[slot].as_mut().ok_or("Missing plate binding")?.set("source_texture", name);
+                m.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
+            } else if !background {
                 mat.as_mut().ok_or("Missing plate material")?.set_texture(
                     "DiffuseTex", Some("5D7A3A87CC19967D"), "blank plate", Some(0x5C74C225))?;
                 plan.approximations.push("Shared plate background unavailable, using blank plate".into());
             }
             white_modulation.insert(here);
         }
-        if black_trim && plan.target.as_deref() == Some("standard_vehicle") {
+        if !custom && shared_trim.is_some() && plan.target.as_deref() == Some("standard_vehicle") {
             let m = mat.as_mut().ok_or("Missing trim material")?;
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 crate::materials::finish::bind_black_trim(m, namespace, assets, finishes)?;
@@ -1445,7 +1528,7 @@ pub fn materials_and_geometry(
         let layered_secondary =
             o.secondary_color.is_some() && plan.v_shader.starts_with("vehicle_paint") && two_lyr;
         if (plan.target.as_deref() == Some("standard_vehicle") || layered_secondary)
-            && trim.is_none() && has_list_prefix(&plan, [2.0, 2.0, 2.0])
+            && !custom && trim.is_none() && has_list_prefix(&plan, [2.0, 2.0, 2.0])
         {
             match o.secondary_color {
                 None => report.add(
@@ -1596,7 +1679,7 @@ pub fn materials_and_geometry(
         if o.matte_trim.contains(&index) {
             extras.set("matte_trim", true);
         }
-        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+        if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets.filter(|_| !custom && !chrome)) {
             if let Some((diffuse, paint)) = trim.filter(|_| plan.target.as_deref() == Some("standard_vehicle")) {
                 crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, &diffuse, paint,
                     crate::materials::finish::ColourOp::Tint)?;
@@ -1606,8 +1689,13 @@ pub fn materials_and_geometry(
             if let Some(power) = source.and_then(|s| crate::preview_style::wheel_reflection(s, &d5.shaders)) {
                 extras.set("wheel_reflection", power as f64);
             }
-            if let (Some(layer), Some(paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
+            if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
                 if plan.target.as_deref() == Some("standard_vehicle") {
+                    if plan.v_shader == "vehicle_paint3" {
+                        if let Some(pearl) = source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)) {
+                            paint = crate::materials::finish::pearl_base(&mut plan, assets, paint, pearl, &mut extras);
+                        }
+                    }
                     crate::materials::finish::bind_colour_texture(&mut mat, namespace, assets, finishes, layer, paint,
                         crate::materials::finish::ColourOp::Overlay)?;
                     white_modulation.insert(here);
@@ -1619,6 +1707,9 @@ pub fn materials_and_geometry(
                     };
                     plan.approximations.push(format!("Blended {layer} over factory paint on UV{uv}"));
                 }
+            }
+            if let Some(source) = source {
+                crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
             }
             crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
         }
@@ -1679,13 +1770,15 @@ pub fn materials_and_geometry(
         {
             extras.set("missing_generic_glass", true);
         }
-        if two_lyr && plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
+        let chrome_base = plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
             a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
-        }) {
+        });
+        if two_lyr && (chrome || chrome_base) {
             mapping::_panel_defaults(&mut mat)?;
             extras.set("explicit_chrome", true);
-            report.add("approximation", "materials", format!("shader {here}: shared chrome swatch mapped to preset 11"));
+            let reason = if chrome { "reflective black trim" } else { "shared chrome swatch" };
+            report.add("approximation", "materials", format!("shader {here}: {reason} mapped to preset 11"));
         }
         shaders.push(Shader {
             name: mat.schema.name.clone(),
@@ -1737,7 +1830,7 @@ pub fn materials_and_geometry(
         }
     }
     let mut lens_variants: Variants = vec![];
-    let mut emitters = lamp_lenses::RearEmitters::default();
+    let mut emitters = lamp_lenses::RearEmitters::new(o.texture_assets.as_ref());
     let mut lamp_emitter_variants: Variants = Vec::new();
     let cabin = match o.cabin_light {
         Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
@@ -1757,6 +1850,7 @@ pub fn materials_and_geometry(
                 .any(|p| n.starts_with(p))
                 || n.starts_with("wiper_")
                 || n.starts_with("headlight_hi_")
+                || lamp_lenses::is_lamp_joint(&n)
                 || n == "steeringwheel"
                 || n == "bonnet"
                 || n == "boot"
@@ -1796,13 +1890,15 @@ pub fn materials_and_geometry(
             isolate.push(i as i64);
         }
     }
-    let v5_bones = &d5
-        .skeleton
-        .as_ref()
-        .ok_or("'NoneType' object has no attribute 'bones'")?
-        .bones;
+    let v5_bones = &skel.source_bones;
     let mut rear_lenses = if o.derived_bones == "native" {
-        lamp_lenses::RearLenses::new(d5, v5_bones, bones)
+        let glass = super::lens_glass::LensGlass::new(assets, o.finish_namespace.as_deref());
+        lamp_lenses::RearLenses::new(d5, v5_bones, bones, glass)
+    } else {
+        Default::default()
+    };
+    let mut front_lenses = if o.derived_bones == "native" {
+        super::front_lenses::FrontLenses::new(d5, v5_bones, assets)?
     } else {
         Default::default()
     };
@@ -1924,8 +2020,17 @@ pub fn materials_and_geometry(
                                     format!("Promoted vehicle_lightsemissive shader {si} to bucket 0 native lamp emitter"),
                                 );
                             }
+                            let mut parts = vec![];
                             for (part, glass) in rear_lenses.bind(g3, v5_bones, &mut shaders, reg, report)? {
-                                let mut ng = geometry_body(
+                                if glass.is_some() {
+                                    parts.push((part, glass));
+                                } else {
+                                    let front = front_lenses.bind(part, v5_bones, &mut shaders, reg, report)?;
+                                    parts.extend(front.into_iter().map(|part| (part, None)));
+                                }
+                            }
+                            for (part, glass) in parts {
+                                for mut ng in geometry_body(
                                     part,
                                     gi,
                                     d5,
@@ -1940,11 +2045,13 @@ pub fn materials_and_geometry(
                                     &stream_bones,
                                     &isolate,
                                     o.preserve_skin && m.skinned,
+                                    o.available_textures.as_ref(),
                                     report,
-                                )?;
-                                ng.extras.set("source_geometry", source_geometry as i64);
-                                geos.push(ng);
-                                gi += 1;
+                                )? {
+                                    ng.extras.set("source_geometry", source_geometry as i64);
+                                    geos.push(ng);
+                                    gi += 1;
+                                }
                             }
                         }
                     }
@@ -1980,6 +2087,7 @@ pub fn materials_and_geometry(
             render_bucket_mask: 0,
         }));
     }
+    finishes.extend(rear_lenses.into_textures());
     Ok((shaders, lods, sel))
 }
 
@@ -2101,8 +2209,9 @@ fn geometry_body(
     stream_bones: &[i64],
     isolate: &[i64],
     preserve: bool,
+    available: Option<&HashSet<String>>,
     report: &mut ConversionReport,
-) -> Result<Geometry, String> {
+) -> Result<Vec<Geometry>, String> {
     let mut g = g;
     let where_ = format!("geometry {gi}");
     let si = g.shader_index;
@@ -2136,6 +2245,19 @@ fn geometry_body(
             g.vertices.colors = vec![];
         }
         g.vertices = fill_missing(&g.vertices, &g.indices, h, report, &where_, None);
+        if shaders[si as usize].name.as_deref() == Some("standard_vehicle_emissive_layer") {
+            if let Some(mat) = shaders[si as usize].material.as_deref() {
+                if lamp_lenses::shared_atlas_uv_repair(&mut g.vertices, mat, |src| {
+                    available.is_some_and(|a| a.contains(src))
+                })? {
+                    report.add(
+                        "approximation",
+                        "materials",
+                        format!("{where_}: filled blank UV1 from shared emissive atlas"),
+                    );
+                }
+            }
+        }
     }
     let bmap: Option<Vec<i64>> = match &g.bone_palette {
         Some(p) if !p.is_empty() => Some(p.iter().map(|&b| mount.unwrap_or_else(|| remap[b as usize])).collect()),
@@ -2144,23 +2266,38 @@ fn geometry_body(
     let need8 = sh_hash
         .map(|h| required_slots(h, None).unwrap_or_default().contains(&8))
         .unwrap_or(false);
-    let streams: Vec<i64> = if preserve || chrome_variants.iter().any(|&(_, v)| v == si) {
+    let mut streams: Vec<i64> = if bmap.is_none() {
+        vec![]
+    } else if preserve || chrome_variants.iter().any(|&(_, v)| v == si) {
         bmap.clone().unwrap_or_default()
     } else {
         stream_bones.to_vec()
     };
-    let t = translate_geometry(
-        &g,
-        nb,
-        report,
-        &where_,
-        bmap.as_deref(),
-        need8,
-        if bmap.is_some() { &streams } else { &[] },
-        isolate,
-    )?;
+    let mut encode = |g: &Geometry| {
+        let t = translate_geometry(g, nb, report, &where_, bmap.as_deref(), need8, &streams, isolate)?;
+        // Pieces keep joints per vertex when the whole does, or trim lying on the panel could flicker.
+        if t.enc.joint_stream() {
+            streams.clone_from(&t.used_bones);
+        }
+        Ok(t)
+    };
+    let pieces = crate::geometry::encode::encode_in_pieces(g, &mut encode, |t| &t.enc)?;
+    if pieces.len() > 1 {
+        report.add("info", "geometry", format!("{where_}: written as {} pieces, one is too large", pieces.len()));
+    }
+    Ok(pieces.into_iter().map(|(g, t)| encoded_piece(g, t, shaders, remap, bmap.as_deref())).collect())
+}
+
+fn encoded_piece(
+    g: Geometry,
+    t: crate::convert::geometry::Translated,
+    shaders: &[Shader],
+    remap: &[i64],
+    bmap: Option<&[i64]>,
+) -> Geometry {
+    let si = g.shader_index;
     let pal: Vec<i64> = if bmap.is_some() {
-        t.used_bones.clone()
+        t.used_bones
     } else {
         let mut s: Vec<i64> = std::iter::once(0)
             .chain(g.bone_palette.iter().flatten().map(|&p| remap[p as usize]))
@@ -2171,7 +2308,11 @@ fn geometry_body(
     };
     let mut extras = Dict::new();
     extras.set("metrics", Value::Dict(t.metrics));
-    Ok(Geometry {
+    let lamps = lamp_lenses::glowing_faces(&g, shaders[si as usize].name.as_deref(), bmap.unwrap_or_default());
+    if !lamps.is_none() {
+        extras.set(crate::convert::lamps::GLOW_FACES, lamps);
+    }
+    Geometry {
         vertices: g.vertices,
         indices: g.indices,
         shader_index: si,
@@ -2180,5 +2321,5 @@ fn geometry_body(
         aabb_max: None,
         encoded: Some(Box::new(t.enc)),
         extras,
-    })
+    }
 }

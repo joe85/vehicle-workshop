@@ -7,6 +7,21 @@ mod transmission;
 pub const FILE: &str = "workshop-tune.json";
 pub type Tune = BTreeMap<String, f64>;
 
+// Keep numeric overrides in the original flat format. No donor means automatic selection.
+#[derive(Default, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor: Option<String>,
+    #[serde(flatten)]
+    pub values: Tune,
+}
+
+impl Settings {
+    pub fn is_empty(&self) -> bool {
+        self.donor.is_none() && self.values.is_empty()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Component {
     Body,
@@ -115,13 +130,13 @@ pub fn validate(tune: &Tune) -> Result<()> {
     Ok(())
 }
 
-pub fn load(source: &Path) -> Result<Tune> {
+pub fn load(source: &Path) -> Result<Settings> {
     let path = source.join(FILE);
     if !path.try_exists()? {
-        return Ok(Tune::new());
+        return Ok(Settings::default());
     }
     install::plain(&path)?;
-    let mut tune: Tune = serde_json::from_slice(&fs::read(path)?)?;
+    let mut tune: Settings = serde_json::from_slice(&fs::read(path)?)?;
     // Ignore retired v0.1.2 overrides on disk. Keep rejecting unknown settings
     // and new attempts to edit the donor's suspension.
     for key in [
@@ -132,9 +147,9 @@ pub fn load(source: &Path) -> Result<Tune> {
         "fSuspensionRaise",
         "fAntiRollBarForce",
     ] {
-        tune.remove(key);
+        tune.values.remove(key);
     }
-    validate(&tune)?;
+    validate(&tune.values)?;
     Ok(tune)
 }
 
@@ -254,27 +269,33 @@ pub fn describe(
     base: &str,
     layouts: &BTreeMap<String, Layout>,
 ) -> Result<Value> {
-    let (t, id, ..) = vehicle::select(vi, source, base, layouts)?;
-    if !layouts[&t].group.starts_with("cars_") || !ai_path(vi, &t).is_file() {
+    let (recommended, id, ..) = vehicle::select(vi, source, base, layouts)?;
+    if !layouts[&recommended].group.starts_with("cars_") || !vehicle::car_donor(vi, layouts, &recommended) {
         return Err("Tuning requires a car with a supported handling profile.".into());
     }
     let profile = profile(source, base, &id, true)?;
     let tune = load(source)?;
     let (_, p, _) = catalog(vi)?;
-    let head = refs(&p, q(&p[62], 0), u16at(&p[62], 8))
-        .into_iter()
-        .map(|r| read(&p, r, 72))
-        .find(|h| u(h, 8) == j(&t))
-        .ok_or("Missing handling donor")?;
-    let links = components(&p, &head);
-    let mut fields = Vec::new();
-    for f in FIELDS {
-        let donor = f.values(&p, &links)?;
-        fields.push(json!({"key":f.key,"min":f.min,"max":f.max,"donor":donor,"source":profile.values.get(f.key)}));
+    let selected = tune.donor.as_ref().unwrap_or(&recommended);
+    let heads: HashMap<_,_> = refs(&p, q(&p[62], 0), u16at(&p[62], 8))
+        .into_iter().map(|r| read(&p, r, 72)).map(|h| (u(&h,8),h)).collect();
+    let mut donors = BTreeMap::new();
+    for name in layouts.keys().filter(|n| vehicle::car_donor(vi, layouts, n)) {
+        let head = heads.get(&donors::handling_key(name)).ok_or("Missing handling donor")?;
+        let links = components(&p, head);
+        let mut fields = Vec::new();
+        for f in FIELDS {
+            let donor = f.values(&p, &links)?;
+            fields.push(json!({"key":f.key,"min":f.min,"max":f.max,"donor":donor,"source":profile.values.get(f.key)}));
+        }
+        donors.insert(name, json!({"fields":fields,"wheels":donors::CARS[name].wheels,"transmission":transmission::describe(&p,&links)?}));
     }
-    Ok(
-        json!({"donor":t,"handling":profile.matched,"skipped":profile.skipped,"fields":fields,"overrides":tune,"transmission":transmission::describe(&p,&links)?}),
-    )
+    let current = donors.get(selected).ok_or("Unsupported car donor")?;
+    Ok(json!({
+        "donor":selected, "recommended":recommended, "donorOverride":tune.donor, "donors":donors,
+        "handling":profile.matched, "skipped":profile.skipped, "overrides":tune.values,
+        "fields":current["fields"], "transmission":current["transmission"]
+    }))
 }
 
 #[cfg(test)]

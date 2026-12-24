@@ -12,8 +12,8 @@ const SET: u32 = 0xf5e9d7df;
 const COMPONENT: u32 = 0x77f2b89e;
 pub(super) const MOUNT: u32 = 0x6191ddc2;
 pub(super) const BODY_LINK: u32 = 0xabfa1e31;
-const SELECTOR: u32 = 0x51aab7c1;
-const OPTIONS: u32 = 0x63368d27;
+pub(super) const SELECTOR: u32 = 0x51aab7c1;
+pub(super) const OPTIONS: u32 = 0x63368d27;
 const FEATURES: [u32; 4] = [SET, MOUNT, BODY_LINK, SELECTOR];
 
 pub(super) fn mount_components<'a>(d: &'a Doc, r: &'a [u8]) -> impl Iterator<Item = u32> + 'a {
@@ -217,7 +217,9 @@ impl<'a> Graph<'a> {
         if !leaks.is_empty() {
             return Err(format!("{name} (donor {template}): {}", leaks.join("; ")).into());
         }
-        if !body || !counts.contains_key("configurations") || !counts.contains_key("profiles") {
+        let profiles = counts.get("profiles").copied().unwrap_or(0);
+        if !body || profiles == 0 || (!counts.contains_key("configurations")
+            && !family::profile_only(self.d, template, profiles)) {
             return Err(format!("{name}: incomplete published configuration").into());
         }
         counts.insert("unresolved_ids", external.len());
@@ -336,11 +338,28 @@ mod tests {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
         let mut d = Doc::stock(fs::read(vi.join(MASTER))?)?;
         let donors = layouts();
+        let levels = |d: &Doc| -> HashMap<u32, Vec<u8>> {
+            d.rows(0x17d70f63, 32).map(|(_, r)| (u(r, 8), d.array(r, 16, 8).to_vec())).collect()
+        };
+        let stock = levels(&d);
+        let lamps = lights::Lamps {
+            glowing: ["brakelight_l", "indicator_lm"].map(String::from).into(),
+            ..Default::default()
+        };
         for (template, layout) in &donors {
             let name = format!("test_{template}_gta5");
-            register(&mut d, &vi, &name, template, layout, false, false, &Default::default())?;
+            register(&mut d, &vi, &name, template, layout, false, false, &lamps)?;
         }
         d.flush();
+        let after = levels(&d);
+        assert!(stock.iter().all(|(k, v)| after.get(k) == Some(v)), "the donors keep their lamp brightness");
+        let own = &after[&j("test_asterope2_gta5_lamp_levels")];
+        let level = |lamp: &str| f32::from_bits(u(own.chunks_exact(8).find(|e| u(e, 0) == j(lamp)).unwrap(), 4));
+        assert_eq!(level("brakelight_l"), 1.);
+        // The donor has bulbs and no signals on the lid.
+        let types = |name: &str| d.rows(0xda592d57, 80).find(|(_, r)| u(r, 8) == j(name)).map(|(_, r)| d.ids(r, 16)).unwrap();
+        assert!([0x75a1f609, 0x57b2dfc6].iter().all(|id| types("test_asterope2_gta5_lamp_link").contains(id)));
+        assert!(!types("test_asterope2_gta5_lamp_link").contains(&0x0db39fa1));
         let reopened = Doc::new(d.data, 68, 0)?;
         let graph = Graph::new(&reopened)?;
         for template in donors.keys() {

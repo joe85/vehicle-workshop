@@ -1,9 +1,14 @@
 //! Port of rageconv/skeleton/derive.py: derived GTA VI-only skeleton bones computed from GTA V source data.
+use crate::convert::lamps::{has_light, UNLIT};
+use crate::convert::signals::{DAYTIME, FRONT};
 use crate::hashes::{bone_tag, joaat};
 use crate::ir::{Bone, ConversionReport, Drawable, Geometry, Skeleton};
 use crate::npcompat::{pairwise_sum, py_float_repr};
 use crate::pyobj::{field, obj, FromValue, NotByte, ToValue};
 use crate::skeleton::la::{self, M3, M4};
+use crate::skeleton::lamp_light::{hide, hide_in_part};
+use crate::skeleton::shell::Shell;
+use crate::skeleton::plate_lamp;
 use crate::skeleton::vi_skeleton::{local_affine, m4_of, m4_value, Trs};
 use crate::value::{Dict, NdArray, Obj, Value};
 
@@ -570,6 +575,29 @@ pub fn rear_plate_frame(d: &Drawable, bumper: usize) -> Option<M4> {
     None
 }
 
+const PLATE_MOUNTS: [&str; 4] = ["bumper_r", "bodyshell", "boot", "chassis"];
+
+/// The joint that carries the rear plate face, the body part it should be
+/// mounted on, and its frame. Native plates always hang on a body part, but
+/// source plates often belong to an optional part (extra_*, misc_*).
+fn rear_plate_mount(d: &Drawable, bones: &[Bone]) -> Option<(usize, usize, M4)> {
+    let mount = |b: usize| PLATE_MOUNTS.iter().position(|m| bones[b].name.eq_ignore_ascii_case(m));
+    let mut owners: Vec<usize> = (0..bones.len()).collect();
+    owners.sort_by_key(|&b| mount(b).unwrap_or(PLATE_MOUNTS.len()));
+    owners.into_iter().find_map(|owner| {
+        let plate = rear_plate_frame(d, owner)?;
+        let mut at = owner;
+        // The bound stops a malformed skeleton with a parent cycle.
+        for _ in 0..bones.len() {
+            if mount(at).is_some() {
+                return Some((owner, at, plate));
+            }
+            at = usize::try_from(bones[at].parent).ok().filter(|&p| p < bones.len())?;
+        }
+        None
+    })
+}
+
 /// numpy `np.cross` for 3-vectors.
 pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
@@ -739,9 +767,7 @@ pub fn rear_emitters(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f3
 
 pub(crate) fn rear_lamp_bounds(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f32; 3])> {
     emitter_bounds(d, bones, false).into_iter().filter(|(name, _, hi)| {
-        hi[1] < 0. && matches!(name.as_str(), "taillight_l" | "taillight_r" | "brakelight_l" |
-            "brakelight_r" | "brakelight_m" | "indicator_lr" | "indicator_rr" |
-            "reversinglight_l" | "reversinglight_r")
+        hi[1] < 0. && crate::gta6::lamp_lenses::is_rear_joint(name)
     }).collect()
 }
 
@@ -819,15 +845,23 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
     let bounds = source.skeleton.as_ref()
         .map(|s| emitter_bounds(source, &s.bones, false)).unwrap_or_default();
     let mut lamps = Vec::new();
-    for (bone, world) in rig.bones.iter().zip(worlds_any(&rig.bones)?) {
+    let worlds = worlds_any(&rig.bones)?;
+    let plate = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("plate_r") || b.name.starts_with("rvc_plate_r_")).map(|i| worlds[i]);
+    // Daytime strips that blink replace the front signals.
+    let blinks = rig.bones.iter().any(|b| DAYTIME.contains(&b.name.as_str()));
+    for (bone, world) in rig.bones.iter().zip(&worlds) {
         let name = bone.name.to_ascii_lowercase();
         // Lens children select a surface in the drawable, not a new light source.
-        if name.ends_with("_glass") { continue; }
+        if name.ends_with("_glass") || !has_light(&name) { continue; }
+        if blinks && FRONT.contains(&name.as_str()) { continue; }
         if !name.contains("light") && !name.starts_with("indicator_") && !name.starts_with("marker_") {
             continue;
         }
-        let mut p = la::trans(&world);
-        if let Some((_, lo, hi)) = bounds.iter().find(|(n, _, _)| n == &name) {
+        let mut p = la::trans(world);
+        // A plate lamp has been moved away from its lens on purpose.
+        let placed = name.starts_with("platelight")
+            && plate.is_some_and(|q| plate_lamp::at_plate(p, la::trans(&q)));
+        if let Some((_, lo, hi)) = bounds.iter().find(|(n, _, _)| n == &name && !placed) {
             if (0..3).any(|k| p[k] < lo[k] as f64 - 0.05 || p[k] > hi[k] as f64 + 0.05) {
                 p = [0, 1, 2].map(|k| (lo[k] as f64 + hi[k] as f64) * 0.5);
             }
@@ -837,6 +871,243 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
         }
     }
     Ok(lamps)
+}
+
+/// Reach of the light points along a lamp (metres). The lamp glows by itself with the light of its joint, so one point is
+/// enough to light up the road.
+const LAMP_REACH: f64 = 0.3;
+/// Most light points of one lamp in the stock tables.
+pub const LAMP_POINT_MOST: usize = 254;
+/// Largest piece of a lamp that counts as one spot (metres).
+const LAMP_PIECE: f64 = 0.004;
+const SPREAD_LAMPS: [&str; 5] = ["brakelight_", "reversinglight_", "indicator_", "taillight_", "drlight_"];
+/// Lamps whose light stays in their own part. Inside the door it would shine on the driver.
+const MIRROR_LAMPS: [&str; 2] = ["indicator_lm1", "indicator_rm1"];
+pub(crate) type Face = [[f64; 3]; 3];
+
+/// A small part of a lamp's surface: its middle and area.
+struct Piece {
+    at: [f64; 3],
+    area: f64,
+}
+
+/// Light points of the lamps.
+pub fn lamp_strips(source: &Drawable, lamps: &Dict) -> Result<Dict, String> {
+    let mut strips = Dict::new();
+    let Some(skeleton) = &source.skeleton else { return Ok(strips) };
+    let mut add = |name: String, points: Vec<[f64; 3]>| {
+        let row = |p: [f64; 3]| Value::List(p.into_iter().map(Value::Float).collect());
+        strips.set(name, Value::List(points.into_iter().map(row).collect()));
+    };
+    let shell = Shell::new(&solid_faces_near(source, [0.; 3], f64::INFINITY));
+    for (name, faces) in emitter_faces(source, &skeleton.bones) {
+        if lamps.get(&name).is_none() || !SPREAD_LAMPS.iter().any(|p| name.starts_with(p)) { continue; }
+        let pieces = lamp_pieces(&faces);
+        let spots = lamp_spots(&pieces, LAMP_REACH);
+        if spots.is_empty() { continue; }
+        let place = |spot| if MIRROR_LAMPS.contains(&name.as_str()) { hide_in_part(spot, &shell) } else { hide(spot, &shell) };
+        let points = even_out(&pieces, spots).into_iter().map(place).collect();
+        add(name, points);
+    }
+    Ok(strips)
+}
+
+/// Spots on the lamp, further apart when there would be too many.
+fn lamp_spots(pieces: &[Piece], mut reach: f64) -> Vec<[f64; 3]> {
+    loop {
+        let spots = cover(pieces, reach);
+        if spots.len() <= LAMP_POINT_MOST { return spots; }
+        reach *= 1.1;
+    }
+}
+
+/// Rigid triangles with this shader from the highest level, separately for every geometry and joint.
+pub(crate) fn rigid_faces(d: &Drawable, bones: &[Bone], shader: &str) -> Vec<(String, Vec<Face>)> {
+    let mut out = vec![];
+    let Some(lod) = d.lods.iter().flatten().next() else { return out };
+    for g in lod.models.iter().flat_map(|m| &m.geometries) {
+        if shader_name(d, g) != shader { continue; }
+        let Some(gv) = GeomView::new(g) else { continue };
+        let mut joints: Vec<(String, Vec<Face>)> = vec![];
+        for f in &gv.faces {
+            let slot = gv.dominant(f[0]);
+            if !f.iter().all(|&v| gv.dominant(v) == slot && gv.max_weight(v) == 255) { continue; }
+            let name = bones[gv.palette[slot as usize] as usize].name.to_ascii_lowercase();
+            add_faces(&mut joints, name, vec![f.map(|v| gv.positions[v].map(f64::from))]);
+        }
+        out.extend(joints);
+    }
+    out
+}
+
+fn add_faces(joints: &mut Vec<(String, Vec<Face>)>, name: String, faces: Vec<Face>) {
+    match joints.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, known)) => known.extend(faces),
+        None => joints.push((name, faces)),
+    }
+}
+
+/// Rigid emitter triangles by joint, from the highest level.
+pub(crate) fn emitter_faces(d: &Drawable, bones: &[Bone]) -> Vec<(String, Vec<Face>)> {
+    let mut lamps = vec![];
+    for (name, faces) in rigid_faces(d, bones, "vehicle_lightsemissive") {
+        add_faces(&mut lamps, name, faces);
+    }
+    lamps
+}
+
+/// Triangles without transparency next to `p`, also those of lamps.
+pub(super) fn solid_faces_near(d: &Drawable, p: [f64; 3], reach: f64) -> Vec<Face> {
+    let solid = |g: &Geometry| {
+        let shader = usize::try_from(g.shader_index).ok().and_then(|i| d.shaders.get(i));
+        let name = shader.and_then(|s| s.name.as_deref()).unwrap_or("");
+        name.contains("emissive") || shader.is_some_and(|s| s.draw_bucket == 0) && !name.contains("glass")
+    };
+    faces_near(d, p, reach, solid)
+}
+
+/// Cuts the triangles into pieces of about `LAMP_PIECE`, so that two long triangles spread as well as many small ones.
+fn lamp_pieces(faces: &[Face]) -> Vec<Piece> {
+    let mut pieces = vec![];
+    for [a, b, c] in faces {
+        let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+        let w = [0, 1, 2].map(|k| c[k] - b[k]);
+        let longest = [u, v, w].iter().map(|e| length(*e)).fold(0., f64::max);
+        let cuts = ((longest / LAMP_PIECE).ceil() as usize).clamp(1, 64);
+        let area = length(cross(u, v)) / (cuts * cuts) as f64;
+        if !(area.is_finite() && area > 0.) { continue; }
+        for i in 0..cuts {
+            for j in 0..cuts - i {
+                for third in [1. / 3., 2. / 3.] {
+                    if third > 0.5 && i + j + 1 == cuts { continue; }
+                    let (s, t) = ((i as f64 + third) / cuts as f64, (j as f64 + third) / cuts as f64);
+                    pieces.push(Piece { at: [0, 1, 2].map(|k| a[k] + s * u[k] + t * v[k]), area });
+                }
+            }
+        }
+    }
+    pieces
+}
+
+pub(super) fn length(v: [f64; 3]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+fn gap(a: [f64; 3], b: [f64; 3]) -> f64 {
+    length([0, 1, 2].map(|k| a[k] - b[k]))
+}
+
+/// Spots on the lamp, so that every piece of it is within reach of one. Starts at the outer end.
+fn cover(pieces: &[Piece], reach: f64) -> Vec<[f64; 3]> {
+    let outer = |p: &&Piece| (p.at[0].abs(), p.at[2]);
+    let Some(first) = pieces.iter().max_by(|a, b| {
+        let (a, b) = (outer(a), outer(b));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    }) else { return vec![] };
+    let mut spots = vec![first.at];
+    let mut far: Vec<f64> = pieces.iter().map(|p| gap(p.at, first.at)).collect();
+    while spots.len() <= LAMP_POINT_MOST {
+        let Some((next, _)) = far.iter().enumerate().filter(|(_, d)| **d > reach).max_by(|a, b| a.1.total_cmp(b.1)) else {
+            break;
+        };
+        let at = pieces[next].at;
+        spots.push(at);
+        for (d, p) in far.iter_mut().zip(pieces) {
+            *d = d.min(gap(p.at, at));
+        }
+    }
+    spots
+}
+
+/// Moves each spot to the middle of the part of the lamp next to it.
+fn even_out(pieces: &[Piece], mut spots: Vec<[f64; 3]>) -> Vec<[f64; 3]> {
+    for _ in 0..6 {
+        let mut sums = vec![([0.; 3], 0.); spots.len()];
+        let nearest = |p: &Piece| (0..spots.len()).min_by(|&a, &b| gap(p.at, spots[a]).total_cmp(&gap(p.at, spots[b])));
+        for (p, i) in pieces.iter().filter_map(|p| Some((p, nearest(p)?))) {
+            let (at, area) = &mut sums[i];
+            *area += p.area;
+            (0..3).for_each(|k| at[k] += p.at[k] * p.area);
+        }
+        for (i, (at, area)) in sums.into_iter().enumerate().filter(|(_, s)| s.1 > 0.) {
+            let middle = at.map(|x| x / area);
+            // The middle of a curved part lies inside the lamp. Its nearest piece lies on the surface.
+            let near = pieces.iter().map(|p| p.at).min_by(|a, b| gap(*a, middle).total_cmp(&gap(*b, middle)));
+            spots[i] = near.unwrap_or(middle);
+        }
+    }
+    spots
+}
+
+#[cfg(test)]
+mod strip_tests {
+    use super::*;
+
+    /// A strip facing backwards, from x0 to x1 at height z.
+    fn row(x0: f64, x1: f64, z: f64) -> [Face; 2] {
+        let p = |x: f64, z: f64| [x, -2., z];
+        [[p(x0, z), p(x1, z), p(x1, z + 0.01)], [p(x0, z), p(x1, z + 0.01), p(x0, z + 0.01)]]
+    }
+
+    #[test]
+    fn both_rows_of_a_lamp_get_even_points() {
+        let pieces = lamp_pieces(&[row(0.4, 0.6, 0.5), row(0.4, 0.6, 0.6)].concat());
+        let spots = even_out(&pieces, cover(&pieces, 0.02));
+        for z in [0.5, 0.6] {
+            let mut x: Vec<_> = spots.iter().filter(|p| (p[2] - z).abs() < 0.02).map(|p| p[0]).collect();
+            x.sort_by(f64::total_cmp);
+            assert!((5..=10).contains(&x.len()), "{x:?}");
+            assert!(x.windows(2).all(|w| (0.01..0.045).contains(&(w[1] - w[0]))), "{x:?}");
+        }
+        assert_eq!(cover(&lamp_pieces(&row(0.4, 0.41, 0.5)), 0.02).len(), 1);
+        assert!(cover(&[], 0.02).is_empty());
+    }
+
+    #[test]
+    fn lamps_get_one_point_unless_they_span_the_car() {
+        let count = |x0: f64, x1: f64| lamp_spots(&lamp_pieces(&row(x0, x1, 0.5)), LAMP_REACH).len();
+        assert_eq!((count(0.5, 0.75), count(0.6, 0.7)), (1, 1));
+        assert!((3..=5).contains(&count(-0.5, 0.5)));
+        // Even a dense row stays within the limit of the game.
+        assert!(lamp_spots(&lamp_pieces(&row(-0.8, 0.8, 0.5)), 0.001).len() <= LAMP_POINT_MOST);
+        let pieces = lamp_pieces(&row(0.5, 0.7, 0.5));
+        let middle = even_out(&pieces, lamp_spots(&pieces, LAMP_REACH))[0];
+        assert!((middle[0] - 0.6).abs() < 0.01, "{middle:?}");
+    }
+}
+
+/// Triangles of the highest level next to `p`, from the geometries that `wanted` accepts.
+fn faces_near(d: &Drawable, p: [f64; 3], reach: f64, wanted: impl Fn(&Geometry) -> bool) -> Vec<Face> {
+    let mut out = Vec::new();
+    let Some(lod) = d.lods.iter().flatten().next() else { return out };
+    for g in lod.models.iter().flat_map(|m| &m.geometries).filter(|g| wanted(g)) {
+        let Some(view) = GeomView::new(g) else { continue };
+        for face in view.faces.iter().filter(|f| f.iter().all(|&i| i < view.count())) {
+            let tri = face.map(|i| view.positions[i].map(f64::from));
+            if (0..3).all(|k| tri.iter().any(|v| v[k] < p[k] + reach) && tri.iter().any(|v| v[k] > p[k] - reach)) {
+                out.push(tri);
+            }
+        }
+    }
+    out
+}
+
+/// Distance along the ray from `p` to the first face.
+pub(super) fn first_hit(faces: &[Face], p: [f64; 3], dir: [f64; 3]) -> Option<f64> {
+    let sub = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| a[k] - b[k]);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let hit = |&[a, b, c]: &Face| {
+        let (e1, e2, s) = (sub(b, a), sub(c, a), sub(p, a));
+        let h = cross(dir, e2);
+        let det = dot(e1, h);
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let q = cross(s, e1);
+        let (u, v, t) = (dot(s, h) / det, dot(dir, q) / det, dot(e2, q) / det);
+        (u >= 0. && v >= 0. && u + v <= 1. && t > 0.).then_some(t)
+    };
+    faces.iter().filter_map(hit).min_by(f64::total_cmp)
 }
 
 // Vertical ray from inside the cabin. Ignore upward-facing exterior panels.
@@ -1071,6 +1342,8 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         plan.bones.push(DerivedBone::new(name, parent, world, role, method, sources, conf, notes));
         true
     };
+    // The fork turns the front wheel of a motorcycle, and the swing arm carries the rear one.
+    let bike = lookup(&idx, "wheel_rf").is_none() && lookup(&idx, "forks_u").is_some();
     for c in CORNERS {
         let (wn, hn) = (format!("wheel_{c}"), format!("hub_{c}"));
         let wi = match lookup(&idx, &wn) {
@@ -1095,12 +1368,27 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
             Some(h) if bones[h].parent >= 0 => Some(bones[bones[h].parent as usize].name.clone()),
             _ => wparent.clone(),
         };
+        // The game moves wheel_*_drive with the suspension when it exists and falls back to wheel_* otherwise.
+        // Native rigs link the two through the suspension arms; here the wheel hangs from the drive bone.
+        let drive = format!("wheel_{c}_drive");
+        let mut frame = wparent.clone();
+        if let Some(wp) = &wparent {
+            let has_drive = add(&mut plan, &drive, wp, wheel_frame, "drive",
+                &format!("world = source {wn} world; parent = source parent of {wn} ({wp}; native: unsteered \
+                          suspension frame)"),
+                vec![wn.clone()], "VN position relation (native 12/12); rotation SI",
+                vec!["native drive bones carry the native camber angle (front 5.0 deg, rear ~1.4 deg); GTA V has no \
+                      camber data, so the wheel's own rotation is used".into()]);
+            if has_drive && mode == "native" && !bike {
+                frame = Some(drive.clone());
+            }
+        }
         let steered = STEERED.contains(&c);
         let turn = format!("wheel_turn_{c}");
         let mut has_turn = false;
         let mut bike_steered = false;
         if steered {
-            if c == "lf" && lookup(&idx, "wheel_rf").is_none() {
+            if bike && c == "lf" {
                 if let Some(fi) = lookup(&idx, "forks_u") {
                     let hb = lookup(&idx, "handlebars");
                     let (top, hb_under_forks) = match hb {
@@ -1130,19 +1418,22 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                 }
             }
             if !bike_steered {
-                if let Some(wp) = &wparent {
+                if let Some(wp) = &frame {
                     has_turn = add(&mut plan, &turn, wp, wheel_frame, "wheel_turn",
                         &format!("world = source {wn} world (steering pivot at the wheel origin, GTA V convention)"),
                         vec![wn.clone()], "SI (pivot); approximation (native kingpin offset not reproducible)",
                         vec!["native GTA VI places wheel_turn at the upper suspension joint with a kingpin rotation; \
                               that rig geometry has no GTA V source, so it is not reproduced".into()]);
-                    if has_turn && mode == "native" {
-                        plan.reparented.push((bones[wi].name.clone(), wp.clone(), turn.clone()));
-                        if let Some(h) = hi {
-                            plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), turn.clone()));
-                            hparent = Some(turn.clone());
-                        }
-                    }
+                }
+            }
+        }
+        if mode == "native" {
+            let carrier = if has_turn && !bike_steered { Some(turn.clone()) } else { frame.clone() };
+            if let Some(carrier) = carrier.filter(|p| Some(p) != wparent.as_ref()) {
+                plan.reparented.push((bones[wi].name.clone(), wparent.clone().unwrap_or_default(), carrier.clone()));
+                if let Some(h) = hi {
+                    plan.reparented.push((bones[h].name.clone(), hparent.clone().unwrap_or_default(), carrier.clone()));
+                    hparent = Some(carrier);
                 }
             }
         }
@@ -1151,7 +1442,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         } else if has_turn && !bike_steered && mode == "native" {
             Some(turn.clone())
         } else {
-            wparent.clone()
+            frame.clone()
         };
         let mut gnote = vec![];
         if let Some((_, g)) = geo.iter().find(|(k, _)| k == c) {
@@ -1174,14 +1465,6 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         add(&mut plan, &format!("brakedisc_{c}"), &disc_parent, hub_world, "brakedisc",
             &format!("world = source {hub_src} world; parent = {disc_parent} (native: brakedisc is the hub's child, identity)"),
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", hub_note.clone());
-        if let Some(wp) = &wparent {
-            add(&mut plan, &format!("wheel_{c}_drive"), wp, wheel_frame, "drive",
-                &format!("world = source {wn} world; parent = source parent of {wn} ({wp}; native: unsteered \
-                          suspension frame)"),
-                vec![wn.clone()], "VN position relation (native 12/12); rotation SI",
-                vec!["native drive bones carry the native camber angle (front 5.0 deg, rear ~1.4 deg); GTA V has no \
-                      camber data, so the wheel's own rotation is used".into()]);
-        }
     }
     if mode == "native" {
         for corner in CORNERS {
@@ -1228,16 +1511,10 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
     }
     if let Some(d) = drawable {
         if lookup(&idx, "plate_r").is_none() {
-            for parent in ["bumper_r", "bodyshell", "boot", "chassis"] {
-                let pi = match lookup(&idx, parent) {
-                    Some(p) => p,
-                    None => continue,
-                };
-                if let Some(plate) = rear_plate_frame(d, pi) {
-                    add(&mut plan, "plate_r", parent, plate, "plate", "rear plate face centre + 2 mm along outward normal",
-                        vec![parent.into(), "vehicle_licenseplate".into()], "HY runtime attachment", vec![]);
-                    break;
-                }
+            if let Some((owner, mount, plate)) = rear_plate_mount(d, bones) {
+                let (owner, mount) = (bones[owner].name.clone(), bones[mount].name.clone());
+                add(&mut plan, "plate_r", &mount, plate, "plate", "rear plate face centre + 2 mm along outward normal",
+                    vec![owner, "vehicle_licenseplate".into()], "HY runtime attachment", vec![]);
             }
         }
     }
@@ -1299,9 +1576,11 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         for side in ["l", "r"] {
             let tail = format!("taillight_{side}");
             let brake = format!("brakelight_{side}");
-            if em(&tail).is_some() && lookup(&idx, &brake).is_none() && lookup(&idx, "brakelight_m").is_some() {
-                add(&mut plan, &brake, "chassis", worlds[lookup(&idx, &tail).unwrap()], "lamp",
-                    "shared tail and stop lamp", vec![tail.clone()], "HY shared rear assembly", vec![]);
+            let tail = [format!("{tail}{UNLIT}"), tail].into_iter().find(|n| em(n).is_some());
+            let Some((tail, joint)) = tail.and_then(|n| Some((lookup(&idx, &n)?, n))) else { continue };
+            if lookup(&idx, &brake).is_none() && lookup(&idx, "brakelight_m").is_some() {
+                add(&mut plan, &brake, "chassis", worlds[tail], "lamp",
+                    "shared tail and stop lamp", vec![joint], "HY shared rear assembly", vec![]);
             }
         }
         for (side, other) in [("l", "r"), ("r", "l")] {
@@ -1406,7 +1685,7 @@ pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, Str
     for (bn, old, new) in &plan.reparented {
         let i = lookup(&names, &bn.to_lowercase()).unwrap();
         let ni = lookup(&names, &new.to_lowercase()).unwrap();
-        let frame = if new.starts_with("wheel_turn_") {
+        let frame = if new.starts_with("wheel_turn_") || new.ends_with("_drive") {
             pivot_frame(&bones[i], worlds[i])?
         } else {
             if !bones[i].scl().iter().all(|&s| la::isclose(s, 1.0, 1e-6)) {
@@ -1580,7 +1859,10 @@ pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
     let plan = plan_with_lights(&src, mode, drawable, cabin, beams)?;
-    let out = apply_plan(&src, &plan)?;
+    let mut out = apply_plan(&src, &plan)?;
+    if let (true, Some(d)) = (mode == "native", drawable) {
+        plate_lamp::place(&mut out, d)?;
+    }
     if report.is_some() {
         if mode == "off" {
             add_report(&mut report, "info", "derived GTA VI bones: off (skeleton = translated GTA V bones only)".into());
@@ -1698,6 +1980,7 @@ mod cabin_tests {
             let opt = PrepareOptions { cabin_light: Some(light), lods: Some(vec![0]), ..Default::default() };
             let stage = SkeletonStage {
                 bones: out.bones.clone(), remap: (0..out.bones.len() as i64).collect(),
+                source_bones: d.skeleton.as_ref().unwrap().bones.clone(),
                 skeleton: out, joint_limits: Value::None, derived_bones: Value::None,
             };
             let mut isolated = d.clone();
@@ -1821,6 +2104,37 @@ mod axle_tests {
     }
 
     #[test]
+    fn wheels_hang_from_the_joint_that_the_suspension_moves() {
+        let bone = |name: &str, parent, t: [f32; 3]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton { bones: vec![bone("chassis", -1, [0.; 3])], ..Default::default() };
+        for (c, y) in CORNERS.into_iter().zip([1.3, 1.3, -1.2, -1.2]) {
+            rig.bones.push(bone(&format!("wheel_{c}"), 0, [0.78, y, 0.18]));
+            rig.bones.push(bone(&format!("hub_{c}"), 0, [0.78, y, 0.18]));
+        }
+        let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let parent = |name: &str| {
+            let b = out.bones.iter().find(|b| b.name == name).unwrap();
+            out.bones[b.parent as usize].name.clone()
+        };
+        for c in CORNERS {
+            let drive = format!("wheel_{c}_drive");
+            let carrier = if STEERED.contains(&c) { format!("wheel_turn_{c}") } else { drive.clone() };
+            assert_eq!(parent(&drive), "chassis");
+            for part in ["wheel", "hub", "caliper"] {
+                assert_eq!(parent(&format!("{part}_{c}")), carrier);
+            }
+            if carrier != drive {
+                assert_eq!(parent(&carrier), drive);
+            }
+        }
+    }
+
+    #[test]
     fn symmetric_stale_hubs_follow_wheel_axes_without_spinning_the_calipers() {
         let bone = |name: &str, parent, t: [f32; 3]| Bone {
             name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
@@ -1911,3 +2225,62 @@ mod axle_tests {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod plate_tests {
+    use super::*;
+    use crate::ir::{Lod, Model, Shader};
+
+    pub(crate) fn bone(name: &str, parent: i64, t: [f32; 3]) -> Bone {
+        Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        }
+    }
+
+    /// A rectangle bound to one joint.
+    pub(crate) fn quad(shader: i64, owner: i64, corners: [[f32; 3]; 4]) -> Geometry {
+        let mut g = Geometry { shader_index: shader, bone_palette: Some(vec![owner]), ..Default::default() };
+        g.vertices.positions = NdArray::from_f32(vec![4, 3], corners.as_flattened());
+        g.vertices.blend_indices = Some(NdArray::from_u8(vec![4, 1], &[0; 4]));
+        g.vertices.blend_weights = Some(NdArray::from_u8(vec![4, 1], &[255; 4]));
+        g.indices = NdArray::from_u16(vec![6], &[0, 1, 2, 0, 2, 3]);
+        g
+    }
+
+    pub(crate) fn rear_plate(owner: i64) -> Geometry {
+        quad(0, owner, [[-0.15, -2.3, 0.3], [0.15, -2.3, 0.3], [0.15, -2.3, 0.45], [-0.15, -2.3, 0.45]])
+    }
+
+    pub(crate) fn car(geometries: Vec<Geometry>, bones: Vec<Bone>) -> Drawable {
+        let shader = |n: &str| Shader { name: Some(n.into()), ..Default::default() };
+        Drawable {
+            shaders: vec![shader("vehicle_licenseplate"), shader("vehicle_paint1")],
+            lods: vec![Some(Lod { models: vec![Model { geometries, ..Default::default() }], ..Default::default() })],
+            skeleton: Some(Skeleton { bones, ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn plate_on_an_optional_part_mounts_on_the_body_behind_it() {
+        let bones = || vec![
+            bone("chassis", -1, [0.; 3]), bone("boot", 0, [0., -1.8, 0.7]), bone("extra_2", 1, [0.; 3]),
+            bone("bumper_r", 0, [0., -2., 0.2]), bone("misc_r", 3, [0.; 3]), bone("loose", -1, [0.; 3]),
+        ];
+        for (owner, parent) in [(1, "boot"), (2, "boot"), (3, "bumper_r"), (4, "bumper_r"), (0, "chassis")] {
+            let d = car(vec![rear_plate(owner)], bones());
+            let (out, _) = derive_skeleton(d.skeleton.as_ref().unwrap(), "native", Some(&d), None).unwrap();
+            let i = out.bones.iter().position(|b| b.name == "plate_r").unwrap();
+            assert_eq!(out.bones[out.bones[i].parent as usize].name, parent);
+            let at = la::trans(&worlds_any(&out.bones).unwrap()[i]);
+            for (got, want) in at.into_iter().zip([0., -2.302, 0.375]) {
+                assert!((got - want).abs() < 1e-4, "{at:?}");
+            }
+        }
+        // Nothing to hang it on.
+        let d = car(vec![rear_plate(5)], bones());
+        assert!(rear_plate_mount(&d, &d.skeleton.as_ref().unwrap().bones).is_none());
+    }
+}

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { CheckCircle2, Download, Github, LoaderCircle, RefreshCw, X } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { installedVersion, type useUpdates } from "./Updates"
 
 type Props = {
@@ -16,6 +17,7 @@ function outside(e:React.MouseEvent<HTMLDialogElement>) {
 }
 
 export function About({updates,viewUpdates}:Props) {
+  const { t } = useTranslation()
   const dialog = useRef<HTMLDialogElement>(null)
   const pressedOutside = useRef(false)
   const [opened,setOpened] = useState(false)
@@ -26,37 +28,37 @@ export function About({updates,viewUpdates}:Props) {
   },[opened])
   return <>
     <footer className="workshopFooter">
-      <button aria-haspopup="dialog" aria-label={"About Vehicle Workshop "+installedVersion+(available?", update available":"")}
-        title={available?"About Vehicle Workshop — update available":"About Vehicle Workshop"}
+      <button aria-haspopup="dialog" aria-label={available ? t("about.ariaLabelUpdate", { version: installedVersion }) : t("about.ariaLabel", { version: installedVersion })}
+        title={available ? t("about.titleUpdate") : t("about.title")}
         onClick={()=>{setLinkError("");setOpened(true)}}>
-        Vehicle Workshop <span>{available&&<Download size={16} aria-hidden="true"/>}{installedVersion}</span>
+        {t("nav.brand")} <span>{available&&<Download size={16} aria-hidden="true"/>}{installedVersion}</span>
       </button>
     </footer>
-    {opened&&<dialog className="aboutDialog" ref={dialog} aria-label="About Vehicle Workshop" onClose={()=>setOpened(false)}
+    {opened&&<dialog className="aboutDialog" ref={dialog} aria-label={t("about.title")} onClose={()=>setOpened(false)}
       onPointerDown={e=>{pressedOutside.current=outside(e)}}
       onClick={e=>{if(pressedOutside.current&&outside(e))e.currentTarget.close()}}>
       <header>
         <img src="/self-banner.png" alt="Joe85" width="2048" height="512"/>
-        <button aria-label="Close About" onClick={()=>dialog.current?.close()}><X size={20}/></button>
+        <button aria-label={t("about.closeAria")} onClick={()=>dialog.current?.close()}><X size={20}/></button>
       </header>
-      <h3>Vehicle Workshop</h3>
-      <p className="aboutVersion">Version {installedVersion.slice(1)}</p>
+      <h3>{t("nav.brand")}</h3>
+      <p className="aboutVersion">{t("about.version", { version: installedVersion.slice(1) })}</p>
       <div className={available?"aboutUpdates available":"aboutUpdates"}>
         <div role="status">
           {checking?<LoaderCircle className="spin"/>:available?<Download/>:
             result&&!error?<CheckCircle2/>:<RefreshCw/>}
-          {checking?"Checking for updates…":available?"Update available: v"+available.version:
-            error?"Couldn’t check for updates":result?"You’re on the latest version":"Workshop updates"}
+          {checking?t("updates.checking"):available?t("updates.available", { version: available.version }):
+            error?t("updates.error"):result?t("updates.latest"):t("about.workshopUpdates")}
         </div>
         {available?<button className="outline" onClick={()=>{
           dialog.current?.close()
           viewUpdates()
-        }}>View updates</button>:
-          <button className="outline" disabled={checking} onClick={check}>{error?"Try again":"Check for updates"}</button>}
+        }}>{t("about.viewUpdates")}</button>:
+          <button className="outline" disabled={checking} onClick={check}>{error?t("about.tryAgain"):t("updates.checkButton")}</button>}
       </div>
       {error&&<div role="alert">{error}</div>}
       <div className="aboutContact">
-        <p>Thanks for using Vehicle Workshop! If you run into any issues, please let me know.</p>
+        <p>{t("about.thanks")}</p>
         <a href="https://github.com/joe85/vehicle-workshop" onClick={e=>{
           e.preventDefault()
           setLinkError("")

@@ -4,7 +4,8 @@ type Bones = HashMap<String, (u32, String)>;
 pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
     Ok(native_rig(bytes)?.0)
 }
-fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
+/// Name, tag and parent of every joint in the virtual data of a body file, and where the table of joints starts.
+fn joints(bytes: &[u8]) -> Result<(Vec<(String, u32, usize)>, usize)> {
     let ptr = |o: usize| -> Result<usize> {
         let v = u64::from_le_bytes(
             bytes
@@ -30,6 +31,10 @@ fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
             u16at(bytes, at + 70),
         ));
     }
+    Ok((names, a))
+}
+fn native_rig(bytes: &[u8]) -> Result<(Bones, Vec<WindowMover>)> {
+    let (names, a) = joints(bytes)?;
     let mut movers = vec![];
     for (index, (name, _, parent)) in names.iter().enumerate() {
         let Some((door, _, _)) = names.get(*parent) else { continue };
@@ -115,6 +120,63 @@ fn unarmed_planes_keep_the_declared_cockpit_over_a_closer_wheel_match() {
     assert_eq!(plane_fit("", j(cockpit), false, true), None);
     assert_eq!(plane_fit(airliner, j(airliner), true, false), None);
     assert_eq!(plane_fit(airliner, j(cockpit), true, true), Some(false));
+}
+
+/// One of the paired rear lamps. A centre brake lamp alone says nothing about them.
+fn rear_lamp(bone: &str) -> bool {
+    bone.starts_with("taillight_l") || bone.starts_with("brakelight_l")
+}
+
+#[test]
+fn only_paired_tail_and_brake_lamps_need_a_donor_with_rear_lamps() {
+    assert!(["taillight_l_strip", "brakelight_l"].iter().all(|n| rear_lamp(n)));
+    assert!(!["brakelight_m", "indicator_lr", "headlight_l", "reversinglight_l"].iter().any(|n| rear_lamp(n)));
+}
+
+// Retain weathered donors in the registry for existing packages only.
+fn weathered(name: &str) -> bool {
+    matches!(name, "blista2" | "asterope2")
+}
+
+pub(super) fn car_donor(vi: &Path, layouts: &BTreeMap<String, Layout>, name: &str) -> bool {
+    !weathered(name)
+        && donors::CARS.contains_key(name)
+        && layouts.get(name).is_some_and(|d| d.manual_only || handling::ai_path(vi, name).is_file())
+}
+
+fn resolve_donor(
+    vi: &Path, layouts: &BTreeMap<String, Layout>, recommended: String, choice: Option<&str>,
+) -> Result<String> {
+    let Some(name) = choice else { return Ok(recommended) };
+    if !layouts.get(&recommended).is_some_and(|d| d.group.starts_with("cars_"))
+        || !car_donor(vi, layouts, &recommended) || !car_donor(vi, layouts, name) {
+        return Err("Unsupported car donor".into());
+    }
+    Ok(name.to_owned())
+}
+
+#[test]
+fn only_tunable_cars_can_exchange_donors() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let vi = root.path();
+    let layouts = donors::all();
+    fs::create_dir_all(vi.join("native/metadata"))?;
+    for name in ["banshee", "elegy", "blista2", "asterope2", "rhino"] {
+        fs::write(handling::ai_path(vi, name), [])?;
+    }
+    let resolve = |from: &str, to| resolve_donor(vi, &layouts, from.into(), to);
+    assert_eq!(resolve("rhino", None)?, "rhino");
+    assert_eq!(resolve("banshee", Some("elegy"))?, "elegy");
+    // A manual override may use any validated ground profile, even when
+    // it would not qualify as the automatic recommendation.
+    assert_eq!(resolve("banshee", Some("jugular"))?, "jugular");
+    assert_eq!(resolve("banshee", Some("rhino"))?, "rhino");
+    assert!(resolve("rhino", Some("banshee")).is_err());
+    for invalid in ["blista2", "asterope2", "lazer", "unknown", "bison"] {
+        assert!(resolve("banshee", Some(invalid)).is_err());
+        assert!(resolve(invalid, Some("banshee")).is_err());
+    }
+    Ok(())
 }
 
 pub(super) const PLANE: u32 = 1;
@@ -228,9 +290,11 @@ pub(super) fn select(
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
+    let rear_lamps = names.iter().any(|n| rear_lamp(n));
     let mut best = None;
     for (n, d) in layouts {
-        if n == "216cstreamer"
+        if d.manual_only || weathered(n)
+            || n == "216cstreamer"
             || (n == "rhino") != tank
             || (n == "apc") != (amphib && !tank)
         {
@@ -254,6 +318,11 @@ pub(super) fn select(
             continue;
         }
         let other = native(&fs::read(path)?)?;
+        // The body part record of the donor decides which lamps the game switches.
+        // The stock pickups have their rear lamps on separate parts, not on the body.
+        if kind == 0 && !tank && rear_lamps && !other.keys().any(|n| rear_lamp(n)) {
+            continue;
+        }
         if kind == 9 {
             let controls: &[&str] = if ski {
                 &["handlebars", "hbgrip_l", "hbgrip_r", "seat_dside_f"]
@@ -283,7 +352,7 @@ pub(super) fn select(
         {
             continue;
         }
-        let cockpit_match = if kind == 1 {
+        let layout_match = if kind == 1 {
             if has("prop_1_fast") != other.contains_key("prop_1_fast") {
                 continue;
             }
@@ -296,6 +365,11 @@ pub(super) fn select(
                 continue;
             };
             exact
+        } else if kind == 0 {
+            // Standard passenger layouts can score higher against heavy trucks
+            // after a sedan is excluded. Prefer car donors to preserve tuning.
+            (source_layout == "LAYOUT_STANDARD" || source_layout.starts_with("LAYOUT_STD_"))
+                && d.group.starts_with("cars_")
         } else {
             false
         };
@@ -337,7 +411,7 @@ pub(super) fn select(
         }
         // Keep the proven tie-break. Preferring a separate-roof-free donor
         // selected a configuration that repeatedly trapped during spawn.
-        let candidate = (cockpit_match, score, n == "banshee", n.clone());
+        let candidate = (layout_match, score, n == "banshee", n.clone());
         if best.as_ref().is_none_or(|b| candidate > *b) {
             best = Some(candidate)
         }
@@ -356,49 +430,46 @@ pub(super) fn select(
     let front = if layouts[&template].group.starts_with("cars_") { front()? } else { Default::default() };
     Ok((template, id, Fit { plane: kind == PLANE, source_layout, enclosed, cabin, front }))
 }
+/// The file with the car's own identity.
+///
+/// Like the stock ones, it holds neither the model entry nor the wheel entry. The game keeps both in lists that do not
+/// notice duplicates and removes entries by name when a file is unloaded. A second copy here would take away the one
+/// from the shared document while body parts still point to it, and the game crashes on the next spawn.
 pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
-    identity_with_fit(vi, d, t, name, &Default::default(), None)
-}
-fn identity_with_fit(
-    vi: &Path,
-    d: &Layout,
-    t: &str,
-    name: &str,
-    lamps: &lights::Positions,
-    axles: Option<wheels::Axles>,
-) -> Result<Vec<u8>> {
     let mut cpu = fs::read(vi.join(&d.identity))?;
     if q(&cpu, d.key) != h(t) {
         return Err("Wrong stock identity".into());
     }
     set(&mut cpu, d.key, h(name));
-    let mut doc = Doc::new(cpu, d.root, d.used)?;
-    doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)?;
-    if let Some(axles) = axles {
-        wheels::fit_axles(&mut doc, name, axles, None)?;
-    }
-    doc.flush();
+    let doc = Doc::new(cpu, d.root, d.used)?;
     identity::check(&doc, d, name)?;
     Ok(doc.data)
 }
+pub(super) fn body_sources(source: &Path, base: &str) -> Result<Vec<String>> {
+    let mut files = vec![];
+    for suffix in ["", "_hi", "_mid"] {
+        let path = source.join(format!("{base}{suffix}.yft"));
+        if path.try_exists()? {
+            install::plain(&path)?;
+            files.push(path.display().to_string());
+        }
+    }
+    Ok(files)
+}
+
 pub fn build(
     vi: &Path,
     source: &Path,
     name: &str,
     tmp: &Path,
     layouts: &BTreeMap<String, Layout>,
-    tune: &handling::tuning::Tune,
+    settings: &handling::tuning::Settings,
+    plate: Option<&plate::Plate>,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
         .ok_or("Expected imported model")?;
-    let mut args = Vec::new();
-    for s in ["", "_hi", "_mid"] {
-        let f = source.join(format!("{base}{s}.yft"));
-        if f.is_file() {
-            args.push(f.display().to_string())
-        }
-    }
+    let mut args = body_sources(source, base)?;
     let mut textures: Vec<_> = fs::read_dir(source)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "ytd"))
@@ -411,20 +482,30 @@ pub fn build(
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
     let (t, id, Fit { plane, source_layout, enclosed, cabin, front }) = select(vi, source, base, layouts)?;
+    let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
+    let tune = &settings.values;
     let d = &layouts[&t];
-    if !tune.is_empty() && !d.group.starts_with("cars_") {
+    let car = settings.donor.is_some() || d.group.starts_with("cars_");
+    if settings.donor.is_some() && !handling::ai_path(vi, &t).is_file() {
+        return Err(format!("Missing stock donor resources for {t}").into());
+    }
+    if !tune.is_empty() && !car {
         return Err("Only imported cars can be tuned".into());
     }
     let dir = vi.join("native").join(&d.group);
-    let (rig, movers) = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
-        .into_iter().find(|path| path.is_file())
-        .map(|path| -> Result<_> { native_rig(&fs::read(path)?) })
-        .transpose()?.unwrap_or_default();
+    let body = [dir.join(format!("{t}.zft")), dir.join(format!("hash_{:016x}.zft", h(&t)))]
+        .into_iter().find(|path| path.is_file());
+    let (rig, movers) = match body {
+        Some(path) => native_rig(&fs::read(path)?)?,
+        None if settings.donor.is_some() => return Err(format!("Missing stock rig for {t}").into()),
+        None => Default::default(),
+    };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
-    options.recover_physics = d.group.starts_with("cars_");
+    options.plate = plate.map(|p| p.texture(name)).transpose()?;
+    options.recover_physics = car;
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);
@@ -462,7 +543,8 @@ pub fn build(
         "rvr-delta 1\n; identity keys only: shared-document records pending experiment E3\n",
     );
     let mut sockets = vec![];
-    let mut lamps = lights::Positions::new();
+    let mut rig = None;
+    let mut lamps = lights::Lamps::default();
     let mut axles = None;
     let mut right_hand_drive = false;
     let mut audit = json!({});
@@ -473,19 +555,51 @@ pub fn build(
         let stem = format!("{name}{s}");
         let stored = fs::read(tmp.join(format!("{stem}.#ft")))?;
         let data = Rsc8::parse(&stored)?;
-        write(
-            format!("{stem}.zft"),
-            loose(98, data.virtual_(), &data.physical()),
-        )?;
-        delta += &format!("uniq u64 {:016x}\n", h(&stem));
+        // The game addresses the joints of all three files by number and crashes when a number does not exist.
+        let own = joints(&data.virtual_())?.0;
+        if rig.get_or_insert_with(|| own.clone()) != &own {
+            return Err(format!("{stem} has other joints than {name}").into());
+        }
+        let gpu = data.physical();
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
+        if plate.is_some() {
+            let mounts = report["plate_mounts"].as_array().filter(|a|a.len()==2).ok_or("Missing plate joint audit")?;
+            if !report["plate_triangles"].is_array() {return Err("Missing plate geometry audit".into())}
+            for (native, replacement) in rageconv::convert::plates::MOUNTS.iter().zip(mounts) {
+                if let Some(alias) = replacement.as_str() {
+                    let bones = rig.as_ref().unwrap();
+                    if bones.iter().any(|(n,t,_)| n == native || *t == bone_tag(native)) ||
+                        !bones.iter().any(|(n,t,_)| n == alias && *t == bone_tag(alias)) {
+                        return Err(format!("Invalid plate joint lookup in {stem}: {native}").into());
+                    }
+                }
+            }
+        }
+        if report["plate_triangles"].as_array().is_some_and(|slots| slots.iter().any(|v|v.as_u64().unwrap_or(0)>0)) {
+            if let Some(plate) = &options.plate {
+                // Verify the serialized GPU pages as well as the converter's material binding.
+                let tiled = rageconv::textures::embed::tile_texture(plate)?;
+                if memchr::memmem::find(&gpu, &tiled).is_none() {
+                    return Err("Converted vehicle is missing the applied plate pixels".into());
+                }
+            }
+        }
+        write(format!("{stem}.zft"), loose(98, data.virtual_(), &gpu))?;
+        delta += &format!("uniq u64 {:016x}\n", h(&stem));
+        if !report["glowing_lamps"].is_null() {
+            lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
+        }
         if s == "_hi" {
             right_hand_drive = report["right_hand_drive"] == true;
-            lamps = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
+            lamps.positions = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
             if options.cabin_light.is_none() {
-                lamps.remove("interiorlight");
+                lamps.positions.remove("interiorlight");
             }
-            if !wheels::CUSTOM_WHEELS && d.group.starts_with("cars_") {
+            if !report["lamp_strips"].is_null() {
+                lamps.strips = lights::resolve_strips(serde_json::from_value(report["lamp_strips"].clone())?, &lamps.positions);
+            }
+            // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
+            if car {
                 axles = wheels::dimensions(&report);
             }
         }
@@ -501,6 +615,11 @@ pub fn build(
             .filter(|r| r["subsystem"] == "materials" || r["subsystem"] == "gta6.from_v" && r["severity"] == "unsupported")
             .collect();
         audit[&stem] = json!({"materials":rows, "notes":notes});
+        if plate.is_some() {
+            for key in ["plate_triangles","plate_mounts","plate_patches","embedded_textures","lods"] {
+                audit[&stem][key] = report[key].clone();
+            }
+        }
         sockets.push(report["pilot_sockets"].clone())
     }
     fs::write(folder.join("rvr-materials.json"), serde_json::to_vec_pretty(&audit)?)?;
@@ -521,7 +640,7 @@ pub fn build(
             serde_json::to_vec(&sockets[0])?,
         )?
     }
-    let cpu = identity_with_fit(vi, d, &t, name, &lamps, axles)?;
+    let cpu = identity(vi, d, &t, name)?;
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     let marine = d.group.starts_with("boats_");
@@ -530,7 +649,7 @@ pub fn build(
     if plane {
         handling::flight(source, &folder, &id)?;
     } else if !marine && d.group != "flyers" {
-        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, d.group.starts_with("cars_"), tune)? {
+        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, car, tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
         }
@@ -542,14 +661,22 @@ pub fn build(
     if let Some(axles) = axles {
         ini += &format!("wheel_axles = {}\n", serde_json::to_string(&axles)?);
     }
-    if !lamps.is_empty() {
-        ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps)?);
+    lamps.glowing = lights::resolve_glowing(lamps.glowing, &lamps.positions);
+    if !lamps.positions.is_empty() {
+        ini += &format!("lamp_positions = {}\n", serde_json::to_string(&lamps.positions)?);
+    }
+    if !lamps.strips.is_empty() {
+        ini += &format!("lamp_strips = {}\n", serde_json::to_string(&lamps.strips)?);
+    }
+    if !lamps.glowing.is_empty() {
+        ini += &format!("glowing_lamps = {}\n", serde_json::to_string(&lamps.glowing)?);
     }
     // Keep the name for diagnostics. Only write a single layout identifier to the INI.
     if !source_layout.is_empty() && source_layout.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         ini += &format!("source_layout = {source_layout}\n");
     }
-    if right_hand_drive && d.group.starts_with("cars_") {
+    if settings.donor.is_some() { ini.push_str("manual_car = true\n"); }
+    if right_hand_drive && car {
         ini.push_str("front_entries = right_left\n");
     }
     if options.aircraft_entries.is_some_and(|p| p.pilot_right) {
@@ -573,6 +700,7 @@ pub fn build(
     );
     fs::write(folder.join("rvr-package.ini"), ini)?;
     if wheels::CUSTOM_WHEELS
+        && wheels::choice(source)? == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
     {

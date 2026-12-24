@@ -40,12 +40,48 @@ dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:
 .tuneRow input[aria-invalid=true]{border-color:#ff977f}
 .tuneRow button{color:var(--amber);padding:5px}
 .tune p{font-size:13px;color:#c1c1cb;line-height:1.45;margin:7px 0}
-.tune input[type=range]{display:block;width:100%;margin:10px 0 5px;cursor:pointer;accent-color:var(--amber)}
+.tuneControls input[type=range]{display:block;width:100%;margin:10px 0 5px;cursor:pointer;accent-color:var(--amber)}
 .tuneScale,.driveSplit{justify-content:space-between;gap:6px;font-size:12px;color:#b4b4bf;font-variant-numeric:tabular-nums}
 .driveSplit{color:var(--amber);font-weight:600}
 .tune b{color:var(--amber);font-weight:600;background:none;margin:0;padding:0}
 .tuneSummary{padding:14px 0}
 .tuneSummary summary{color:var(--amber);cursor:pointer;font-size:14px}
+.donorLine,.donorHeader,.donorSearch,.donorOption,.donorFooter{display:flex;align-items:center}
+.donorLine{font-size:13px;color:#c1c1cb;gap:5px}
+.donorEdit{color:var(--amber);padding:6px}
+.donorEdit:hover{background:#ffbd601a}
+.donorPicker[open]{display:flex;flex-direction:column;overflow:hidden;width:min(560px,92vw);background:#1c1c20;color:#f6f6f7;box-shadow:0 18px 65px #0009}
+.donorContent{overflow:auto;padding:20px 22px;scrollbar-width:thin;overscroll-behavior:contain}
+.donorHeader h2{margin:0 auto 0 0;font-size:22px;padding:0}
+.donorHeader h2:before{display:none}
+.donorHeader button{padding:6px;color:#c1c1cb}
+.donorContent h3{margin:18px 0 8px;font-size:13px;color:#e6e6ea;font-weight:600}
+.donorContent h3:first-of-type{color:var(--amber)}
+.donorSearch{border:1px solid #505057;gap:9px;padding:9px 12px;border-radius:7px;background:#111114;color:#aaaab6}
+.donorSearch:focus-within{border-color:var(--amber)}
+.donorSearch input{flex:1;min-width:0;color:white;outline:0;padding:0}
+.donorList{margin-top:10px;display:grid;gap:6px;align-content:start}
+.donorClass small{display:block;color:var(--amber);margin:3px 0 0}
+@media(min-height:600px){
+  .donorPicker[open]{height:min(810px,92vh)}
+  .donorContent{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+  .donorContent>*{flex:none}
+  .donorContent .donorList{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;padding-right:4px}
+}
+.donorOption{padding:8px 12px;gap:12px;cursor:pointer;border:1px solid #404047;border-radius:8px;background:#232327;font-size:14px}
+.donorOption:hover{background:#2c2c32}
+.donorOption:has(:checked){background:#372b1e;border-color:var(--amber)}
+.donorOption input{margin:0;width:16px;height:16px;accent-color:var(--amber);cursor:pointer;flex:none}
+.donorOption .stockPicture{width:84px;overflow:hidden;border-radius:5px}
+.donorOption .stockPicture img{object-fit:contain}
+.donorName{font-weight:600}
+.donorName small{user-select:none;margin:0}
+.donorClass{margin-left:auto;color:#bcbcc7;font-size:12px;text-align:right}
+.donorFooter{justify-content:flex-end;gap:12px;border-top:1px solid var(--border);padding:12px 22px;background:#161619}
+.donorFooter button{font-weight:600;font-size:14px;padding:9px 15px}
+.donorFooter .tuneApply:hover{background:#ffcc85}
+@media(max-width:510px){.donorClass{display:none}}
+
 .tuneActions{justify-content:flex-end;gap:16px;padding:10px 19px;border-top:1px solid var(--border);font-size:14px;min-height:58px}
 .tuneActions button{padding:9px 14px;font-weight:600}
 .tuneActions span{margin-left:auto;color:#c6c6ce}
@@ -123,3 +159,14 @@ dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:
  .vehicleDetails>.vehicleTitle{min-height:64px;padding-block:7px}
  .labPhoto{width:94px}
  .vehicleDetails>.close{top:13px} .tuneActions{min-height:48px;padding-block:6px}  .dyn{--gap:9px}  .dynStats>div,.dynPanel{padding:9px 11px}  .dynStats strong{font-size:21px}  .dynStats small{margin-bottom:0}  @media(min-width:1131px){.dynPanels{flex-basis:419px;grid-template-rows:repeat(2,minmax(205px,1fr))}} }
+
+.tuneSections{gap:6px;padding:0 14px;background:#141416}
+.tuneSections button{flex:0 0 auto;padding:11px 22px;font-size:15px;gap:9px;border-bottom-width:3px}
+.tuneSections i{right:8px;top:12px;height:5px;width:5px}
+.tune .designActions button:nth-child(2):not(.tuneApply){margin-left:0;color:#ddd}
+.reviewPlate,.plateRestore{display:grid;place-items:center;min-width:0;flex:1;background:radial-gradient(ellipse,#36373e,#141416);padding:24px}
+.reviewPlate{container-type:size}
+.reviewPlate img{width:min(90%,160cqh);border-radius:5% / 10%;filter:drop-shadow(0 8px 8px #000a)}
+.tuneReview span{min-width:0;overflow-wrap:anywhere}
+.tuneReview button:has(small){text-align:right}
+@media(max-height:740px){.tuneSections button{padding-block:7px}}

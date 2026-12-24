@@ -1,3 +1,5 @@
+import i18n from "./i18n"
+
 type Candidate = {
   name:string
   installed:boolean
@@ -12,8 +14,8 @@ export function rebuildPlan(state:Scan) {
   const skipped:Issue[]=[]
   for(const car of state.cars){
     if(!car.installed)continue
-    if(car.build?.status==="newer")skipped.push({name:car.name,reason:"Built with a newer Workshop version"})
-    else if(!car.sourceReady)skipped.push({name:car.name,reason:"Original import missing or incomplete"})
+    if(car.build?.status==="newer")skipped.push({name:car.name,reason:i18n.t("rebuildAll.plan.newerVersion")})
+    else if(!car.sourceReady)skipped.push({name:car.name,reason:i18n.t("rebuildAll.plan.missingImport")})
     else names.push(car.name)
   }
   return {root:state.root,names,skipped}
@@ -31,11 +33,11 @@ export async function rebuildAll(plan:ReturnType<typeof rebuildPlan>, scan:()=>P
     for(const name of plan.names){
       if(stopped())break
       if(current.root!==plan.root||!current.online||!current.packaging){
-        reason="Check the VISE and game folders before continuing."
+        reason=i18n.t("rebuildAll.plan.checkFolders")
         break
       }
       if(!rebuildPlan(current).names.includes(name)){
-        failed.push({name,reason:"Installation or source files changed. Check the vehicle before retrying."})
+        failed.push({name,reason:i18n.t("rebuildAll.plan.filesChanged")})
         continue
       }
       try{
@@ -51,17 +53,17 @@ export async function rebuildAll(plan:ReturnType<typeof rebuildPlan>, scan:()=>P
         continue
       }
       try{current=await scan()}catch(e){
-        failed.push({name,reason:"Couldn’t verify the installation. "+String(e)})
-        reason="Check Installed vehicles before retrying."
+        failed.push({name,reason:i18n.t("rebuildAll.plan.verifyFailed", { error: String(e) })})
+        reason=i18n.t("rebuildAll.plan.checkInstalled")
         break
       }
       if(current.root!==plan.root||!current.cars.some(c=>c.name===name&&c.installed&&c.build?.status==="current")){
-        failed.push({name,reason:"Workshop couldn’t confirm the installation."})
-        reason="Check Installed vehicles before retrying."
+        failed.push({name,reason:i18n.t("rebuildAll.plan.confirmFailed")})
+        reason=i18n.t("rebuildAll.plan.checkInstalled")
         break
       }
       installed++
     }
-  }catch(e){reason="Workshop couldn’t check the installations. "+String(e)}
+  }catch(e){reason=i18n.t("rebuildAll.plan.scanFailed", { error: String(e) })}
   return {installed,failed,reason,remaining:plan.names.length-installed-failed.length}
 }

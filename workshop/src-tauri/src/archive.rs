@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MAX_FILES: usize = 4096;
@@ -14,6 +14,11 @@ const MAX_NESTED_ENTRIES: usize = 65_536;
 
 fn asset(name: &str) -> bool {
     [".yft", ".ytd", ".meta"].iter().any(|s| name.ends_with(s))
+}
+
+fn wanted(name: &str) -> bool {
+    // Tuning archives contain part YFTs that would be mistaken for vehicles.
+    asset(name) || (name.ends_with(".rpf") && !name.ends_with("_mods.rpf"))
 }
 
 fn base(raw: &str) -> Result<String> {
@@ -216,6 +221,20 @@ impl Catalog {
     }
 }
 
+// A bad payload can be skipped. Path, duplicate and budget violations must
+// still stop the whole import, even if another vehicle has already been found.
+#[derive(Debug)]
+enum RpfError {
+    Unreadable(String),
+    Fatal(String),
+}
+
+impl From<&str> for RpfError {
+    fn from(message: &str) -> Self {
+        Self::Unreadable(message.into())
+    }
+}
+
 #[derive(Default)]
 struct Import {
     loose: Catalog,
@@ -226,32 +245,53 @@ struct Import {
     expanded: u64,
     records: usize,
     has_map: bool,
+    first_unreadable: Option<String>,
 }
 impl Import {
-    fn entry(&mut self, raw: &str, size: u64, reader: &mut dyn Read) -> Result<()> {
+    fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
+        self.first_unreadable
+            .get_or_insert_with(|| format!("{name} — {reason}"));
+    }
+
+    fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
-        if !asset(&name) && !name.ends_with(".rpf") {
-            return Ok(());
+        if !wanted(&name) {
+            return Ok(None);
         }
         if size > LIMIT - self.outer_bytes {
             return Err("Selected archive files exceed 1 GiB.".into());
         }
         self.outer_bytes += size;
+        Ok(Some(name))
+    }
+
+    fn entry(&mut self, raw: &str, size: u64, reader: &mut dyn Read) -> Result<()> {
+        let Some(name) = self.select(raw, size)? else {
+            return Ok(());
+        };
         let data = read_exact_size(reader, size)?;
         self.ingest(raw, name, data)
     }
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
         if name.ends_with(".rpf") {
-            self.rpf(&data, 0).map_err(|e| format!("{name} — {e}"))?;
+            // Discard partial results from a failed DLC without refunding its
+            // entries or expanded bytes against the archive-wide limits.
+            let result = self.rpf(&data, 0);
+            let packed = std::mem::take(&mut self.packed);
+            match result {
+                Ok(()) => {}
+                Err(RpfError::Unreadable(reason)) => {
+                    self.skip(raw, reason);
+                    return Ok(());
+                }
+                Err(RpfError::Fatal(reason)) => return Err(format!("{raw} — {reason}")),
+            }
             if self
                 .addons
                 .groups
-                .insert(
-                    raw.replace('\\', "/").to_ascii_lowercase(),
-                    std::mem::take(&mut self.packed),
-                )
+                .insert(raw.replace('\\', "/").to_ascii_lowercase(), packed)
                 .is_some()
             {
                 return Err("Duplicate RPF path.".into());
@@ -267,9 +307,10 @@ impl Import {
         }
     }
 
-    fn rpf(&mut self, data: &[u8], depth: usize) -> Result<()> {
+    fn rpf(&mut self, data: &[u8], depth: usize) -> std::result::Result<(), RpfError> {
+        use RpfError::{Fatal, Unreadable};
         if depth > 6 {
-            return Err("Too many nested RPF archives.".into());
+            return Err(Fatal("Too many nested RPF archives.".into()));
         }
         if data.len() < 16 || &data[..4] != b"7FPR" {
             return Err("Expected a GTA V RPF7 archive.".into());
@@ -279,7 +320,7 @@ impl Import {
         }
         let count = word(data, 4) as usize;
         if count > MAX_NESTED_ENTRIES - self.records {
-            return Err("RPF entry limit exceeded.".into());
+            return Err(Fatal("RPF entry limit exceeded.".into()));
         }
         self.records += count;
         let end = 16 + 16 * count;
@@ -297,13 +338,9 @@ impl Import {
                 .take(1024)
                 .position(|&b| b == 0)
                 .ok_or("Invalid RPF name.")?;
-            let name = base(&String::from_utf8_lossy(&tail[..len]))?;
+            let name = base(&String::from_utf8_lossy(&tail[..len])).map_err(Fatal)?;
             self.has_map |= name.ends_with(".ymap");
-            if !asset(&name) && !name.ends_with(".rpf") {
-                continue;
-            }
-            // Optional tuning parts are separate vehicles as far as a flat YFT scan is concerned.
-            if name.ends_with("_mods.rpf") {
+            if !wanted(&name) {
                 continue;
             }
             let resource = flags & 0x80000000 != 0;
@@ -317,7 +354,9 @@ impl Import {
             let gfx = word(row, 12);
             if !resource {
                 if gfx != 0 {
-                    return Err(format!("Encrypted RPF entry {name} is unsupported."));
+                    return Err(Unreadable(format!(
+                        "Encrypted RPF entry {name} is unsupported."
+                    )));
                 }
                 if stored == 0 {
                     size = sys as usize
@@ -331,33 +370,36 @@ impl Import {
             }
             let raw = data
                 .get(offset..offset + size)
-                .ok_or_else(|| format!("Truncated RPF entry {name}"))?;
+                .ok_or_else(|| Unreadable(format!("Truncated RPF entry {name}")))?;
             if raw.is_empty() {
-                return Err(format!("Empty RPF entry {name}"));
+                return Err(Unreadable(format!("Empty RPF entry {name}")));
             }
             let decoded;
             let bytes = if !resource && stored != 0 {
                 if u64::from(sys) > LIMIT - self.expanded {
-                    return Err("RPF expansion exceeds 1 GiB.".into());
+                    return Err(Fatal("RPF expansion exceeds 1 GiB.".into()));
                 }
                 self.expanded += u64::from(sys);
-                decoded = read_exact_size(&mut DeflateDecoder::new(raw), sys.into())?;
+                decoded = read_exact_size(&mut DeflateDecoder::new(raw), sys.into())
+                    .map_err(Unreadable)?;
                 &decoded[..]
             } else {
                 raw
             };
             if name.ends_with(".rpf") {
-                self.rpf(bytes, depth + 1)
-                    .map_err(|e| format!("{name} — {e}"))?;
+                self.rpf(bytes, depth + 1).map_err(|e| match e {
+                    Unreadable(reason) => Unreadable(format!("{name} — {reason}")),
+                    Fatal(reason) => Fatal(format!("{name} — {reason}")),
+                })?;
             } else {
                 if bytes.len() as u64 > LIMIT - self.packed_bytes {
-                    return Err("RPF output exceeds 1 GiB.".into());
+                    return Err(Fatal("RPF output exceeds 1 GiB.".into()));
                 }
                 self.packed_bytes += bytes.len() as u64;
                 let mut payload = bytes.to_vec();
                 if resource {
                     if size < 16 {
-                        return Err(format!("Truncated resource {name}"));
+                        return Err(Unreadable(format!("Truncated resource {name}")));
                     }
                     let version = ((sys >> 28) << 4) | (gfx >> 28);
                     payload[..4].copy_from_slice(b"RSC7");
@@ -365,7 +407,7 @@ impl Import {
                     payload[8..12].copy_from_slice(&sys.to_le_bytes());
                     payload[12..16].copy_from_slice(&gfx.to_le_bytes());
                 }
-                self.packed.add(name, payload)?;
+                self.packed.add(name, payload).map_err(Fatal)?;
             }
         }
         Ok(())
@@ -378,6 +420,9 @@ impl Import {
         }
         self.loose.index()?;
         if self.loose.models.is_empty() {
+            if let Some(reason) = self.first_unreadable {
+                return Err(reason);
+            }
             if self.has_map {
                 return Err("This archive contains map placements (.ymap) but no vehicle model (.yft). Workshop can only import drivable vehicles.".into());
             }
@@ -410,14 +455,38 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
                 return Err("Too many ZIP entries.".into());
             }
             for i in 0..zip.len() {
-                let mut entry = zip.by_index(i).map_err(err)?;
+                // Check paths, link types and sizes before opening a decoder.
+                let raw = zip
+                    .name_for_index(i)
+                    .ok_or("Missing ZIP entry name.")?
+                    .to_owned();
+                let entry = match zip.by_index_raw(i) {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        base(&raw)?;
+                        job.skip(&raw, e);
+                        continue;
+                    }
+                };
                 if entry.is_symlink() {
                     return Err("Archive links are unsupported.".into());
                 }
                 if entry.is_dir() {
                     continue;
                 }
-                job.entry(&entry.name().to_owned(), entry.size(), &mut entry)?;
+                let size = entry.size();
+                drop(entry);
+                let Some(name) = job.select(&raw, size)? else {
+                    continue;
+                };
+                let data = zip
+                    .by_index(i)
+                    .map_err(err)
+                    .and_then(|mut entry| read_exact_size(&mut entry, size));
+                match data {
+                    Ok(data) => job.ingest(&raw, name, data)?,
+                    Err(reason) => job.skip(&raw, reason),
+                }
             }
         }
         "7z" => {
@@ -470,7 +539,7 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
                 let raw = header.filename.to_string_lossy().into_owned();
                 let name = base(&raw)?;
                 job.has_map |= !header.is_directory() && name.ends_with(".ymap");
-                if header.is_directory() || !(asset(&name) || name.ends_with(".rpf")) {
+                if header.is_directory() || !wanted(&name) {
                     reader = file.skip().map_err(err)?;
                     continue;
                 }
@@ -483,6 +552,81 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
             }
         }
         _ => return Err("Choose a ZIP, 7z or RAR vehicle archive.".into()),
+    }
+    job.finish()
+}
+
+fn is_archive(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "zip" | "7z" | "rar"
+    )
+}
+
+fn collect_path(
+    path: &Path,
+    label: &str,
+    depth: usize,
+    walked: &mut usize,
+    job: &mut Import,
+) -> Result<()> {
+    if depth > 16 {
+        return Err("Folder nesting is too deep.".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(err)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_file() {
+        *walked += 1;
+        if *walked > MAX_FILES * 4 {
+            return Err("Too many files selected.".into());
+        }
+        let lower = label.to_ascii_lowercase();
+        if !asset(&lower) && !lower.ends_with(".rpf") && !lower.ends_with(".ymap") {
+            return Ok(());
+        }
+        let mut file = fs::File::open(path).map_err(err)?;
+        return job.entry(label, meta.len(), &mut file);
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or("Invalid file name.")?;
+            let child = if label.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{label}/{name}")
+            };
+            collect_path(&entry.path(), &child, depth + 1, walked, job)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn inspect_paths(paths: &[PathBuf]) -> Result<Catalog> {
+    if paths.is_empty() {
+        return Err("No files selected.".into());
+    }
+    if paths.len() == 1 && paths[0].is_file() && is_archive(&paths[0]) {
+        return inspect(&paths[0]);
+    }
+    if paths.iter().any(|p| p.is_file() && is_archive(p)) {
+        return Err("Drop one ZIP, 7z or RAR archive at a time.".into());
+    }
+    let mut job = Import::default();
+    let mut walked = 0;
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("Invalid file name.")?;
+        collect_path(path, name, 0, &mut walked, &mut job)?;
     }
     job.finish()
 }
@@ -597,16 +741,20 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a local single-vehicle RAR in WORKSHOP_TEST_RAR"]
+    #[ignore = "requires a local vehicle RAR in WORKSHOP_TEST_RAR"]
     fn import_vehicle_rar() {
         let path = std::env::var_os("WORKSHOP_TEST_RAR").unwrap();
         let library = tempfile::tempdir().unwrap();
-        let name = extract(Path::new(&path), library.path()).unwrap();
-        let folder = library.path().join(&name);
-        println!("{name}: {} files", fs::read_dir(&folder).unwrap().count());
-        for ext in ["yft", "ytd"] {
-            let data = fs::read(folder.join(format!("{name}.{ext}"))).unwrap();
-            assert!(data.starts_with(b"RSC7"));
+        let catalog = inspect(Path::new(&path)).unwrap();
+        let names = catalog.names();
+        assert!(!names.is_empty());
+        for name in catalog.publish(library.path(), names).unwrap() {
+            let folder = library.path().join(&name);
+            println!("{name}: {} files", fs::read_dir(&folder).unwrap().count());
+            for ext in ["yft", "ytd"] {
+                let data = fs::read(folder.join(format!("{name}.{ext}"))).unwrap();
+                assert!(data.starts_with(b"RSC7"));
+            }
         }
     }
 
@@ -623,6 +771,87 @@ mod tests {
         data.resize(512, 0);
         data.extend(payload);
         data
+    }
+
+    #[test]
+    fn corrupt_zip_member_does_not_block_the_next_vehicle() {
+        let dir = pack(&[("bad.yft", b"bad"), ("good.yft", b"ok")]);
+        let path = dir.path().join("vehicles.zip");
+        // Damage the first local file header, leaving the central directory intact.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] = 0;
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(extract(&path, dir.path()).unwrap(), "good");
+        assert_eq!(fs::read(dir.path().join("good/good.yft")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn tuning_archives_are_not_vehicle_candidates() {
+        let parts = container("custom_hood.yft", [0, 256, 1, 0], b"x");
+        let mut encrypted = parts.clone();
+        encrypted[12..16].fill(255);
+        let dir = pack(&[
+            ("replace/NIGHTSHADE_MODS.RPF", &parts),
+            ("replace/original/nightshade_mods.rpf", &encrypted),
+            ("replace/nightshade.yft", b"body"),
+            ("replace/nightshade.ytd", b"paint"),
+        ]);
+        assert_eq!(
+            extract(&dir.path().join("vehicles.zip"), dir.path()).unwrap(),
+            "nightshade"
+        );
+        assert_eq!(
+            fs::read(dir.path().join("nightshade/nightshade.ytd")).unwrap(),
+            b"paint"
+        );
+    }
+
+    #[test]
+    fn unreadable_entries_do_not_hide_valid_models_or_leak_partial_assets() {
+        let mut broken = container("ghost.yft", [0, 256, 1, 0], b"x");
+        // A valid first record followed by an invalid name offset.
+        broken[4..8].copy_from_slice(&2u32.to_le_bytes());
+        broken.copy_within(32..42, 48);
+        broken[32..48].fill(0);
+        broken[32..34].fill(255);
+        let good = container("car.yft", [0, 256, 1, 0], b"c");
+        let mut encrypted = good.clone();
+        encrypted[12..16].fill(255);
+        let dir = pack(&[
+            ("broken.rpf", &broken),
+            ("dlc.rpf", &good),
+            ("protected.rpf", &encrypted),
+        ]);
+        assert_eq!(
+            extract(&dir.path().join("vehicles.zip"), dir.path()).unwrap(),
+            "car"
+        );
+        let dir = pack(&[
+            ("empty.ytd", b""),
+            ("car.yft", b"c"),
+            ("other.rpf", &encrypted),
+        ]);
+        assert_eq!(
+            extract(&dir.path().join("vehicles.zip"), dir.path()).unwrap(),
+            "car"
+        );
+        assert!(!dir.path().join("car/empty.ytd").exists());
+
+        let dir = pack(&[("protected.rpf", &encrypted), ("car.ytd", b"texture")]);
+        let error = extract(&dir.path().join("vehicles.zip"), dir.path()).unwrap_err();
+        assert!(error.contains("protected.rpf") && error.contains("unencrypted"));
+        assert!(!dir.path().join("car").exists());
+    }
+
+    #[test]
+    fn valid_vehicle_does_not_bypass_rpf_guards() {
+        let mut huge = container("car.yft", [0, 256, 1, 0], b"x");
+        huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let unsafe_path = container("../car.yft", [0, 256, 1, 0], b"x");
+        for bad in [huge, unsafe_path] {
+            let dir = pack(&[("good.yft", b"body"), ("bad.rpf", &bad)]);
+            assert!(inspect(&dir.path().join("vehicles.zip")).is_err());
+        }
     }
 
     #[test]
@@ -674,9 +903,44 @@ mod tests {
         }
         let mut encrypted = data;
         encrypted[12..16].fill(255);
-        assert!(Import::default()
-            .rpf(&encrypted, 0)
-            .unwrap_err()
-            .contains("unencrypted"));
+        assert!(matches!(
+            Import::default().rpf(&encrypted, 0),
+            Err(RpfError::Unreadable(reason)) if reason.contains("unencrypted")
+        ));
+    }
+
+    #[test]
+    fn imports_loose_files_and_folders_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let yft = dir.path().join("car.yft");
+        let hi = dir.path().join("car_hi.yft");
+        let ytd = dir.path().join("car.ytd");
+        let meta = dir.path().join("vehicles.meta");
+        let extra = dir.path().join("readme.txt");
+        fs::write(&yft, b"yft").unwrap();
+        fs::write(&hi, b"hi").unwrap();
+        fs::write(&ytd, b"ytd").unwrap();
+        fs::write(&meta, b"meta").unwrap();
+        fs::write(&extra, b"ignore").unwrap();
+
+        let catalog = inspect_paths(&[yft, hi, ytd, meta, extra]).unwrap();
+        assert_eq!(catalog.names(), vec!["car"]);
+        let lib = tempfile::tempdir().unwrap();
+        assert_eq!(catalog.publish(lib.path(), vec!["car".into()]).unwrap(), vec!["car"]);
+        assert!(lib.path().join("car/car.yft").exists());
+        assert!(lib.path().join("car/car_hi.yft").exists());
+        assert!(lib.path().join("car/car.ytd").exists());
+        assert!(lib.path().join("car/vehicles.meta").exists());
+        assert!(!lib.path().join("car/readme.txt").exists());
+    }
+
+    #[test]
+    fn rejects_multiple_archives_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        fs::write(&a, b"").unwrap();
+        fs::write(&b, b"").unwrap();
+        assert!(inspect_paths(&[a, b]).is_err());
     }
 }

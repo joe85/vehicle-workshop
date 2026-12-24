@@ -1382,6 +1382,7 @@ mod tests {
         let stage = SkeletonStage {
             bones: sk.bones.clone(),
             skeleton: sk.clone(),
+            source_bones: sk.bones.clone(),
             remap: (0..sk.bones.len() as i64).collect(),
             joint_limits: Value::None,
             derived_bones: Value::None,

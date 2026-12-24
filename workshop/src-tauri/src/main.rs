@@ -79,6 +79,7 @@ struct Dashboard {
     limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
+    vise_version: Option<String>,
     browser: setup::PluginState,
     vtol: setup::PluginState,
     manual: bool,
@@ -278,6 +279,7 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         launcher: setup::target(&dir),
         browser: setup::Plugin::Browser.state(runner.as_deref()),
         vtol: setup::Plugin::Vtol.state(runner.as_deref()),
+        vise_version: runner.as_deref().and_then(setup::vise_version),
         runner,
         manual: dir.join("runner-path.txt").is_file(),
         packaging: converter::binary().is_file() && references::game(&dir).is_some(),
@@ -295,18 +297,58 @@ async fn car_tuning(app: tauri::AppHandle, name: String) -> Result<serde_json::V
     tauri::async_runtime::spawn_blocking(move || {
         let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
         converter::source(&dir.join("imports"), base)?;
-        let mut cmd = converter::package(&vehicles_root(&dir), &dir, &name, "tuning")?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let output = cmd.output().map_err(err)?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        serde_json::from_slice(&output.stdout).map_err(err)
+        command_json(converter::package(&vehicles_root(&dir), &dir, &name, "tuning", None)?)
     }).await.map_err(err)?
+}
+
+fn command_json<T: serde::de::DeserializeOwned>(mut cmd: std::process::Command) -> Result<T> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let output = cmd.output().map_err(err)?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&output.stdout).map_err(err)
+}
+
+#[tauri::command]
+async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).env("RAGECONV_ROOT", project())
+            .args(["workshop", "plate-support"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
+fn car_plate(app: tauri::AppHandle, name: String) -> Result<Option<serde_json::Value>> {
+    let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+    let path = converter::source(&data(&app)?.join("imports"), base)?.join("workshop-plate.json");
+    if !path.try_exists().map_err(err)? {
+        return Ok(None);
+    }
+    let meta = fs::symlink_metadata(&path).map_err(err)?;
+    if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+        return Err("Invalid plate file".into());
+    }
+    let mut design: serde_json::Value = serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)?;
+    design.as_object_mut().ok_or("Invalid plate")?.remove("texture");
+    Ok(Some(design))
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct TuneSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    donor: Option<String>,
+    #[serde(flatten)]
+    values: std::collections::BTreeMap<String, f64>,
 }
 
 #[tauri::command]
@@ -314,7 +356,10 @@ async fn change_package(
     app: tauri::AppHandle,
     name: String,
     action: String,
-    tune: Option<std::collections::BTreeMap<String, f64>>,
+    plate: Option<serde_json::Value>,
+    restore_plates: Option<bool>,
+    tune: Option<TuneSettings>,
+    wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
 ) -> Result<Option<String>> {
@@ -328,6 +373,11 @@ async fn change_package(
         )
     {
         return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
+    }
+    if let Some(pct) = wheel_width_pct {
+        if !(50..=150).contains(&pct) {
+            return Err("Wheel width percentage must be between 50 and 150.".into());
+        }
     }
     let job = if action == "prepare" {
         Some(jobs::Job::new(&name, "prepare")?)
@@ -345,12 +395,33 @@ async fn change_package(
             launcher::initialize(&root).map_err(err)?;
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
-        let mut cmd = converter::package(&root, &dir, &name, &action)?;
+        let mut cmd = converter::package(&root, &dir, &name, &action, tune.as_ref())?;
+        if restore_plates == Some(true) {
+            if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected plate removal for this operation".into());
+            }
+            cmd.arg("--restore-plates");
+        }
+        // Keep image data off the Windows command line and alive through child.wait().
+        let _plate_file = if let Some(plate) = plate {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected plate for this operation".into());
+            }
+            let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(file.as_file_mut(), &plate).map_err(err)?;
+            cmd.arg("--plate").arg(file.path());
+            Some(file)
+        } else {
+            None
+        };
         if let Some(tune) = tune {
             if !matches!(action.as_str(), "prepare" | "rebuild") {
                 return Err("Unexpected tune for this operation".into());
             }
             cmd.arg("--tune").arg(serde_json::to_string(&tune).map_err(err)?);
+        }
+        if let Some(pct) = wheel_width_pct {
+            cmd.env("RAGECONV_WHEEL_WIDTH_PCT", pct.to_string());
         }
         cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
         #[cfg(windows)]
@@ -446,10 +517,21 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 }
 
 #[tauri::command]
-async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(String, bool)>> {
+async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
+    Ok(rfd::AsyncFileDialog::new()
+        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "meta"])
+        .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+        .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "meta"])
+        .pick_files()
+        .await
+        .map(|files| files.into_iter().map(|f| f.path().into()).collect()))
+}
+
+#[tauri::command]
+async fn inspect_import(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<Vec<(String, bool)>> {
     let library = data(&app)?.join("imports");
     tauri::async_runtime::spawn_blocking(move || {
-        let catalog = archive::inspect(&path)?;
+        let catalog = archive::inspect_paths(&paths)?;
         let options = catalog
             .names()
             .into_iter()
@@ -463,6 +545,11 @@ async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(St
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+async fn inspect_archive(app: tauri::AppHandle, path: PathBuf) -> Result<Vec<(String, bool)>> {
+    inspect_import(app, vec![path]).await
 }
 
 #[tauri::command]
@@ -569,6 +656,7 @@ fn main() {
             use_launcher,
             setup::choose_runner,
             setup::install_vise,
+            setup::check_vise_update,
             setup::install_plugin,
             open_repository,
             updates::check_update,
@@ -578,9 +666,13 @@ fn main() {
             stock::stock_image,
             stock::stock_store,
             choose,
+            choose_import_files,
+            inspect_import,
             inspect_archive,
             import_selected,
             car_tuning,
+            car_plate,
+            car_plate_support,
             change_package,
             jobs::cancel_vehicle_jobs,
             gallery_image
@@ -631,7 +723,7 @@ mod tests {
             assert!(preview(&library.join(&name).join(format!("preview/{view}-card.png"))).is_some());
         }
         for action in ["prepare", "install", "uninstall", "install", "delete"] {
-            let output = converter::package(&root, app, &model, action).unwrap()
+            let output = converter::package(&root, app, &model, action, None).unwrap()
                 .env("PATH", r"C:\Windows\System32").output().unwrap();
             assert!(output.status.success(), "{action}: {}", String::from_utf8_lossy(&output.stderr));
             assert_eq!(root.join(&model).join("addon").join(format!("{model}_hi.zft")).is_file(), action=="install");

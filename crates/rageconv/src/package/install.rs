@@ -1,7 +1,7 @@
 //! Publish a complete fleet and its catalog together. Stage each rename on
 //! the destination volume and undo completed moves on any publication error.
 use super::*;
-use handling::tuning::{self, Tune};
+use handling::tuning::{self, Settings};
 use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
 #[path = "../../../../shared/vehicle_limit.rs"]
@@ -217,7 +217,7 @@ fn generate(
         {
             return Err(format!("Unexpected flight handling family for {n}").into());
         }
-        let lamps = lights::from_manifest(&ini)?;
+        let lamps = lights::Lamps::from_manifest(&ini)?;
         register(
             &mut d,
             vi,
@@ -233,7 +233,8 @@ fn generate(
             report["records"][n]["family_handling"] = json!("flight");
         }
         // Mirrored entries require their paired layout and animation overrides.
-        let car = layouts[t].group.starts_with("cars_");
+        let car = layouts[t].group.starts_with("cars_")
+            || (option("manual_car", "true") && donors::CARS.contains_key(t));
         let mut custom_layout = false;
         if option("aircraft_entries", "right_left") {
             let key = transport::register_layout(&mut d, n, t)?;
@@ -260,17 +261,18 @@ fn generate(
             }
         }
         if car {
+            let fixed = option("roof", "fixed");
+            d.set_car_flags(n, fixed)?;
+            if fixed {
+                report["records"][n]["roof"] = json!("fixed");
+            }
             if let Some(axles) = wheels::from_manifest(&ini)? {
                 wheels::fit_axles(&mut d, n, axles, None)?;
                 report["records"][n]["wheel_axles"] = json!(axles);
             }
         }
-        if !lamps.is_empty() {
-            report["records"][n]["lamp_positions"] = json!(lamps);
-        }
-        if layouts[t].group.starts_with("cars_") && option("roof", "fixed") {
-            d.set_fixed_roof(n)?;
-            report["records"][n]["roof"] = json!("fixed");
+        if !lamps.positions.is_empty() {
+            report["records"][n]["lamp_positions"] = json!(lamps.positions);
         }
     }
     if aircraft || !rhd.is_empty() {
@@ -423,10 +425,10 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
-    stamp_with(src, &tuning::load(src)?)
+    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref())
 }
 
-fn stamp_with(src: &Path, tune: &Tune) -> Result<String> {
+fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
@@ -450,11 +452,23 @@ fn stamp_with(src: &Path, tune: &Tune) -> Result<String> {
         hash.update(tuning::FILE.as_bytes());
         hash.update(serde_json::to_vec(tune)?);
     }
+    if let Some(design) = design {
+        hash.update(plate::FILE.as_bytes());
+        hash.update(serde_json::to_vec(design)?);
+    }
+    let width_scale = wheels::width_scale();
+    if (width_scale - 1.0).abs() > f64::EPSILON {
+        hash.update(b"wheel_width_scale");
+        hash.update(width_scale.to_bits().to_le_bytes());
+    }
+    if wheels::choice(src)? == wheels::Wheels::Stock {
+        hash.update(wheels::CHOICE.as_bytes());
+    }
     Ok(digest(&hash.finalize()))
 }
 // Publish settings on the import volume with the same rollback as the package.
 // A failed conversion can leave a prepared cache, but its stamp won't match.
-fn stage_tune(src: &Path, temp: &Path, tune: &Tune, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+fn stage_tune(src: &Path, temp: &Path, tune: &Settings, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     let file = src.join(tuning::FILE);
     if file.try_exists()? {
         plain(&file)?;
@@ -468,6 +482,19 @@ fn stage_tune(src: &Path, temp: &Path, tune: &Tune, moves: &mut Vec<(PathBuf, Pa
     Ok(())
 }
 
+fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(plate::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-plate")));
+    }
+    let Some(plate) = plate else { return Ok(()) };
+    let staged = temp.join("new-plate");
+    fs::write(&staged, serde_json::to_vec(plate)?)?;
+    moves.push((staged, file));
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -475,12 +502,15 @@ fn prepare(
     cache: &Path,
     layouts: &BTreeMap<String, Layout>,
     force: bool,
-    edits: Option<&Tune>,
+    edits: Option<&Settings>,
+    design: Option<&plate::Change>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
     let tune = edits.unwrap_or(&saved);
-    let key = stamp_with(src, tune)?;
+    let saved_plate = plate::load(&src.join(plate::FILE))?;
+    let active = design.map_or(saved_plate.as_ref(), plate::Change::design);
+    let key = stamp_with(src, tune, active)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -490,8 +520,9 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune)?;
-    if stamp_with(src, tune)? != key || tuning::load(src)? != saved {
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active)?;
+    if stamp_with(src, tune, active)? != key || tuning::load(src)? != saved
+        || plate::load(&src.join(plate::FILE))? != saved_plate {
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
@@ -531,7 +562,8 @@ pub fn change(
     action: &str,
     vi: &Path,
     layouts: &BTreeMap<String, Layout>,
-    edits: Option<&Tune>,
+    edits: Option<&Settings>,
+    design: Option<&plate::Change>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -565,11 +597,16 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        prepare(vi, &src, name, &cache, layouts, edits.is_some(), edits)?;
-        if let Some(tune) = edits {
+        prepare(vi, &src, name, &cache, layouts, edits.is_some() || design.is_some(), edits, design)?;
+        if edits.is_some() || design.is_some() {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
-            stage_tune(&src, temp.path(), tune, &mut moves)?;
+            if let Some(tune) = edits {
+                stage_tune(&src, temp.path(), tune, &mut moves)?;
+            }
+            if let Some(plate) = design {
+                stage_plate(&src, temp.path(), plate.design(), &mut moves)?;
+            }
             publish(&moves)?;
         }
         println!("workshop:Ready to install");
@@ -685,9 +722,12 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
+            }
+            if let Some(plate) = design {
+                stage_plate(&src, trash.path(), plate.design(), &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
@@ -795,19 +835,81 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn plate_changes_are_transactional_and_scoped_to_the_import() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("first");
+        let other = tmp.path().join("second");
+        fs::create_dir(&src)?;
+        fs::create_dir(&other)?;
+        let original = stamp(&src)?;
+        let design = |text| serde_json::from_value::<plate::Plate>(json!({
+            "name":"Texas", "background":"texas", "text":text, "texture":"test"
+        }));
+        let first = design("ABC")?;
+        let mut moves = vec![];
+        stage_plate(&src, tmp.path(), Some(&first), &mut moves)?;
+        publish(&moves)?;
+        let applied = stamp(&src)?;
+        assert_ne!(applied, original);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first))?);
+        assert_eq!(stamp(&other)?, original);
+        let second = design("XYZ")?;
+        let mut other_moves = vec![];
+        stage_plate(&other, tmp.path(), Some(&second), &mut other_moves)?;
+        publish(&other_moves)?;
+        let other_key = stamp(&other)?;
+        assert_ne!(other_key, applied);
+        assert_eq!(stamp(&src)?, applied);
+        let mut moves = vec![];
+        let tune = Settings { donor: Some("elegy".into()), values: BTreeMap::from([("fDriveBiasFront".into(), 0.7)]) };
+        stage_tune(&src, tmp.path(), &tune, &mut moves)?;
+        stage_plate(&src, tmp.path(), Some(&design("XYZ")?), &mut moves)?;
+        moves.push((src.join("missing"), src.join("target")));
+        assert!(publish(&moves).is_err());
+        assert_eq!(stamp(&src)?, applied);
+        let mut moves = vec![];
+        stage_plate(&src, tmp.path(), plate::Change::Restore.design(), &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(stamp(&src)?, original);
+        assert!(!src.join(plate::FILE).exists());
+        assert_eq!(stamp(&other)?, other_key);
+        Ok(())
+    }
+
+    #[test]
+    fn donor_only_edit_survives_reload_and_reset_restores_automatic_selection() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let automatic = stamp(&src)?;
+        let choice = Settings { donor: Some("banshee".into()), ..Default::default() };
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &choice, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(tuning::load(&src)?, choice);
+        assert_ne!(stamp(&src)?, automatic);
+        let mut moves = vec![];
+        stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(stamp(&src)?, automatic);
+        assert!(!src.join(tuning::FILE).exists());
+        Ok(())
+    }
+
+    #[test]
     fn tuning_invalidates_cache_and_rolls_back_with_failed_publish() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let src = tmp.path().join("source");
         fs::create_dir(&src)?;
         let original = stamp(&src)?;
-        let first = Tune::from([("fDriveBiasFront".into(), 0.7)]);
+        let first = Settings { donor: Some("elegy".into()), values: BTreeMap::from([("fDriveBiasFront".into(), 0.7)]) };
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first)?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None)?);
         let mut moves = vec![];
-        stage_tune(&src, tmp.path(), &Tune::new(), &mut moves)?;
+        stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));
         assert!(publish(&moves).is_err());
         assert_eq!(tuning::load(&src)?, first);

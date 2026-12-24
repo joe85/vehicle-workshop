@@ -129,15 +129,16 @@ impl Doc {
         self.rows(MODEL, 1152).find(|(_, r)| {
             let (i, a) = loc(q(r, 8));
             let b = &self.blocks[i].1[a..];
-            b.starts_with(name.as_bytes()) && b.get(name.len()) == Some(&0)
+            b.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name.as_bytes()))
+                && b.get(name.len()) == Some(&0)
         })
     }
-    // The 1.0.2.1 model schema starts flags at byte 532. Its enum is
-    // one-based (FLAG_SPORTS = 7 occupies bit 6, FLAG_HAS_NO_ROOF = 59).
-    // Edit only the registered copy, before the fleet's final flush.
-    pub fn set_fixed_roof(&mut self, name: &str) -> Result<()> {
+    // Zero-based bits in the 1.0.2.1 model Flags field. Edit only the
+    // registered car, never its donor or the shared prop set definitions.
+    pub fn set_car_flags(&mut self, name: &str, fixed_roof: bool) -> Result<()> {
         const FLAGS: usize = 532;
-        const HAS_NO_ROOF: usize = 59 - 1;
+        const HAS_NO_ROOF: usize = 58;
+        const HAS_INTERIOR_EXTRAS: usize = 92;
         let (i, row) = self.model(name).ok_or("Missing registered model")?;
         let key = q(row, 8);
         let row = self.blocks[i]
@@ -145,7 +146,10 @@ impl Doc {
             .chunks_exact_mut(1152)
             .find(|r| q(r, 8) == key)
             .ok_or("Missing model record")?;
-        row[FLAGS + HAS_NO_ROOF / 8] &= !(1 << (HAS_NO_ROOF % 8));
+        row[FLAGS + HAS_INTERIOR_EXTRAS / 8] &= !(1 << (HAS_INTERIOR_EXTRAS % 8));
+        if fixed_roof {
+            row[FLAGS + HAS_NO_ROOF / 8] &= !(1 << (HAS_NO_ROOF % 8));
+        }
         Ok(())
     }
     pub fn insert(&mut self, template: &str, name: &str, private: bool) -> Result<()> {
@@ -214,11 +218,10 @@ impl Doc {
         d: &Layout,
         name: &str,
         raw: &[u8],
-        lamps: &lights::Positions,
+        lamps: &lights::Lamps,
     ) -> Result<()> {
         let base = self.blocks.len() - 1;
-        let private = self.root_idx != 68;
-        for (k, (t, o, len, fix)) in d.blocks.iter().enumerate() {
+        for (t, o, len, fix) in &d.blocks {
             let mut b = raw[*o..o + len].to_vec();
             for (at, op) in fix {
                 let p = if let Some(s) = op.strip_prefix("name") {
@@ -232,22 +235,18 @@ impl Doc {
                 };
                 set(&mut b, *at, p)
             }
-            self.blocks.push((if private { d.types[k] } else { *t }, b))
+            self.blocks.push((*t, b))
         }
-        if !lamps.is_empty() {
+        if !lamps.positions.is_empty() {
             let road = d.group.starts_with("cars_") || matches!(d.group.as_str(), "trucks" | "motorbikes");
             lights::place(&mut self.blocks, base, lamps, road)?;
         }
-        for s in if private { &d.local } else { &d.structs } {
+        for s in &d.structs {
             if self.known.insert(s.0) {
                 self.schemas.push(s.clone())
             }
         }
-        let mut refs = d.refs;
-        if private {
-            refs.reverse()
-        }
-        self.root(&refs.map(|i| (base + i) as u64));
+        self.root(&d.refs.map(|i| (base + i) as u64));
         Ok(())
     }
     // Relocate only resized blocks. The root and block numbers remain stable.
@@ -336,18 +335,28 @@ impl Doc {
 
 #[test]
 #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
-fn fixed_roof_changes_only_the_cloned_no_roof_flag() -> Result<()> {
+fn car_flags_clear_interior_extras_and_respect_the_source_roof() -> Result<()> {
     let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
     let mut doc = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let donor = doc.model("banshee").unwrap().1.to_vec();
     assert_ne!(u(&donor, 536) & 0x0400_0000, 0);
-    doc.insert("banshee", "closed_fixture", false)?;
-    let mut expected = doc.model("closed_fixture").unwrap().1.to_vec();
-    expected[539] &= !4;
-    doc.set_fixed_roof("closed_fixture")?;
+    assert_ne!(donor[543] & 0x10, 0);
+    let mut fixtures = Vec::new();
+    for (name, fixed) in [("open_fixture", false), ("closed_fixture", true)] {
+        doc.insert("banshee", name, false)?;
+        let mut expected = doc.model(name).unwrap().1.to_vec();
+        expected[543] &= !0x10;
+        if fixed {
+            expected[539] &= !4;
+        }
+        doc.set_car_flags(name, fixed)?;
+        fixtures.push((name, expected));
+    }
     doc.flush();
     let result = Doc::new(doc.data, 68, 0)?;
     assert_eq!(result.model("banshee").unwrap().1, donor);
-    assert_eq!(result.model("closed_fixture").unwrap().1, expected);
+    for (name, expected) in fixtures {
+        assert_eq!(result.model(name).unwrap().1, expected, "{name}");
+    }
     Ok(())
 }

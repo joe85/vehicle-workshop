@@ -83,7 +83,9 @@ fn material(
     });
     let rgb =
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
-    let chrome = !paint
+    use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
+    let trim = shared_black_trim(s, assets);
+    let chrome = trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -130,8 +132,7 @@ fn material(
         None
     };
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
-    let black_trim = rageconv::materials::mapping::shared_black_trim(s, assets);
-    let color = if black_trim.is_some() {
+    let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
     } else if paint {
         if overlay.is_none() && paint_layer.is_none() {
@@ -172,7 +173,7 @@ fn material(
         pearl: None,
         gloss: if glass || chrome {
             1.
-        } else if black_trim.is_some() {
+        } else if trim == Some(TrimFinish::Textured) {
             // The fallback renderer has a single gloss value per material.
             decode(&sampler("SpecSampler"))
                 .and_then(|(_, _, pixels)| pixels.get(1).copied())
@@ -588,6 +589,9 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
 }
 fn preview_fragment(source: &Path) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
+    for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
+        eprintln!("LOD {level}: removed isolated triangle far outside the vehicle");
+    }
     // Match conversion before either renderer computes wheel contact or framing.
     if rageconv::convert::extras::restore_paired_lights(&mut fragment).is_some() {
         eprintln!("Separated coincident rear lights into left and right emitters");
@@ -642,6 +646,7 @@ pub fn run(folder: &Path) -> Result<()> {
     } else {
         folder.join(format!("{model}.yft"))
     };
+    let saved = crate::package::plate::load(&folder.join(crate::package::plate::FILE))?;
     let mut f = preview_fragment(&source)?;
     let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
@@ -686,6 +691,12 @@ pub fn run(folder: &Path) -> Result<()> {
         let badges = rageconv::convert::extras::restore_fairing_badges(d, &assets, &layers);
         if badges > 0 { eprintln!("Restored {badges} fairing badges from decal_logo"); }
     }
+    let artwork = saved.as_ref().map(|p|p.texture(model)).transpose()?;
+    if artwork.is_some() {
+        if let Some(slot) = d.lods.iter().position(|l|l.as_ref().is_some_and(|l|!l.models.is_empty())) {
+            rageconv::convert::plates::select(d, &[slot])?;
+        }
+    }
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let local = style::local_finish(folder, model, d, &assets);
     let paints = style::paints(folder, model, None, &names);
@@ -697,6 +708,13 @@ pub fn run(folder: &Path) -> Result<()> {
         .iter()
         .enumerate()
         .map(|(i, s)| {
+            if let Some(tx) = artwork.as_ref().filter(|_|rageconv::convert::plates::source(s).is_some()) {
+                return Material {
+                    color: [255.;3], tex: Some((tx.width as usize, tx.height as usize, tx.mips[0].clone())),
+                    glass:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false,
+                    pearl:None, gloss:0.12, tire:false, lit:false,
+                };
+            }
             let layer = local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
             if style::secondary_mesh(s) {
@@ -709,7 +727,7 @@ pub fn run(folder: &Path) -> Result<()> {
                     m.gloss = power.min(0.99);
                 }
             }
-            if m.tex.is_none() && !local.matte.contains(&i) {
+            if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) {
                 m.pearl = style::pearl_finish(s, pearl);
             }
             if local.matte.contains(&i) {
@@ -839,6 +857,9 @@ pub fn run(folder: &Path) -> Result<()> {
                 Ok(())
             })?;
         }
+    }
+    if saved != crate::package::plate::load(&folder.join(crate::package::plate::FILE))? {
+        return Err("Plate changed during render".into());
     }
     let gallery = folder.join("preview");
     fs::create_dir_all(&gallery)?;

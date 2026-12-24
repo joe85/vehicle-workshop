@@ -2,9 +2,58 @@
 use super::*;
 use rageconv::convert::wheels::{CYLINDER_SOURCE, DISC_SOURCE};
 
-// Temporary spawn-crash isolation. Keep generation, registration, and
-// reinstalling older packages on the same donor-wheel policy.
-pub(super) const CUSTOM_WHEELS: bool = false;
+// Generation, registration and reinstalling older packages follow the same policy.
+// `false` gives every vehicle its donor's wheels.
+pub(super) const CUSTOM_WHEELS: bool = true;
+
+/// Optional per-car choice beside the import, so that it survives rebuilding and tuning.
+pub(super) const CHOICE: &str = "workshop-wheels.json";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Wheels {
+    /// Convert the wheels of the car itself.
+    #[default]
+    Own,
+    /// Keep the donor's wheels, for a car whose own wheels convert badly.
+    Stock,
+}
+
+/// Reads `{"wheels": "stock"}` from the import folder.
+pub(super) fn choice(source: &Path) -> Result<Wheels> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        wheels: Wheels,
+    }
+    let path = source.join(CHOICE);
+    if !path.try_exists()? {
+        return Ok(Wheels::default());
+    }
+    install::plain(&path)?;
+    let file: File =
+        serde_json::from_slice(&fs::read(path)?).map_err(|e| format!("{CHOICE}: {e}"))?;
+    Ok(file.wheels)
+}
+
+#[test]
+fn a_car_can_keep_the_stock_wheels() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    assert_eq!(choice(dir.path())?, Wheels::Own);
+    let write = |text: &str| fs::write(dir.path().join(CHOICE), text);
+    for (text, expected) in [
+        (r#"{"wheels": "stock"}"#, Wheels::Stock),
+        (r#"{"wheels": "own"}"#, Wheels::Own),
+    ] {
+        write(text)?;
+        assert_eq!(choice(dir.path())?, expected);
+    }
+    for typo in [r#"{"wheels": "stok"}"#, r#"{"wheel": "stock"}"#] {
+        write(typo)?;
+        assert!(choice(dir.path()).unwrap_err().to_string().contains(CHOICE));
+    }
+    Ok(())
+}
 
 #[derive(serde::Deserialize)]
 struct Graph {
@@ -64,7 +113,20 @@ fn valid_axles(axles: Axles) -> bool {
         .all(|&[r, w]| (0.15..=1.).contains(&r) && (0.06..=r * 1.6).contains(&w))
 }
 
+pub(super) fn width_scale() -> f64 {
+    let pct = std::env::var("RAGECONV_WHEEL_WIDTH_PCT")
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && (50.0..=150.0).contains(v))
+        .unwrap_or(100.0);
+    pct / 100.0
+}
+
 pub(super) fn dimensions(report: &Value) -> Option<Axles> {
+    dimensions_scaled(report, width_scale())
+}
+
+pub(super) fn dimensions_scaled(report: &Value, width_scale: f64) -> Option<Axles> {
     let wheels = report["wheels"].as_array()?;
     if wheels.len() != 4 {
         return None;
@@ -81,7 +143,7 @@ pub(super) fn dimensions(report: &Value) -> Option<Axles> {
             if !matches!(w["source"].as_str()?, DISC_SOURCE | CYLINDER_SOURCE) {
                 return None;
             }
-            pair.push([w["radius"].as_f64()?, w["width"].as_f64()?]);
+            pair.push([w["radius"].as_f64()?, w["width"].as_f64()? * width_scale]);
         }
         if (0..2).any(|k| (pair[0][k] - pair[1][k]).abs() > 0.01) {
             return None;
@@ -120,6 +182,10 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
     let axles = dimensions(&report).unwrap();
     assert_eq!(axles, [[0.312, 0.21], [0.312, 0.24]]);
     assert_eq!(
+        dimensions_scaled(&report, 0.85).unwrap(),
+        [[0.312, 0.21 * 0.85], [0.312, 0.24 * 0.85]]
+    );
+    assert_eq!(
         from_manifest(&format!("wheel_axles = {}", json!(axles)))?,
         Some(axles)
     );
@@ -132,7 +198,7 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
 
 #[test]
 #[ignore = "requires WORKSHOP_REFERENCE_DIR, reads only stock metadata"]
-fn native_fit_round_trips_both_registries() -> Result<()> {
+fn native_fit_round_trips() -> Result<()> {
     let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
     let mut shared = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let sizes = [[0.312, 0.2332], [0.33, 0.24]];
@@ -144,41 +210,33 @@ fn native_fit_round_trips_both_registries() -> Result<()> {
         let name = format!("{t}_axle_test");
         let donor = shared.model(&t).unwrap().1.to_vec();
         shared.insert(&t, &name, false)?;
-        let mut local = Doc::new(
-            fs::read(vi.join(&layout.identity))?,
-            layout.root,
-            layout.used,
+        shared.registry(
+            &layout,
+            &name,
+            &fs::read(vi.join(&layout.registry))?,
+            &Default::default(),
         )?;
-        for doc in [&mut local, &mut shared] {
-            doc.registry(
-                &layout,
-                &name,
-                &fs::read(vi.join(&layout.registry))?,
-                &Default::default(),
-            )?;
-            fit_axles(doc, &name, sizes, None)?;
-            doc.flush();
-            let (_, r) = doc
-                .rows(0x6b510a2, 56)
-                .find(|(_, r)| q(r, 8) == h(&name))
-                .unwrap();
-            let rows = doc.array(r, 16, 28);
-            assert_eq!(rows.len(), 112);
-            for r in rows.chunks_exact(28) {
-                let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
-                assert_eq!(
-                    [8, 4].map(|k| f32::from_bits(u(r, k))),
-                    sizes[axle].map(|v| v as f32)
-                );
-            }
+        fit_axles(&mut shared, &name, sizes, None)?;
+        shared.flush();
+        let (_, r) = shared
+            .rows(0x6b510a2, 56)
+            .find(|(_, r)| q(r, 8) == h(&name))
+            .unwrap();
+        let rows = shared.array(r, 16, 28);
+        assert_eq!(rows.len(), 112);
+        for r in rows.chunks_exact(28) {
+            let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
+            assert_eq!(
+                [8, 4].map(|k| f32::from_bits(u(r, k))),
+                sizes[axle].map(|v| v as f32)
+            );
         }
         assert_eq!(shared.model(&t).unwrap().1, donor);
-        assert!(Doc::new(local.data, layout.root, 0)?.blocks == local.blocks);
         checked += 1;
     }
     assert!(Doc::new(shared.data, 68, 0)?.blocks == shared.blocks);
     assert!(checked > 0);
-    eprintln!("Checked {checked} pairs of native wheel registries");
+    eprintln!("Checked {checked} native wheel registries");
     Ok(())
 }
 
@@ -287,6 +345,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         .flat_map(|(_, b)| b.iter().copied())
         .collect();
     let mut used = HashSet::new();
+    let mut reference_parts = vec![];
     for (k, kind) in ["rim", "tyre"].iter().enumerate() {
         let stem = format!("{kind}_{name}");
         let template = manifest["resources"][&stem]["reference"]
@@ -365,7 +424,11 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         put(&mut d.blocks[part].1, 8, assigned[k]);
         put(&mut d.blocks[ids].1, 0, private);
         put(&mut d.blocks[comp].1, 8, private);
-        bind_drawable(&mut d.blocks[comp].1, template, &stem, native)?;
+        let reference = native || reference_drawable(&manifest["resources"][&stem])?;
+        if reference && !native {
+            reference_parts.push(stem.clone());
+        }
+        bind_drawable(&mut d.blocks[comp].1, template, &stem, reference)?;
         refs.extend([arch as u64, comp as u64, part as u64])
     }
     let (gb, g) = d
@@ -448,7 +511,25 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
     if native {
         report["use_reference_drawables"] = json!(true);
     }
+    if !reference_parts.is_empty() {
+        report["reference_drawable_parts"] = json!(reference_parts);
+    }
     Ok(report)
+}
+
+/// A part's `use_reference_drawable` switch (absent means the generated drawable).
+fn reference_drawable(resource: &Value) -> Result<bool> {
+    match resource.get(super::assemblies::REFERENCE_DRAWABLE) {
+        None => Ok(false),
+        Some(value) => Ok(value.as_bool().ok_or("Invalid wheel drawable selection")?),
+    }
+}
+
+#[test]
+fn reference_drawable_is_opt_in_per_part() {
+    assert!(!reference_drawable(&json!({"reference": "tyre_track_002"})).unwrap());
+    assert!(reference_drawable(&json!({"use_reference_drawable": true})).unwrap());
+    assert!(reference_drawable(&json!({"use_reference_drawable": "yes"})).is_err());
 }
 
 // Measured pairs replace both group choices. Some native profiles list

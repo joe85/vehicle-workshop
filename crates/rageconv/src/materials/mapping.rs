@@ -498,10 +498,55 @@ fn diffuse_atlas_preserves_paint_chrome_and_normal_map_exceptions() {
 // Its independent specular map still defines the finish on the trim.
 pub const TRIM_BLACK: [u8; 3] = [10; 3];
 
-pub fn shared_black_trim<'a>(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimFinish {
+    Textured,
+    Chrome,
+}
+
+// Black can be the base of a mirror finish. Only infer it from a dedicated,
+// solid swatch. R carries strength and G gloss. Neutral greys and packed
+// high-gloss maps both occur, but a bright G alone also occurs on plastic.
+fn chrome_swatch(name: &str, tex: &ir::Texture) -> bool {
+    if generic_v_texture(name) || !(1..=64).contains(&tex.width)
+        || !(1..=64).contains(&tex.height) || tex.depth > 1
+    {
+        return false;
+    }
+    let Some(mip) = tex.mips.first() else { return false };
+    let Ok(rgba) = crate::textures::decode::decode_rgba(
+        mip, tex.width as usize, tex.height as usize, tex.dxgi_format,
+    ) else { return false };
+    let Some(pixel @ &[r, g, b, 255]) = rgba.data.first_chunk::<4>() else { return false };
+    let neutral = r >= 200 && r.abs_diff(g) <= 5;
+    let polished = r >= 120 && g >= 250;
+    r.abs_diff(b) <= 5 && (neutral || polished)
+        && rgba.data.chunks_exact(4).all(|p| p == pixel)
+}
+
+#[test]
+fn chrome_requires_a_dedicated_opaque_uniform_specular_swatch() {
+    let swatch = |pixel: [u8; 4]| ir::Texture {
+        width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)],
+        ..Default::default()
+    };
+    assert!(chrome_swatch("polish", &swatch([216, 216, 216, 255])));
+    assert!(chrome_swatch("polish", &swatch([126, 255, 126, 255])));
+    assert!(!chrome_swatch("vehicle_generic_smallspecmap", &swatch([255; 4])));
+    for pixel in [[90, 204, 90, 255], [255, 211, 24, 255], [99, 97, 99, 255], [216, 216, 216, 0]] {
+        assert!(!chrome_swatch("polish", &swatch(pixel)));
+    }
+    let mut map = swatch([216, 216, 216, 255]);
+    *map.mips[0].last_mut().unwrap() = 0;
+    assert!(!chrome_swatch("polish", &map));
+    map.mips.clear();
+    assert!(!chrome_swatch("polish", &map));
+}
+
+pub fn shared_black_trim(
     shader: &ir::Shader,
-    assets: &'a HashMap<String, ir::Texture>,
-) -> Option<&'a ir::Texture> {
+    assets: &HashMap<String, ir::Texture>,
+) -> Option<TrimFinish> {
     if shader.name.as_deref() != Some("vehicle_mesh") || assets.contains_key("black") {
         return None;
     }
@@ -512,7 +557,16 @@ pub fn shared_black_trim<'a>(
     {
         return None;
     }
-    assets.get(&sampler("SpecSampler")?.to_lowercase())
+    let name = sampler("SpecSampler")?.to_lowercase();
+    let spec = assets.get(&name)?;
+    let flat = sampler("BumpSampler").is_none_or(|b| {
+        b.eq_ignore_ascii_case("blank_normal") && !assets.contains_key("blank_normal")
+    });
+    Some(if flat && chrome_swatch(&name, spec) {
+        TrimFinish::Chrome
+    } else {
+        TrimFinish::Textured
+    })
 }
 
 // A flat normal doesn't imply matte trim. The two-layer shader has no
@@ -1132,7 +1186,7 @@ pub fn translate(
     alpha_badges: bool,
 ) -> Result<MaterialPlan, String> {
     translate_with_streams(rec, names, registry, lowest_detail, available_textures,
-        skins, tank, alpha_badges, u32::MAX, None, false, false, false)
+        skins, tank, alpha_badges, u32::MAX, None, false, false, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1149,7 +1203,7 @@ pub(crate) fn translate_with_streams(
     assets: Option<&HashMap<String, ir::Texture>>,
     primary_skin: bool,
     body_atlas: bool,
-    force_textured_trim: bool,
+    trim: Option<TrimFinish>,
 ) -> Result<MaterialPlan, String> {
     let rhash = rec.name_hash as u32;
     let vname: Option<String> = names
@@ -1266,7 +1320,7 @@ pub(crate) fn translate_with_streams(
         }
     }
     if target.as_deref() != Some("standard_vehicle")
-        && (force_textured_trim || _textured_trim(rec, names, vn, available_textures, tank))
+        && (trim == Some(TrimFinish::Textured) || _textured_trim(rec, names, vn, available_textures, tank))
         && registry.contains("standard_vehicle")
     {
         target = Some("standard_vehicle".into());
@@ -1285,7 +1339,13 @@ pub(crate) fn translate_with_streams(
         );
     }
     let mut inferred = false;
-    if let Some(choice) = matcher::select(rec, names, registry, available_textures,
+    if trim == Some(TrimFinish::Chrome) {
+        // The native chrome preset uses the exterior panel palette at every LOD.
+        let panel = if lowest_detail { "standard_vehicle_2lyr_lod" } else { "standard_vehicle_2lyr" };
+        target = Some(panel.into());
+        rule = ShaderRule::simple("", Some(panel), Some(0), "HY",
+            "shared black base with a uniform reflective swatch mapped to chrome preset 11");
+    } else if let Some(choice) = matcher::select(rec, names, registry, available_textures,
         vn.unwrap_or(""), target.as_deref(), lowest_detail, streams)
     {
         if Some(&choice.name) != target.as_ref() {

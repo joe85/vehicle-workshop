@@ -109,6 +109,150 @@ fn only_unambiguous_default_mesh_colour_is_relabelled() {
     assert_eq!(maps.map(|t| t.dxgi_format), [91, 87, 87]);
 }
 
+/// Target VI colour slots: the converted schema names these `DiffuseTex`/`EmissiveTex`.
+fn colour_slot(name: &str) -> bool {
+    name.eq_ignore_ascii_case("DiffuseTex") || name.eq_ignore_ascii_case("EmissiveTex")
+}
+
+/// Relabel every texture bound to a colour slot to its sRGB twin (payload unchanged). Returns the
+/// lower-case names it changed.
+pub(crate) fn resolve_material_colours(
+    shaders: &[crate::ir::Shader],
+    textures: &mut [Texture],
+    report: &mut ConversionReport,
+) -> Vec<String> {
+    use std::collections::HashSet;
+    let mut colours = HashSet::new();
+    let mut glass = HashSet::new();
+    for shader in shaders {
+        let Some(mat) = shader.material.as_deref() else { continue };
+        // Both exterior and inner glass use this schema; their alpha-bearing diffuse must stay linear.
+        let is_glass = mat.schema.name.as_deref() == Some("standard_vehicle_glass");
+        for p in &mat.schema.params {
+            if p.kind != "texture" || !p.name.as_deref().is_some_and(colour_slot) {
+                continue;
+            }
+            let Some(slot) = p.slot else { continue };
+            let name = mat.textures.get(slot as usize).and_then(Option::as_ref)
+                .and_then(|t| t.get("source_texture")).and_then(|v| v.as_str());
+            if let Some(name) = name.filter(|n| !n.is_empty()) {
+                let key = name.to_lowercase();
+                if is_glass {
+                    glass.insert(key);
+                } else {
+                    colours.insert(key);
+                }
+            }
+        }
+    }
+    let mut out = vec![];
+    for t in textures.iter_mut() {
+        let Some(name) = t.name.as_deref() else { continue };
+        let key = name.to_lowercase();
+        if !colours.contains(&key) || glass.contains(&key) {
+            continue;
+        }
+        let Ok(plan) = translate::plan(t, Some("color"), Some(true)) else {
+            report.add("unsupported", "textures", format!(
+                "{name}: colour slot texture could not be relabelled to sRGB"
+            ));
+            continue;
+        };
+        if plan.action == "relabel_srgb" {
+            report.add("approximation", "textures", format!(
+                "{name}: colour slot texture relabelled to sRGB (DXGI {} -> {})",
+                t.dxgi_format, plan.target_format
+            ));
+            *t = translate::apply(t, &plan);
+            out.push(key);
+        }
+    }
+    out
+}
+
+#[test]
+fn colour_slots_relabel_only_the_bound_texture() {
+    use crate::ir::Shader;
+    use crate::materials::registry::{MaterialInstance, ParamSchema, ShaderSchema};
+    use crate::value::Dict;
+    use std::sync::Arc;
+    let param = |name: &str, slot: i64| ParamSchema {
+        kind: "texture".into(), name: Some(name.into()), slot: Some(slot), ..Default::default()
+    };
+    let binding = |name: &str| {
+        let mut d = Dict::new();
+        d.set("source_texture", name);
+        Some(d)
+    };
+    let shader = Shader {
+        material: Some(Box::new(MaterialInstance {
+            schema: Arc::new(ShaderSchema {
+                params: vec![
+                    param("DiffuseTex", 0), param("SpecularTex", 1),
+                    param("EmissiveTex", 2), param("DiffuseTex", 3),
+                ],
+                ..Default::default()
+            }),
+            textures: vec![binding("base"), binding("packed"), binding("srgb"), binding("odd")],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let tex = |name: &str, dxgi: i64| Texture {
+        name: Some(name.into()), dxgi_format: dxgi, mips: vec![vec![22; 4]], ..Default::default()
+    };
+    let mut maps = [tex("base", 87), tex("packed", 87), tex("srgb", 72), tex("odd", 65)];
+    let mut report = ConversionReport::default();
+    let relabelled = resolve_material_colours(&[shader], &mut maps, &mut report);
+    // Already-sRGB and no-twin textures keep their format; only the linear twin is relabelled.
+    assert_eq!(maps.map(|t| t.dxgi_format), [91, 87, 72, 65]);
+    assert_eq!(relabelled, ["base"]);
+    assert_eq!(report.items.len(), 2);
+    assert!(report.items.iter().any(|i| i.severity == "approximation" && i.message.contains("base")));
+    assert!(report.items.iter().any(|i| i.severity == "unsupported" && i.message.contains("odd")));
+}
+
+#[test]
+fn glass_colour_slot_keeps_its_linear_texture() {
+    use crate::ir::Shader;
+    use crate::materials::registry::{MaterialInstance, ParamSchema, ShaderSchema};
+    use crate::value::Dict;
+    use std::sync::Arc;
+    let material = |schema: &str, texture: &str| {
+        let mut binding = Dict::new();
+        binding.set("source_texture", texture);
+        Shader {
+            material: Some(Box::new(MaterialInstance {
+                schema: Arc::new(ShaderSchema {
+                    name: Some(schema.into()),
+                    params: vec![ParamSchema {
+                        kind: "texture".into(), name: Some("DiffuseTex".into()), slot: Some(0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                textures: vec![Some(binding)],
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    };
+    let tex = |name: &str| Texture {
+        name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+    };
+    let mut maps = [tex("glass_tex"), tex("lamp_tex")];
+    let mut report = ConversionReport::default();
+    resolve_material_colours(
+        &[
+            material("standard_vehicle_glass", "glass_tex"),
+            material("standard_vehicle_emissive_layer", "lamp_tex"),
+        ],
+        &mut maps, &mut report);
+    assert_eq!(maps[0].dxgi_format, 87, "glass texture must stay linear");
+    assert_eq!(maps[1].dxgi_format, 91, "lamp texture is relabelled to sRGB");
+    assert!(!report.items.iter().any(|i| i.message.contains("glass_tex")));
+}
+
 #[test]
 fn choose_texture_prefers_the_model_ytd_then_area() {
     let tex = |w: i64, h: i64| Texture {

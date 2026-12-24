@@ -1,12 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { CarFront, ChevronRight, FolderOpen, LoaderCircle, Search, X } from "lucide-react"
+import type { TFunction } from "i18next"
+import { useTranslation } from "react-i18next"
 import catalog from "./stock.json"
 
 type Model = typeof catalog[number]
 export const stockCategories=["", ...[...new Set(catalog.map(c=>c.category))].sort()].map(value=>({
-  value,label:value||"All categories",count:catalog.filter(c=>!value||c.category===value).length
+  value,count:catalog.filter(c=>!value||c.category===value).length
 }))
+export function stockCategoryLabel(t:TFunction, value:string){
+  return value ? t(`stock.categories.${value}` as never, { defaultValue: value }) : t("stock.allCategories")
+}
 const photos=new Map<string,Promise<Blob>>()
 
 function photo(key:string){
@@ -22,7 +27,8 @@ function photo(key:string){
   return request
 }
 
-function Picture({car,ready}:{car:Model;ready:boolean}){
+export function Picture({car,ready,compact=false}:{car:Model;ready:boolean;compact?:boolean}){
+  const { t } = useTranslation()
   const frame=useRef<HTMLSpanElement>(null)
   const [url,setUrl]=useState("")
   const [failed,setFailed]=useState(false)
@@ -51,13 +57,14 @@ function Picture({car,ready}:{car:Model;ready:boolean}){
   },[ready,car.key])
   return <span className="stockPicture" ref={frame}>
     {url?<img src={url} alt={car.title}/>:!car.key||failed||!ready?
-      <><CarFront size={40} strokeWidth={1.2}/>{car.key?"Photo unavailable":"No stock photo"}</>:
+      compact?<CarFront size={26} strokeWidth={1.4}/>:<><CarFront size={40} strokeWidth={1.2}/>{car.key?t("stock.photoUnavailable"):t("stock.noPhoto")}</>:
       <LoaderCircle className="spin" size={26}/>}
   </span>
 }
 
 type Props={category:string;setCategory:(value:string)=>void;motion:boolean;expand:(source:HTMLImageElement,dialog:HTMLDialogElement)=>void|(()=>void)}
 export function Stock({category,setCategory,motion,expand}:Props){
+  const { t } = useTranslation()
   const [ready,setReady]=useState(false)
   const [message,setMessage]=useState("")
   const [query,setQuery]=useState("")
@@ -86,14 +93,14 @@ export function Stock({category,setCategory,motion,expand}:Props){
     [c.make,c.title,c.model,c.category].join(" ").toLowerCase().includes(term))
   return <>
     <div className="bar stockBar">
-      <h2>Stock Vehicles <span>{cars.length}</span></h2>
-      <select aria-label="Vehicle category" value={category} onChange={e=>setCategory(e.target.value)}>
-        {stockCategories.map(({value,label})=><option key={value} value={value}>{label}</option>)}
+      <h2>{t("stock.title")} <span>{cars.length}</span></h2>
+      <select aria-label={t("stock.categoryAria")} value={category} onChange={e=>setCategory(e.target.value)}>
+        {stockCategories.map(({value})=><option key={value} value={value}>{stockCategoryLabel(t,value)}</option>)}
       </select>
-      <label><Search size={18}/><input aria-label="Search stock vehicles" placeholder="Search vehicles..." value={query} onChange={e=>setQuery(e.target.value)}/></label>
+      <label><Search size={18}/><input aria-label={t("stock.searchAria")} placeholder={t("stock.searchPlaceholder")} value={query} onChange={e=>setQuery(e.target.value)}/></label>
     </div>
-    {message&&<div role="alert">{message}<button onClick={()=>connect(true)}><FolderOpen size={18}/>Choose game folder</button></div>}
-    {!cars.length&&<p>No stock vehicles match your search.</p>}
+    {message&&<div role="alert">{message}<button onClick={()=>connect(true)}><FolderOpen size={18}/>{t("stock.chooseGameFolder")}</button></div>}
+    {!cars.length&&<p>{t("stock.noMatch")}</p>}
     <div className="grid stockGrid">{cars.map(c=>
       <button className="card" key={c.model} onClick={e=>{
         origin.current=e.currentTarget.querySelector("img")
@@ -102,15 +109,15 @@ export function Stock({category,setCategory,motion,expand}:Props){
         <Picture car={c} ready={ready}/>
         <span className="info">
           <strong>{[c.make,c.title].filter(Boolean).join(" ")}</strong><ChevronRight size={18}/>
-          <small>{c.category}<em/>{c.model}</small>
+          <small>{stockCategoryLabel(t,c.category)}<em/>{c.model}</small>
         </span>
       </button>)}</div>
     <dialog className="details stockDetails" ref={dialog} aria-label={selected?.title} onClose={()=>select(undefined)}>
       {selected&&<article>
-        <button className="close" aria-label="Close" onClick={()=>select(undefined)}><X/></button>
+        <button className="close" aria-label={t("common.close")} onClick={()=>select(undefined)}><X/></button>
         <div className="vehicleTitle"><h2>{selected.title}</h2></div>
         <div className="stage"><Picture car={selected} ready={ready}/></div>
-        <dl>{[["Manufacturer",selected.make||"Unknown"],["Category",selected.category],["Spawn name",selected.model]].map(([label,value])=>
+        <dl>{[[t("stock.manufacturer"),selected.make||t("common.unknown")],[t("stock.category"),stockCategoryLabel(t,selected.category)],[t("stock.spawnName"),selected.model]].map(([label,value])=>
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       </article>}
     </dialog>

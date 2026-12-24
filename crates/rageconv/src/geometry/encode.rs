@@ -2,6 +2,7 @@
 //!
 //! `EncodedGeometry` is shared with the writer (gta6::synth) and owned by the lead; the geometry port adds
 //! `encode_geometry` and helpers.
+use crate::ir::Geometry;
 use crate::pyobj;
 use crate::value::{Dict, NdArray, Value};
 
@@ -35,6 +36,33 @@ impl EncodedGeometry {
     pub fn meshlet_words(&self) -> usize {
         self.meshlet_block.len() / 4
     }
+    /// Joints are stored per vertex (slot 8), not once for the whole geometry.
+    pub fn joint_stream(&self) -> bool {
+        self.layout.get_key(&Value::Int(8)).is_some()
+    }
+    /// Every meshlet start fits its 16-bit field.
+    pub fn starts_fit(&self) -> bool {
+        self.triangle_count.max(self.vertex_list_length) as usize <= M::MAX_START
+    }
+}
+
+/// Encodes a geometry, halving its triangle list until every piece passes [`EncodedGeometry::starts_fit`].
+pub fn encode_in_pieces<T>(
+    g: Geometry,
+    encode: &mut dyn FnMut(&Geometry) -> Result<T, String>,
+    encoded: fn(&T) -> &EncodedGeometry,
+) -> Result<Vec<(Geometry, T)>, String> {
+    let whole = encode(&g)?;
+    let count = g.indices.shape.first().copied().unwrap_or(0);
+    if encoded(&whole).starts_fit() || count < 2 {
+        return Ok(vec![(g, whole)]);
+    }
+    let mut out = vec![];
+    for first in [true, false] {
+        let mask: Vec<bool> = (0..count).map(|t| (t < count / 2) == first).collect();
+        out.extend(encode_in_pieces(crate::gta6::lamp_lenses::_subset(&g, &mask), encode, encoded)?);
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------- behaviour
@@ -370,7 +398,41 @@ mod tests {
             assert_eq!(block.head >> 16, upper);
             assert_eq!(block.per_meshlet.unwrap(), vec![bone as u16]);
         }
+        assert!(!encode(4).unwrap().joint_stream());
+        let mixed = VertexData {
+            blend_indices: Some(NdArray::from_u16(vec![3, 1], &[4, 4, 5])),
+            blend_weights: Some(NdArray::from_u8(vec![3, 1], &[255; 3])),
+            ..vd.clone()
+        };
+        assert!(encode_geometry(&mixed, &indices, &EncodeOptions::default()).unwrap().joint_stream());
         assert!(encode(-1).is_err());
         assert!(encode(4096).is_err());
+    }
+
+    /// A start past 65,535 wraps to zero, and the game then draws another panel's triangles.
+    #[test]
+    fn oversized_geometry_becomes_pieces_with_the_same_triangles() {
+        const VERTICES: usize = 400;
+        const TRIANGLES: usize = 70_000;
+        let positions: Vec<f32> = (0..VERTICES).flat_map(|v| [(v % 20) as f32, (v / 20) as f32, (v * v % 7) as f32]).collect();
+        let faces: Vec<u32> = (0..TRIANGLES).flat_map(|t| [t, t + 1, t + 2].map(|v| (v % VERTICES) as u32)).collect();
+        let g = Geometry {
+            vertices: VertexData { positions: NdArray::from_f32(vec![VERTICES, 3], &positions), ..Default::default() },
+            indices: NdArray::from_u32(vec![TRIANGLES, 3], &faces),
+            shader_index: 4,
+            ..Default::default()
+        };
+        let corners = |g: &Geometry| -> Vec<[f32; 3]> {
+            let p = rows_f32::<3>(&g.vertices.positions);
+            (0..g.indices.size()).map(|i| p[g.indices.get_int(i) as usize]).collect()
+        };
+        let mut encode = |g: &Geometry| encode_geometry(&g.vertices, &g.indices, &EncodeOptions::default());
+        assert!(!encode(&g).unwrap().starts_fit());
+
+        let pieces = encode_in_pieces(g.clone(), &mut encode, |e| e).unwrap();
+
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().all(|(p, e)| e.starts_fit() && p.shader_index == 4));
+        assert_eq!(pieces.iter().flat_map(|(p, _)| corners(p)).collect::<Vec<_>>(), corners(&g));
     }
 }
