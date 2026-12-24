@@ -96,8 +96,8 @@ impl Front {
     }
 }
 
-/// Replaces the texture coordinates of switched lamps, separately for every joint.
-pub(super) fn lay_pattern(g: Geometry) -> Geometry {
+/// Lay out the native glow on UV1. Only the stock reflector needs new diffuse coordinates.
+pub(super) fn lay_pattern(g: Geometry, keep_diffuse: bool) -> Geometry {
     let pos = rows3_f32(&g.vertices.positions);
     let (slots, _) = dominant(&g.vertices);
     let faces = tris(&g.indices);
@@ -114,11 +114,13 @@ pub(super) fn lay_pattern(g: Geometry) -> Geometry {
         .iter()
         .flat_map(|f| {
             let front = &fronts[&slots[f[0]]];
-            let facing = front.faces_viewer(&f.map(|i| pos[i]));
+            let facing = !keep_diffuse && front.faces_viewer(&f.map(|i| pos[i]));
             f.map(|i| {
                 *copies.entry((i, facing)).or_insert_with(|| {
                     order.push(i);
-                    first.extend(front.place(pos[i], if facing { &PATTERN } else { &PLAIN }));
+                    if !keep_diffuse {
+                        first.extend(front.place(pos[i], if facing { &PATTERN } else { &PLAIN }));
+                    }
                     second.extend(front.place(pos[i], &SECOND));
                     order.len() as u32 - 1
                 })
@@ -127,7 +129,11 @@ pub(super) fn lay_pattern(g: Geometry) -> Geometry {
         .collect();
     let mut g = g;
     g.vertices = permute_vertexdata(&g.vertices, &order);
-    g.vertices.uvs = [first, second].map(|uv| Some(NdArray::from_f32(vec![order.len(), 2], &uv))).into();
+    g.vertices.uvs.resize(2, None);
+    if !keep_diffuse {
+        g.vertices.uvs[0] = Some(NdArray::from_f32(vec![order.len(), 2], &first));
+    }
+    g.vertices.uvs[1] = Some(NdArray::from_f32(vec![order.len(), 2], &second));
     // They follow the texture coordinates and are derived again later.
     g.vertices.tangents = None;
     g.vertices.extra_tangents = Default::default();
@@ -139,6 +145,10 @@ pub(super) fn lay_pattern(g: Geometry) -> Geometry {
 mod tests {
     use super::*;
     use crate::ir::VertexData;
+
+    fn lay_pattern(g: Geometry) -> Geometry {
+        super::lay_pattern(g, false)
+    }
 
     /// Quads with shared corners: (joint, corners).
     fn lamps(quads: &[(u8, [Vec3; 4])]) -> Geometry {
