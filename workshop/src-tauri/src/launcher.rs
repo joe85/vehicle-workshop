@@ -14,7 +14,27 @@ pub mod vehicle_limit;
 mod vehicle_labels;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
-pub const DARNER_EXE: &str = "darner.exe";
+const RUNNERS: &[&str] = &["vodka.exe", SUSPECT_EXE, "darner.exe"];
+const LARP_RUNNERS: &[&str] = &["larp.exe", "larp-znver5.exe"];
+
+pub(super) fn valid_runner(folder: &Path) -> bool {
+    folder.is_absolute()
+        && RUNNERS.iter().chain(LARP_RUNNERS).any(|exe| folder.join(exe).is_file())
+}
+
+// LarpMoreBetter has a separate launcher. VISE and its stream live beside the game runtime.
+pub(super) fn runner_folder(folder: &Path) -> Option<PathBuf> {
+    if !folder.is_absolute() {
+        return None;
+    }
+    if folder.join("larp-launcher.exe").is_file() {
+        let bin = folder.join("bin");
+        if LARP_RUNNERS.iter().any(|exe| bin.join(exe).is_file()) {
+            return Some(bin);
+        }
+    }
+    valid_runner(folder).then(|| folder.to_owned())
+}
 
 fn invalid(msg: &str) -> Error {
     Error::new(ErrorKind::InvalidData, msg)
@@ -79,6 +99,9 @@ fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
         return Err(invalid("VODKA runner missing."));
     }
     let runner = exe.parent().ok_or_else(|| invalid("Invalid runner path"))?;
+    if exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("larp-launcher.exe")) {
+        return runner_folder(runner).ok_or_else(|| invalid("LarpMoreBetter runtime missing."));
+    }
     Ok(runner.to_owned())
 }
 pub fn vehicles(runner: &Path) -> io::Result<PathBuf> {
@@ -321,8 +344,7 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
 }
 #[cfg(any(windows, test))]
 fn runner_process(name: &str) -> bool {
-    ["vodka.exe", SUSPECT_EXE, DARNER_EXE]
-        .iter()
+    RUNNERS.iter().chain(LARP_RUNNERS)
         .any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
@@ -447,11 +469,13 @@ mod tests {
 
     #[test]
     fn only_game_runners_block_installation() {
-        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe"] {
+        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE"] {
             assert!(runner_process(name), "{name}");
         }
         for name in [
             "vodka-launcher.exe",
+            "larp-launcher.exe",
+            "larp-helper.exe",
             "VIctory-Suspect-Launcher.exe",
             "victory-suspect-helper.exe",
         ] {
