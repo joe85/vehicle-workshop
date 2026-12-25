@@ -164,6 +164,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     }
     copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
+    if info.get("native_engine_files").is_some() {
+        return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+    }
     let names = info["addons"]
         .as_array()
         .filter(|a| !a.is_empty())
@@ -265,11 +268,14 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 return Err(invalid("Incomplete package"));
             }
         }
-        for prefix in ["rim", "tyre"] {
+        // The converter's names for a car's own wheels (`stems` in its package/wheels.rs).
+        for stem in [
+            format!("rim_{name}"),
+            format!("tyre_{name}"),
+            format!("rim_{name}_rear"),
+        ] {
             for suffix in ["", "_mid", "_hi"] {
-                let file = rel
-                    .join("addon")
-                    .join(format!("{prefix}_{name}{suffix}.zdr"));
+                let file = rel.join("addon").join(format!("{stem}{suffix}.zdr"));
                 if src.join(&file).try_exists()? {
                     if mods.join(&file).to_string_lossy().len() > 250 {
                         return Err(invalid("VISE path too long"));
@@ -511,6 +517,12 @@ mod tests {
             ini.push_str(&format!("demo{suffix}={sum}\n"));
         }
         fs::write(model.join("rvr-package.ini"), ini).unwrap();
+        let wheels = ["rim_demo", "tyre_demo", "rim_demo_rear"]
+            .into_iter()
+            .flat_map(|stem| ["", "_mid", "_hi"].map(|suffix| format!("addon/{stem}{suffix}.zdr")));
+        for file in wheels.clone() {
+            fs::write(model.join(file), b"wheel").unwrap();
+        }
         fs::write(model.join("addon/demo.zft"), b"bad").unwrap();
         assert!(publish(&src, &root)
             .unwrap_err()
@@ -527,6 +539,9 @@ mod tests {
             assert_eq!(fs::read(temp.path().join("runner/mods").join(file)).unwrap(), b"demo");
         }
         assert!(root.join("demo/addon/demo.zft").is_file());
+        for file in wheels {
+            assert!(root.join("demo").join(&file).is_file(), "{file}");
+        }
         assert!(root
             .parent()
             .unwrap()

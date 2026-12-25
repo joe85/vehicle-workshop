@@ -1,0 +1,33 @@
+.engineAudio{flex:1;min-height:0;overflow:auto;padding:22px clamp(18px,3vw,48px);background:#141416}
+.audioContent{max-width:1200px;margin:0 auto}
+.engineAudio h2,.engineAudio h3,.engineAudio p{margin:0}
+.engineAudio h2{font-size:22px}
+.engineAudio p{font-size:14px;color:#b9b9c1;margin-top:6px}
+.audioEmpty{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.audioEmpty svg{color:var(--amber);margin-bottom:14px}
+.audioBar,.audioBar label,.audioClip,.clipDetails>div{display:flex;align-items:center}
+.audioBar{gap:18px;flex-wrap:wrap;justify-content:flex-end}
+.audioBar>div{margin-right:auto}
+.audioBar button{border:1px solid var(--border);padding:8px 12px;font-size:14px}
+.audioBar button[aria-pressed=true]{color:var(--amber);border-color:#865d2c;background:#322719}
+.audioBar label{gap:8px;color:#c8c8ce}
+.engineAudio input[type=range]{accent-color:var(--amber);cursor:pointer;margin:0;padding:0}
+.audioBar input{width:96px}
+.engineAudio .audioNotice{color:var(--amber);margin-top:16px}
+.audioColumns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:24px}
+.audioColumns h3{font-size:17px;margin-bottom:12px}
+.audioClip{border:1px solid var(--border);border-radius:10px;padding:16px;gap:16px;background:#1d1d21;margin-bottom:12px}
+.audioClip.selected{background:linear-gradient(110deg,#30261b,#201f20);border-color:#a5753d}
+.audioClip button{width:40px;height:40px;flex:none;border-radius:50%;background:#343438;color:#fff}
+.audioClip button:hover,.audioClip.selected button{color:#21180d;background:var(--amber)}
+.clipDetails{flex:1;min-width:0;position:relative}
+.clipDetails>div:first-child{gap:10px;font-size:15px}
+.clipDetails small,.clipDetails span{font-size:13px;color:#b9b9c1}
+.clipDetails span{margin-left:auto;font-variant-numeric:tabular-nums}
+.audioWave{height:clamp(30px,5vh,56px);gap:2px;margin-top:10px}
+.audioWave i{background:#81818b;border-radius:2px;flex:1}
+.audioWave i.played{background:var(--amber)}
+.clipDetails input{position:absolute;inset:auto 0 0;width:100%;height:clamp(30px,5vh,56px);opacity:0}
+.clipDetails:focus-within .audioWave{outline:2px solid var(--amber);outline-offset:3px}
+@media(max-height:760px){.engineAudio{padding-block:12px}.audioColumns{margin-top:14px}.audioClip{padding:10px;margin-bottom:8px}}
+@media(max-width:960px){.audioColumns{gap:12px}.audioClip{gap:10px}.clipDetails small{display:none}}

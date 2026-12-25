@@ -23,7 +23,7 @@ pub(super) fn plain(p: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn dir(p: &Path) -> Result<()> {
+pub(super) fn dir(p: &Path) -> Result<()> {
     if !p.try_exists()? {
         fs::create_dir(p)?
     }
@@ -309,6 +309,7 @@ fn generate(
     }
     // Each flush relocates growing tables and leaves their old space in
     // the image. Serialize once, after every vehicle has updated the blocks.
+    native_audio::generate(vi, stage, &mut d, models, dirs, &mut report)?;
     d.flush();
     if !models.is_empty() {
         let serialized = Doc::new(std::mem::take(&mut d.data), 68, 0)?;
@@ -344,9 +345,9 @@ fn stage_donor_wheels(
     moves: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<()> {
     let mut files = vec![package.join("rvr-wheels.txt")];
-    for kind in ["rim", "tyre"] {
+    for stem in wheels::stems(name) {
         for suffix in ["", "_mid", "_hi"] {
-            files.push(package.join("addon").join(format!("{kind}_{name}{suffix}.zdr")));
+            files.push(package.join("addon").join(format!("{stem}{suffix}.zdr")));
         }
     }
     for file in files {
@@ -457,7 +458,7 @@ fn stamp_with(
         let p = f?.path();
         if matches!(
             p.extension().and_then(|s| s.to_str()),
-            Some("yft" | "ytd" | "meta")
+            Some("yft" | "ytd" | "meta" | "awc" | "rel")
         ) {
             plain(&p)?;
             files.push(p)
@@ -465,6 +466,9 @@ fn stamp_with(
     }
     files.sort();
     let mut hash = Sha256::new();
+    if native_audio::enabled() && files.iter().any(|p| p.extension().is_some_and(|s| s == "awc")) {
+        hash.update(b"native-engine-v2");
+    }
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -629,6 +633,7 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels)?;
+    native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
@@ -938,6 +943,7 @@ pub fn change(
             moves.push((next, path));
         }
     }
+    native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
@@ -1110,17 +1116,23 @@ mod tests {
         fs::create_dir_all(parked.join("addon"))?;
         fs::create_dir(&stage)?;
         fs::write(parked.join("rvr-wheels.txt"), b"legacy")?;
-        for file in ["rim_demo.zdr", "tyre_demo_hi.zdr", "rim_other.zdr", "demo.zft"] {
+        for file in [
+            "rim_demo.zdr",
+            "rim_demo_rear_mid.zdr",
+            "tyre_demo_hi.zdr",
+            "rim_other.zdr",
+            "demo.zft",
+        ] {
             fs::write(parked.join("addon").join(file), b"test")?;
         }
         let mut moves = Vec::new();
         stage_donor_wheels(&parked, "demo", &stage, &mut moves)?;
-        assert_eq!(moves.len(), 3);
+        assert_eq!(moves.len(), 4);
         moves.push((parked.clone(), active.clone()));
         moves.push((tmp.path().join("missing"), tmp.path().join("unused")));
         assert!(publish(&moves).is_err());
         assert!(parked.join("rvr-wheels.txt").is_file());
-        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 4);
+        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 5);
         moves.pop();
         publish(&moves)?;
         assert!(!active.join("rvr-wheels.txt").exists());

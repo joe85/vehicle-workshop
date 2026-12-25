@@ -6,7 +6,11 @@ pub fn py_lower(s: &str) -> String {
 }
 
 pub fn joaat_bytes(s: &[u8]) -> u32 {
-    let mut h: u32 = 0;
+    joaat_bytes_seeded(s, 0)
+}
+
+/// Continue a name hash from the accumulator of a shared path prefix.
+pub fn joaat_bytes_seeded(s: &[u8], mut h: u32) -> u32 {
     for &b in s {
         h = h.wrapping_add(b as u32);
         h = h.wrapping_add(h << 10);

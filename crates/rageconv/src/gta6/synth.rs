@@ -1920,6 +1920,7 @@ impl<'r> Gta6Synthesizer<'r> {
         let dr = self.drawable(&frag.drawable, &dname, physical,None)?;
         let frag_name = frag.name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| dname.replace(".#ft", ""));
         let (mut arch, mut groups, mut children) = (None, None, None);
+        let mut root_groups = 0;
         if let Some(fb) = &frag.bound {
             let bn = self.bound(fb, &format!("{name}/bound"))?;
             let ga = match frag.archetype.get("gta6") {
@@ -1970,6 +1971,8 @@ impl<'r> Gta6Synthesizer<'r> {
                     }
                 };
                 set_default(&mut x, "parent", Value::Int(if gp.parent_index < 0 { 0xFFFF } else { gp.parent_index as i128 }));
+                // The game reads a parent for every group after these.
+                root_groups += i128::from(get_int(&x, "parent", 0xFFFF) == 0xFFFF);
                 let ci = gp.child_index as i128;
                 let ce = ci + gp.child_count as i128;
                 set_default(&mut x, "child_ends", Value::List([ci, ce, ci, ce].map(Value::Int).to_vec()));
@@ -2080,7 +2083,7 @@ impl<'r> Gta6Synthesizer<'r> {
             ("groups", ropt(groups)),
             ("children", rd(children, COOKIE as i64)),
             ("child_set_count", FV::Int(1)),
-            ("root_group_count", FV::Int(if physical { 1 } else { 0 })),
+            ("root_group_count", FV::Int(root_groups)),
             ("group_count", FV::Int(if physical { frag.groups.len() as i128 } else { 0 })),
             ("child_count", FV::Int(if physical { frag.children.len() as i128 } else { 0 })),
             ("bone_bounds", ropt(bone_bounds)),

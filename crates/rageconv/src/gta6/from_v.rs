@@ -416,6 +416,7 @@ pub struct PrepareOptions {
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
+    pub tyres: Option<crate::convert::wheels::TyreFit>,
     pub motorcycle: bool,
     pub door_hinges: bool,
     pub recover_physics: bool,
@@ -808,7 +809,10 @@ struct Rigged<'a> {
 impl<'a> Rigged<'a> {
     fn new(source: &'a Fragment, report: &mut ConversionReport, o: &PrepareOptions) -> Result<Self, String> {
         let mut body = Cow::Borrowed(source);
-        if let Some(quartered) = super::window_collision::quarter_windows(source) {
+        if let Some(rooted) = super::recovery::chassis::under_chassis(source, report) {
+            body = Cow::Owned(rooted);
+        }
+        if let Some(quartered) = super::window_collision::quarter_windows(&body) {
             report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
             body = Cow::Owned(quartered);
         }
@@ -1087,6 +1091,9 @@ pub(crate) fn prepare_level(
             windowed = crate::gta6::window_collision::window_collisions(src0, report)?;
             if o.recover_physics && !o.tank {
                 super::recovery::align_crossed_wheels(&mut windowed, &sk5, report)?;
+            }
+            if let Some(fit) = o.tyres {
+                super::recovery::fit_tyres(&mut windowed, &sk5, fit, report);
             }
             if o.door_hinges && !o.tank {
                 super::recovery::hinges(&mut windowed, &sk5, report)?;
