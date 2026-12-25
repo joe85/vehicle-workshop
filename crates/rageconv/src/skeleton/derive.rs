@@ -1646,6 +1646,41 @@ fn py_str_opt(s: &Option<String>) -> String {
     s.clone().unwrap_or_else(|| "None".into())
 }
 
+/// Exported rigs sometimes bake a few ppm of scaling into a bone's rotation
+/// quaternion or scale. The pipeline assumes rigid locals (see `local`): unit
+/// quaternions and near-unit scale. Snap both before planning so the derived
+/// worlds and the reparenting round trip agree to f32 precision.
+fn rigid_source(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Skeleton {
+    let mut out = src.clone();
+    for b in &mut out.bones {
+        let mut changed = false;
+        let q: [f64; 4] = [0, 1, 2, 3].map(|i| b.rotation.get_f64(i));
+        let n = la::norm4(q);
+        // f32 unit quaternions stay within ~1e-7 of unit length.
+        if n.is_finite() && n > 0.0 && (n - 1.0).abs() > 1e-6 {
+            b.rotation = NdArray::from_f32(vec![4], &q.map(|x| (x / n) as f32));
+            changed = true;
+        }
+        let s = [0, 1, 2].map(|i| b.scale.get_f64(i));
+        // `local` accepts rotation scaling up to 1e-4 as rigid; so does this.
+        // The pivot helpers preserve authored wheel/hub scale, so leave those.
+        let wheel_or_hub = {
+            let n = b.name.to_ascii_lowercase();
+            n.starts_with("wheel_") || n.starts_with("hub_")
+        };
+        if !wheel_or_hub && s.iter().all(|x| (x - 1.0).abs() <= 1e-4) && s.iter().any(|&x| x != 1.0) {
+            b.scale = NdArray::from_f32(vec![3], &[1.0; 3]);
+            changed = true;
+        }
+        if changed {
+            add_report(report, "approximation", format!(
+                "bone {}: normalized a non-rigid local transform (source rotation/scale not unit)",
+                b.name));
+        }
+    }
+    out
+}
+
 /// New ir::Skeleton: source bones keep their indices; derived bones are appended in dependency order.
 pub fn apply_plan(src: &Skeleton, plan: &DerivationPlan) -> Result<Skeleton, String> {
     if plan.bones.is_empty() {
@@ -1855,6 +1890,7 @@ pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable
                        -> Result<(Skeleton, DerivationPlan), String> {
     let mut src = src.clone();
     if mode == "native" {
+        src = rigid_source(&src, &mut report);
         src = repair_hubs(&src, &mut report)?;
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
@@ -2222,6 +2258,39 @@ mod axle_tests {
         assert_eq!(moving.bones[1].parent, 4);
         rig.bones.push(bone("trim", 2, [0.; 3]));
         assert_eq!(window_door(&rig.bones, 3), None);
+    }
+
+    // Exported rigs bake a few ppm of scale into the rotation, which the
+    // reparenting world check used to reject ("derivation moved source bone").
+    #[test]
+    fn non_rigid_source_transform_is_normalized_before_reparenting() {
+        let bone = |name: &str, parent, t: [f32; 3], q: [f32; 4], s: f32| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[s; 3]),
+            rotation: NdArray::from_f32(vec![4], &q),
+            ..Default::default()
+        };
+        let rig = Skeleton {
+            bones: vec![
+                bone("chassis", -1, [0.; 3], [0., 0., 0., 1.], 1.),
+                bone("door_dside_f", 0, [-0.8670919, 0.8981705, -0.08921668], [0., 0., 0., 1.], 1.),
+                bone("window_lf", 1, [0.16022055, -0.5999255, 0.5699054],
+                     [0.49999776, -0.49999765, -0.49999776, 0.50000244], 0.99999237),
+            ],
+            ..Default::default()
+        };
+        let before = worlds_any(&rigid_source(&rig, &mut None).bones).unwrap();
+        let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        assert_eq!(out.bones[2].parent, 3);
+        assert_eq!(out.bones[3].name, "window_lf_mover");
+        assert!(la::isclose(la::norm4([0, 1, 2, 3].map(|i| out.bones[2].rotation.get_f64(i))), 1.0, 1e-6));
+        assert_eq!(out.bones[2].scale.as_f64_vec(), [1.0, 1.0, 1.0]);
+        let after = worlds_any(&out.bones).unwrap();
+        for r in 0..4 {
+            for c in 0..4 {
+                assert!((before[2][r][c] - after[2][r][c]).abs() < 1e-5);
+            }
+        }
     }
 }
 

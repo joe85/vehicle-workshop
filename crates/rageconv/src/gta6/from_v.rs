@@ -446,6 +446,8 @@ pub struct PrepareOptions {
     pub finish_namespace: Option<String>,
     pub preserve_skin: bool,
     pub alpha_badges: bool,
+    /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
+    pub extra_shader_records: Vec<crate::materials::shadergroup::ShaderRecord>,
 }
 
 /// `rgb / 255` to linear (sRGB EOTF), as numpy computes it.
@@ -1429,11 +1431,14 @@ pub fn materials_and_geometry(
     let nb = bones.len() as i64;
     // ---- materials
     let names = crate::materials::database::load_names()?;
-    let sg = crate::materials::shadergroup::gta5_fragment_shader_group(
+    let mut sg = crate::materials::shadergroup::gta5_fragment_shader_group(
         &g5.rsc.r#virtual,
         &g5.rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
+    // Attached shells keep their parsed shaders in `d5.shaders` after the base entries; the raw
+    // records must follow in the same order for `index` to address both lists alike.
+    sg.shaders.extend(o.extra_shader_records.iter().cloned());
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
     let mut livery_uv = HashSet::new();
