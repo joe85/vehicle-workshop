@@ -605,12 +605,12 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             }
             d.blocks[bi].1[pos..pos + size].copy_from_slice(&row)
         }
-        if size == 144 && measures.is_some() {
+        if let (144, Some(measures)) = (size, measures) {
             let mut ids = d.ids(&group, 40);
             ids.extend(assigned.into_iter().flatten());
             d.replace(&mut group, 40, 0x4a, 4, 4, &pack(ids));
             d.blocks[gb].1[go..go + 208].copy_from_slice(&group);
-            fit(d, name, measurements(measures.unwrap())?)?
+            fit(d, name, measurements(measures)?)?
         }
     }
     if count == 0 {
