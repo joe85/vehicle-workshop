@@ -7,6 +7,7 @@ mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
 mod install;
+mod native_audio;
 pub(crate) mod plate;
 mod lights;
 mod vehicle;
@@ -83,6 +84,11 @@ fn register(
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [action, path, rest @ ..] = args {
+        if action == "audio" && rest.len() <= 1 {
+            return native_audio::preview(Path::new(path), rest.first().map(String::as_str));
+        }
+    }
     if let [action, path] = args {
         if action == "identifier" {
             let src = Path::new(path);

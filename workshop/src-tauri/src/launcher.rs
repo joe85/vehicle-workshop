@@ -164,6 +164,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     }
     copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
+    if info.get("native_engine_files").is_some() {
+        return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+    }
     let names = info["addons"]
         .as_array()
         .filter(|a| !a.is_empty())
