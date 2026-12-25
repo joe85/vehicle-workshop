@@ -76,7 +76,7 @@ impl Graph {
     }
 }
 /// Slots of a car's own wheel parts, in the order of `stems`: "rims", "tyres" and "rims_rear".
-const SLOTS: [u32; 3] = [0x5fbd8e4d, 0x85be39be, 0xcd3c05e8];
+pub(super) const SLOTS: [u32; 3] = [0x5fbd8e4d, 0x85be39be, 0xcd3c05e8];
 /// Index of the rear rim in `SLOTS`. The game mounts a rim on all wheels, and a rear rim replaces it on the rear ones.
 const REAR_RIM: usize = 2;
 /// The other slots for the wheels of one axle: "rims_front", "tyres_front" and "tyres_rear".
