@@ -113,13 +113,16 @@ fn valid_axles(axles: Axles) -> bool {
         .all(|&[r, w]| (0.15..=1.).contains(&r) && (0.06..=r * 1.6).contains(&w))
 }
 
-/// The game draws a tyre this much wider than the wheel width that it is given, because its sidewalls bulge.
-/// Measured in the game on converted cars with different widths. Stock cars allow for it in their own numbers.
-const TYRE_BULGE: f64 = 1.1;
+/// Width of the game's own rim model. The game scales its wheel models so that this width becomes the width of the
+/// wheel.
+const RIM_MODEL_WIDTH: f64 = 0.5;
+/// Width of the game's tyre model for cars. Its sidewalls bulge out past the rim, so a tyre is drawn wider than its
+/// wheel. Stock cars allow for it: their wheels have the nominal width of the tyre.
+const TYRE_MODEL_WIDTH: f64 = 0.5444;
 
 /// Wheel width that makes the game draw a tyre one metre wide, times the user's own scale.
 pub(super) fn nominal_scale() -> f64 {
-    width_scale() / TYRE_BULGE
+    width_scale() * RIM_MODEL_WIDTH / TYRE_MODEL_WIDTH
 }
 
 pub(super) fn width_scale() -> f64 {

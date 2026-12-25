@@ -1067,3 +1067,22 @@ fn solid_textures_are_one_bc1_block() {
     assert_eq!(&white.mips[0][..2], &0xFFFFu16.to_le_bytes());
     assert_eq!(white.key64, Some(h("car_gta5/white")));
 }
+
+#[test]
+#[ignore = "requires WORKSHOP_REFERENCE_DIR, reads only stock wheels"]
+fn tyres_are_as_wide_as_the_stock_model_draws_them() -> Result<()> {
+    let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+    let width = |template: &str, k: usize| -> Result<f64> {
+        let mesh = reference(&vi, template, k)?.mesh;
+        let (lo, hi) = profile(&mesh)
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &(x, _)| {
+                (lo.min(x), hi.max(x))
+            });
+        Ok(f64::from(hi - lo))
+    };
+    let [rim, tyre] = [width("rim_muscle_030", 0)?, width("tyre_track_002", TYRE)?];
+    let drawn = wheels::nominal_scale() * tyre / rim;
+    assert!((drawn - wheels::width_scale()).abs() < 1e-3, "{drawn}");
+    Ok(())
+}
