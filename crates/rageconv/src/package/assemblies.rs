@@ -258,8 +258,10 @@ fn axle_sizes(
     };
     Some([size(0)?, size(1)?])
 }
-/// The levels of detail of the wheel model that serves all four wheels, and the size of the front and the rear model.
-fn parts(f: &Fragment) -> Result<(Vec<Split>, [Option<WheelSize>; 2])> {
+/// The levels of detail of the front and of the rear wheel model.
+type Models = [Option<Vec<Split>>; 2];
+/// Reads the wheel models of a car. Most cars have a single one, at the front.
+fn models(f: &Fragment) -> Result<Models> {
     let bones = &f.drawable.skeleton.as_ref().ok_or("No wheel rig")?.bones;
     if !["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
         .iter()
@@ -268,6 +270,7 @@ fn parts(f: &Fragment) -> Result<(Vec<Split>, [Option<WheelSize>; 2])> {
         return Err("Missing wheel pairs".into());
     }
     let mut found = vec![];
+    let mut refused = None;
     for c in &f.children {
         let Some(draw) = &c.drawable else { continue };
         let Some(b) = bones.iter().find(|b| b.tag == c.bone_tag) else {
@@ -291,20 +294,53 @@ fn parts(f: &Fragment) -> Result<(Vec<Split>, [Option<WheelSize>; 2])> {
                 .and_then(|s| s.name.as_deref())
                 .is_some_and(|s| s.starts_with("vehicle_tire"))
         }) {
-            found.push((
-                key,
-                lods.into_iter().map(split).collect::<Result<Vec<_>>>()?,
-            ));
+            match lods.into_iter().map(split).collect::<Result<Vec<_>>>() {
+                Ok(lods) => found.push((key, lods)),
+                Err(e) => refused = Some(e),
+            }
         }
     }
-    let model = |wheel: &str| {
-        let (_, lods) = found.iter().find(|(key, _)| key == wheel)?;
-        Some(WheelSize::of(&lods[0]))
+    let mut take = |wheel: &str| {
+        let i = found.iter().position(|(key, _)| key == wheel)?;
+        Some(found.swap_remove(i).1)
     };
-    let models = LEFT_WHEELS.map(model);
-    found.sort_by_key(|(key, _)| key != LEFT_WHEELS[0]);
-    let (_, lods) = found.into_iter().next().ok_or("No reusable wheel")?;
-    Ok((lods, models))
+    let mut models = LEFT_WHEELS.map(&mut take);
+    if models.iter().all(Option::is_none) {
+        // A middle wheel can have the only model.
+        models[0] = found.pop().map(|(_, lods)| lods);
+    }
+    if models.iter().all(Option::is_none) {
+        return Err(refused.unwrap_or_else(|| "No reusable wheel".into()));
+    }
+    if let Some(e) = refused {
+        println!("workshop:Using one wheel design for all wheels ({e})");
+    }
+    Ok(models)
+}
+/// One wheel design of a car: its levels of detail in the near and in the far file, each with the file they are from.
+struct Design<'a> {
+    near: (&'a Fragment, &'a [Split]),
+    far: (&'a Fragment, &'a [Split]),
+}
+impl<'a> Design<'a> {
+    /// A design that only one of the files has serves every distance.
+    fn new([near, far]: [(&'a Fragment, &'a Models); 2], axle: usize) -> Option<Self> {
+        let lods =
+            |(file, models): (&'a Fragment, &'a Models)| Some((file, models[axle].as_deref()?));
+        let (near, far) = (lods(near), lods(far));
+        Some(Self {
+            near: near.or(far)?,
+            far: far.or(near)?,
+        })
+    }
+    fn size(&self) -> WheelSize {
+        WheelSize::of(&self.near.1[0])
+    }
+    /// How far the lip reaches out from the joint, as a share of the rim's radius.
+    fn lip(&self) -> f32 {
+        let wheel = &self.near.1[0];
+        lip_reach(wheel.parts[0].iter().map(|g| &g.vertices), wheel.radius) / wheel.radius
+    }
 }
 struct Reference {
     sk: Skeleton,
@@ -612,15 +648,17 @@ fn generate(
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
     let f = rageconv::gta5::read_yft(if hi.is_file() { &hi } else { &path })?.fragment;
-    let (high, models) = parts(&f)?;
+    let high = models(&f)?;
     let other = if hi.is_file() && path.is_file() {
         Some(rageconv::gta5::read_yft(path)?.fragment)
     } else {
         None
     };
     let low = other.as_ref().unwrap_or(&f);
-    let (lower, _) = parts(low)?;
+    let lower = models(low)?;
+    let designs = [0, 1].map(|axle| Design::new([(&f, &high), (low, &lower)], axle));
     let shapes = LEFT_WHEELS.map(|wheel| shape_size(low, wheel).or_else(|| shape_size(&f, wheel)));
+    let models = designs.each_ref().map(|d| d.as_ref().map(Design::size));
     let sizes = axle_sizes(models, shapes).ok_or("No reusable wheel")?;
     let mut textures: BTreeMap<_, _> =
         rageconv::textures::embedded::prepare_textures(paths, Some(name), None)?
@@ -634,44 +672,52 @@ fn generate(
     }
     let mut report = json!({"resources":{},"hashes":{}});
     let mut files = BTreeMap::new();
-    let first = &high[0];
+    let main = designs.iter().flatten().next().ok_or("No reusable wheel")?;
+    let first = &main.near.1[0];
     let tyre_widths = sizes.map(|s| centred_width(s.tyre));
     let refs = if first.outer / (2. * first.radius) > 0.765 {
         ["rim_truck_003", "tyre_truck_001"]
     } else {
         ["rim_muscle_030", "tyre_track_002"]
     };
-    for (k, template) in refs.into_iter().enumerate() {
+    let stems = wheels::stems(name);
+    let mut pieces = vec![(0, main), (TYRE, main)];
+    // The front design would also cover the rear wheels.
+    if let [Some(_), Some(rear)] = &designs {
+        pieces.push((0, rear));
+    }
+    for ((k, design), stem) in pieces.into_iter().zip(&stems) {
+        let template = refs[k];
         let reference = reference(vi, template, k)?;
-        let stem = format!("{}_{name}", ["rim", "tyre"][k]);
-        report["resources"][&stem]["reference"] = json!(template);
+        report["resources"][stem]["reference"] = json!(template);
         // Always draw the native tyre. Its shader sizes and layers the tyre from a four-bone
         // bead/tread rig and per-vertex masks (colours, UV1/UV2) that only fit the native tyre's profile.
         // Converted tyres copy them from the nearest native vertex and come out oversized, mis-textured
         // or hidden inside the rim. The fit still comes from the measured source wheel.
         if k == TYRE {
-            report["resources"][&stem][REFERENCE_DRAWABLE] = json!(true);
+            report["resources"][stem][REFERENCE_DRAWABLE] = json!(true);
         }
-        if k == 0 {
+        if *stem == stems[0] {
             // The game scales all of a rim, its depth too, with the radius of the wheel.
             let native = lip_reach([&reference.mesh], NATIVE_RIM_RADIUS) / NATIVE_RIM_RADIUS;
-            let own = lip_reach(first.parts[0].iter().map(|g| &g.vertices), first.radius);
-            let own = own / first.radius;
             let mut measurements: wheels::Measurements = Default::default();
-            for ((size, tyre), out) in sizes.iter().zip(tyre_widths).zip(&mut measurements) {
-                let wheel = tyre * scale;
+            for (axle, out) in measurements.iter_mut().enumerate() {
+                let size = &sizes[axle];
+                let own = designs[axle].as_ref().unwrap_or(main).lip();
+                let wheel = tyre_widths[axle] * scale;
                 let width = rim_width(wheel, size.radius, own, native);
                 if !(width > 0. && width < 2. * size.outer) {
                     return Err("Rim too far from its joint".into());
                 }
                 *out = [size.radius, size.outer, width, wheel]
             }
-            report["resources"][&stem]["measurements"] = json!(measurements)
+            report["resources"][stem]["measurements"] = json!(measurements)
         }
+        let ((near, high), (far, lower)) = (design.near, design.far);
         for (suffix, src, samples) in [
-            ("_hi", &f, &high[..1]),
-            ("_mid", low, &lower[..lower.len().min(2)]),
-            ("", low, &lower[lower.len() - 1..]),
+            ("_hi", near, &high[..1]),
+            ("_mid", far, &lower[..lower.len().min(2)]),
+            ("", far, &lower[lower.len() - 1..]),
         ] {
             let mut d = Drawable {
                 skeleton: Some(reference.sk.clone()),
@@ -956,6 +1002,37 @@ fn each_axle_gets_its_own_wheel_size() {
         Some([front; 2])
     );
     assert_eq!(axle_sizes([None; 2], shapes), None);
+}
+
+#[test]
+fn a_design_in_one_file_serves_every_distance() {
+    let model = |outer: f32| {
+        let parts = Default::default();
+        Some(vec![Split {
+            parts,
+            radius: 0.8 * outer,
+            outer,
+        }])
+    };
+    let file = Fragment::default();
+    let sizes = |near: Models, far: Models| {
+        [0, 1].map(|axle| {
+            let design = Design::new([(&file, &near), (&file, &far)], axle)?;
+            Some([design.near.1[0].outer, design.far.1[0].outer])
+        })
+    };
+    assert_eq!(
+        sizes([model(0.3), None], [model(0.31), None]),
+        [Some([0.3, 0.31]), None]
+    );
+    assert_eq!(
+        sizes([model(0.3), model(0.4)], [model(0.31), None]),
+        [Some([0.3, 0.31]), Some([0.4, 0.4])]
+    );
+    assert_eq!(
+        sizes([model(0.3), None], [model(0.31), model(0.41)]),
+        [Some([0.3, 0.31]), Some([0.41, 0.41])]
+    );
 }
 
 #[test]

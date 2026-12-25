@@ -75,7 +75,30 @@ impl Graph {
         self.roots.iter().map(|v| base + v).collect()
     }
 }
-const SLOTS: [u32; 2] = [0x5fbd8e4d, 0x85be39be];
+/// Slots of a car's own wheel parts, in the order of `stems`: "rims", "tyres" and "rims_rear".
+const SLOTS: [u32; 3] = [0x5fbd8e4d, 0x85be39be, 0xcd3c05e8];
+/// Index of the rear rim in `SLOTS`. The game mounts a rim on all wheels, and a rear rim replaces it on the rear ones.
+const REAR_RIM: usize = 2;
+/// The other slots for the wheels of one axle: "rims_front", "tyres_front" and "tyres_rear".
+const AXLE_SLOTS: [u32; 3] = [0xbb36e0ee, 0xa5fd0d42, 0xcdad26d9];
+
+/// Names of a car's own wheel parts. Only cars with a second wheel design have the last one, for the rear wheels.
+pub(super) fn stems(name: &str) -> [String; 3] {
+    [
+        format!("rim_{name}"),
+        format!("tyre_{name}"),
+        format!("rim_{name}_rear"),
+    ]
+}
+
+#[test]
+fn slots_are_the_games_own_names() {
+    assert_eq!(SLOTS, ["rims", "tyres", "rims_rear"].map(j));
+    assert_eq!(
+        AXLE_SLOTS,
+        ["rims_front", "tyres_front", "tyres_rear"].map(j)
+    );
+}
 
 // Diagnostic control. Keep both private archetypes, part IDs, choices and fit
 // identical while switching only the drawables requested at spawn.
@@ -412,14 +435,16 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         }
         let pos = (q(&cat, at + 8) - 0x50000000) as usize;
         for r in cat[pos..pos + u(&cat, at + 4) as usize].chunks_exact(72) {
-            if let Some(k) = SLOTS.iter().position(|&s| s == u(r, 12)) {
-                slots.insert(u(r, 8), k);
+            let slot = u(r, 12);
+            if SLOTS.contains(&slot) || AXLE_SLOTS.contains(&slot) {
+                slots.insert(u(r, 8), slot);
             }
         }
     }
-    let measures = manifest["resources"][format!("rim_{name}")].get("measurements");
+    let stems = stems(name);
+    let measures = manifest["resources"][&stems[0]].get("measurements");
     let mut refs = vec![];
-    let mut assigned = [0; 2];
+    let mut assigned = [None; SLOTS.len()];
     let taken: Vec<u8> = d
         .blocks
         .iter()
@@ -427,13 +452,19 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         .collect();
     let mut used = HashSet::new();
     let mut reference_parts = vec![];
-    for (k, kind) in ["rim", "tyre"].iter().enumerate() {
-        let stem = format!("{kind}_{name}");
-        let template = manifest["resources"][&stem]["reference"]
-            .as_str()
-            .ok_or("No wheel reference")?;
+    for (k, stem) in stems.iter().enumerate() {
+        let resource = &manifest["resources"][stem];
+        if k == REAR_RIM && resource.is_null() {
+            continue;
+        }
+        let template = resource["reference"].as_str().ok_or("No wheel reference")?;
+        let part_name = if k == REAR_RIM {
+            format!("{template}_rear")
+        } else {
+            template.to_string()
+        };
         let [a, b] = layouts
-            .get(template)
+            .get(&part_name)
             .ok_or("Unrecognized wheel reference")?;
         let arch = a.copy(d, &reg)[0];
         let lod = loc(q(&d.blocks[arch].1, 24)).0;
@@ -457,7 +488,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             set(&mut d.blocks[hashes].1, i * 8, h(&id));
         }
         let row = &mut d.blocks[arch].1;
-        set(row, 8, h(&stem));
+        set(row, 8, h(stem));
         for (axis, v) in bounds.into_iter().enumerate() {
             put(
                 row,
@@ -488,9 +519,9 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
                 .ok_or("Wheel ID conflict".into())
         };
         let private = fresh(u(&d.blocks[comp].1, 8))?;
-        let pid = fresh(j(template))?;
-        assigned[k] = if measures.is_some() {
-            let key = j(&stem);
+        let pid = fresh(j(&part_name))?;
+        let id = if measures.is_some() {
+            let key = j(stem);
             if slots.contains_key(&key)
                 || !used.insert(key)
                 || memchr::memmem::find(&taken, &key.to_le_bytes()).is_some()
@@ -501,17 +532,21 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         } else {
             pid
         };
+        assigned[k] = Some(id);
         let ids = loc(q(&d.blocks[part].1, 40)).0;
-        put(&mut d.blocks[part].1, 8, assigned[k]);
+        put(&mut d.blocks[part].1, 8, id);
         put(&mut d.blocks[ids].1, 0, private);
         put(&mut d.blocks[comp].1, 8, private);
-        let reference = native || reference_drawable(&manifest["resources"][&stem])?;
+        let reference = native || reference_drawable(resource)?;
         if reference && !native {
             reference_parts.push(stem.clone());
         }
-        bind_drawable(&mut d.blocks[comp].1, template, &stem, reference)?;
+        bind_drawable(&mut d.blocks[comp].1, template, stem, reference)?;
         refs.extend([arch as u64, comp as u64, part as u64])
     }
+    let [Some(rim), Some(tyre), rear] = assigned else {
+        return Err("Missing wheel part".into());
+    };
     let (gb, g) = d
         .rows(0x78814510, 208)
         .find(|(_, r)| q(r, 24) == h(name))
@@ -534,28 +569,23 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             .collect();
         for (bi, pos, mut row) in items {
             if size == 144 {
-                let mut ids = d.ids(&row, 32);
-                let mut seen = [0; 2];
-                for id in &mut ids {
-                    if let Some(&k) = slots.get(id) {
-                        *id = assigned[k];
-                        seen[k] += 1
-                    }
-                }
-                if !complete_pair(&mut ids, seen, assigned, measures.is_some())? {
+                let ids = d.ids(&row, 32);
+                let Some(ids) = own_wheels(ids, &slots, [rim, tyre], rear, measures.is_some())?
+                else {
                     continue;
-                }
+                };
                 d.replace(&mut row, 32, 0x4a, 4, 4, &pack(ids));
                 count += 1;
             } else if measures.is_some() {
                 let mut groups: Vec<u8> = d
                     .array(&row, 48, 64)
                     .chunks_exact(64)
-                    .filter(|g| !SLOTS.contains(&u(g, 0)))
+                    .filter(|g| !SLOTS.contains(&u(g, 0)) && !AXLE_SLOTS.contains(&u(g, 0)))
                     .flatten()
                     .copied()
                     .collect();
                 for (slot, id) in SLOTS.into_iter().zip(assigned) {
+                    let Some(id) = id else { continue };
                     let mut choice = [0; 64];
                     put(&mut choice, 0, slot);
                     d.replace(
@@ -577,7 +607,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         }
         if size == 144 && measures.is_some() {
             let mut ids = d.ids(&group, 40);
-            ids.extend(assigned);
+            ids.extend(assigned.into_iter().flatten());
             d.replace(&mut group, 40, 0x4a, 4, 4, &pack(ids));
             d.blocks[gb].1[go..go + 208].copy_from_slice(&group);
             fit(d, name, measurements(measures.unwrap())?)?
@@ -587,8 +617,10 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         return Err("Missing wheel profiles".into());
     }
     d.root(&refs);
-    let mut report =
-        json!({"parts":{"rim":assigned[0],"tyre":assigned[1]},"refs":refs,"measurements":measures});
+    let mut report = json!({"parts":{"rim":rim,"tyre":tyre},"refs":refs,"measurements":measures});
+    if let Some(rear) = rear {
+        report["parts"]["rear_rim"] = json!(rear);
+    }
     if native {
         report["use_reference_drawables"] = json!(true);
     }
@@ -615,6 +647,54 @@ fn reference_drawable_is_opt_in_per_part() {
 
 // Measured pairs replace both group choices. Some native profiles list
 // only one slot even when the group supplies both.
+/// Puts the car's own wheels in place of the stock ones in a list of parts. The donor's parts for a single axle go too,
+/// because the game would draw them instead. `None` leaves a list without wheels alone.
+fn own_wheels(
+    ids: Vec<u32>,
+    slots: &HashMap<u32, u32>,
+    pair: [u32; 2],
+    rear: Option<u32>,
+    measured: bool,
+) -> Result<Option<Vec<u32>>> {
+    let mut seen = [0; 2];
+    let mut out = vec![];
+    for id in ids {
+        match slots.get(&id) {
+            None => out.push(id),
+            Some(slot) => {
+                if let Some(k) = SLOTS[..pair.len()].iter().position(|s| s == slot) {
+                    out.push(pair[k]);
+                    seen[k] += 1;
+                }
+            }
+        }
+    }
+    if !complete_pair(&mut out, seen, pair, measured)? {
+        return Ok(None);
+    }
+    out.extend(rear);
+    Ok(Some(out))
+}
+
+#[test]
+fn own_wheels_replace_every_stock_wheel() -> Result<()> {
+    // Stock parts: rim 1, tyre 2, rear rim 3 and rear tyre 4. Part 9 is not a wheel.
+    let slots = [
+        (1, SLOTS[0]),
+        (2, SLOTS[1]),
+        (3, SLOTS[2]),
+        (4, AXLE_SLOTS[2]),
+    ]
+    .into();
+    let own = |ids: &[u32], rear| own_wheels(ids.to_vec(), &slots, [11, 12], rear, true);
+    assert_eq!(own(&[1, 9, 2], None)?, Some(vec![11, 9, 12]));
+    assert_eq!(own(&[3, 1, 9, 2, 4], None)?, Some(vec![11, 9, 12]));
+    assert_eq!(own(&[3, 1, 9, 2, 4], Some(13))?, Some(vec![11, 9, 12, 13]));
+    assert_eq!(own(&[2, 9], Some(13))?, Some(vec![12, 9, 11, 13]));
+    assert_eq!(own(&[9], Some(13))?, None);
+    Ok(())
+}
+
 fn complete_pair(
     ids: &mut Vec<u32>,
     seen: [usize; 2],

@@ -262,11 +262,14 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 return Err(invalid("Incomplete package"));
             }
         }
-        for prefix in ["rim", "tyre"] {
+        // The converter's names for a car's own wheels (`stems` in its package/wheels.rs).
+        for stem in [
+            format!("rim_{name}"),
+            format!("tyre_{name}"),
+            format!("rim_{name}_rear"),
+        ] {
             for suffix in ["", "_mid", "_hi"] {
-                let file = rel
-                    .join("addon")
-                    .join(format!("{prefix}_{name}{suffix}.zdr"));
+                let file = rel.join("addon").join(format!("{stem}{suffix}.zdr"));
                 if src.join(&file).try_exists()? {
                     if mods.join(&file).to_string_lossy().len() > 250 {
                         return Err(invalid("VISE path too long"));
