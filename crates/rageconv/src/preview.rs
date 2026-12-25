@@ -587,7 +587,7 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
     out.finish()?;
     Ok(())
 }
-fn preview_fragment(source: &Path) -> Result<Fragment> {
+fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
         eprintln!("LOD {level}: removed isolated triangle far outside the vehicle");
@@ -606,6 +606,8 @@ fn preview_fragment(source: &Path) -> Result<Fragment> {
         eprintln!("Omitted script extra below both tires: {extra}");
     }
     let mut report = ConversionReport::default();
+    let shells = rageconv::convert::shell::find_shells(folder, model);
+    rageconv::convert::shell::attach_shells(&mut fragment, &shells, source, &mut report);
     let drawable = &mut fragment.drawable;
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
         .flat_map(|m| &mut m.geometries)
@@ -629,8 +631,10 @@ fn preview_filters_grounded_bike_extras_before_rendering() {
     let hidden = rageconv::convert::extras::omit_grounded_extras(&mut expected, &path).unwrap();
     assert_eq!(hidden, ["extra_7"]);
     assert!(triangles(&expected) < original);
+    let folder = path.parent().unwrap_or(&path);
+    let model = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     assert_eq!(
-        triangles(&preview_fragment(&path).unwrap()),
+        triangles(&preview_fragment(&path, folder, model.trim_end_matches("_hi")).unwrap()),
         triangles(&expected)
     );
 }
@@ -649,7 +653,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let saved = crate::package::plate::load(&folder.join(crate::package::plate::FILE))?;
     let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
     let mod_atts = crate::package::mods::resolve(folder, model, &saved_mods)?;
-    let mut f = preview_fragment(&source)?;
+    let mut f = preview_fragment(&source, folder, model)?;
     if !mod_atts.is_empty() {
         let mut report = ConversionReport::default();
         rageconv::convert::mods::apply_mods(&mut f, &source.to_string_lossy(), &mod_atts, None, &mut report)?;

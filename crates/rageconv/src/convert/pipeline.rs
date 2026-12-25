@@ -3,7 +3,7 @@ use crate::ir::{ConversionReport, Fragment};
 use crate::skeleton::shared::SharedRig;
 use crate::value::{Dict, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const LEVEL_SUFFIXES: [&str; 3] = ["_hi", "_mid", "_lo"];
 pub const LEVEL_ORDER: [&str; 3] = ["_hi", "_mid", ""];
@@ -413,11 +413,12 @@ pub struct ConvertArgs {
     pub secondary_color: Option<[u8; 3]>,
     pub keep_unmapped_lods: bool,
     pub mods: Vec<crate::convert::mods::ModAttachment>,
+    pub shells: Vec<String>,
 }
 
 const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
 [--textures embedded] [--secondary-color RRGGBB] [--texture-binding {reference,object}] \
-[--group-draw-buckets] [--no-panel-bounds] \
+[--group-draw-buckets] [--no-panel-bounds] [--shell SHELL] \
 [--derived-bones {native,keep-hierarchy,off}] [--keep-unmapped-lods] sources [sources ...]";
 
 fn parse_rgb(text: &str) -> Result<[u8; 3], String> {
@@ -477,6 +478,7 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
             "--door-hinges" => a.door_hinges = true,
             "--no-panel-bounds" => a.no_panel_bounds = true,
             "--keep-unmapped-lods" => a.keep_unmapped_lods = true,
+            "--shell" => a.shells.push(value("--shell")?),
             "--textures" => {
                 a.textures = choice("--textures", &value("--textures")?, &["pack", "embedded"])?
             }
@@ -516,6 +518,29 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
     }
     a.out = out.ok_or("the following arguments are required: -o/--out")?;
     Ok(a)
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::parse_convert_args;
+
+    #[test]
+    fn shell_option_is_repeatable() {
+        let a = parse_convert_args(&[
+            "a.yft".into(), "--name".into(), "a_gta5".into(), "-o".into(), "out".into(),
+            "--shell".into(), "s1.yft".into(), "--shell".into(), "s2.yft".into(),
+        ]).unwrap();
+        assert_eq!(a.shells, ["s1.yft", "s2.yft"]);
+    }
+
+    #[test]
+    fn shell_option_accepts_equals_form() {
+        let a = parse_convert_args(&[
+            "a.yft".into(), "--name".into(), "a_gta5".into(), "-o".into(), "out".into(),
+            "--shell=s3.yft".into(),
+        ]).unwrap();
+        assert_eq!(a.shells, ["s3.yft"]);
+    }
 }
 
 /// CLI entry point: `rageconv convert ...`. Exit codes follow the Python CLI: 0 validation PASS, 1 FAIL or
@@ -592,6 +617,7 @@ pub struct ConvertOptions {
     pub secondary_color: Option<[u8; 3]>,
     pub mods: Vec<crate::convert::mods::ModAttachment>,
     pub mod_cache: Option<crate::convert::mods::ModCache>,
+    pub shells: Vec<PathBuf>,
 }
 
 impl Default for ConvertOptions {
@@ -623,6 +649,7 @@ impl Default for ConvertOptions {
             secondary_color: None,
             mods: vec![],
             mod_cache: None,
+            shells: vec![],
         }
     }
 }
@@ -948,6 +975,8 @@ fn convert_level(
     let t = Instant::now();
     let mut g5 = load_body(yft, o, &mut report)?;
     t_.push(("read_gta5".into(), t.elapsed().as_secs_f64()));
+    let extra_shader_records = crate::convert::shell::attach_shells(
+        &mut g5.fragment, &o.shells, Path::new(yft), &mut report);
     let t = Instant::now();
     let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
     // Match gallery precedence. A YTD overrides a same-named drawable texture.
@@ -1129,6 +1158,7 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        extra_shader_records,
         ..rig_options(yft, o)
     };
     let mut frag = crate::gta6::from_v::prepare_level(&g5, &mut report, &popts, &mut levels.rig)?;
@@ -1626,6 +1656,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         derived_bones: a.derived_bones.clone(),
         secondary_color: a.secondary_color,
         mods: a.mods.clone(),
+        shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
     };
     if a.levels || a.sources.len() > 1 {

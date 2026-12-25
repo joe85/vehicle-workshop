@@ -9,6 +9,7 @@ pub mod lamps;
 pub mod mods;
 pub mod pipeline;
 pub mod plates;
+pub mod shell;
 pub mod signals;
 pub mod strays;
 pub mod tangents;
