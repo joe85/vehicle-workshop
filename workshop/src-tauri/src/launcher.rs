@@ -10,6 +10,8 @@ use std::{
 
 #[path = "../../../shared/vehicle_limit.rs"]
 pub mod vehicle_limit;
+#[path = "../../../shared/vehicle_labels.rs"]
+mod vehicle_labels;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
 pub const DARNER_EXE: &str = "darner.exe";
@@ -207,6 +209,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             "rvr-vtol.txt",
             "rvr-weapon.txt",
             "rvr-wheels.txt",
+            "rvr-identifier.json",
         ] {
             if dir.join(f).try_exists()? {
                 copy_file(&dir.join(f), &out.join(f))?;
@@ -356,23 +359,38 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     let tmp = temp.path();
     let n = stage(src, tmp, mods)?;
     let mut paths = Vec::new();
+    if let Some(labels) = json(&tmp.join(REPORT))?.get("vehicle_labels") {
+        let labels = serde_json::from_value(labels.clone()).map_err(|_| invalid("Invalid vehicle labels"))?;
+        let text = vehicle_labels::script(&labels).map_err(invalid)?;
+        let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
+        mkdir(&scripts)?;
+        let dest = scripts.join(vehicle_labels::SCRIPT);
+        if dest.try_exists()? {
+            return Err(invalid("An identifier script already exists in VISE."));
+        }
+        // Keep the actual destination outside mods. Roll it back if the
+        // subsequent stream or handling publication fails.
+        fs::write(tmp.join(vehicle_labels::SCRIPT), text)?;
+        paths.push((tmp.join(vehicle_labels::SCRIPT), dest));
+    }
     if tmp.join(HANDLING).is_file() {
         mkdir(&mods.join("platform"))?;
         mkdir(&mods.join("platform/data"))?;
         if mods.join(HANDLING).try_exists()? {
             return Err(invalid("Existing handling file found."));
         }
-        paths.push(PathBuf::from(HANDLING));
+        paths.push((tmp.join(HANDLING), mods.join(HANDLING)));
     }
     for e in fs::read_dir(tmp.join("stream/vehicles"))? {
-        paths.push(Path::new("stream/vehicles").join(e?.file_name()))
+        let rel = Path::new("stream/vehicles").join(e?.file_name());
+        paths.push((tmp.join(&rel), mods.join(rel)));
     }
-    paths.push(PathBuf::from("stream/rvr_generated"));
+    paths.push((tmp.join("stream/rvr_generated"), mods.join("stream/rvr_generated")));
     empty(stream)?;
-    for (i, rel) in paths.iter().enumerate() {
-        if let Err(e) = fs::rename(tmp.join(rel), mods.join(rel)) {
-            for prev in paths[..i].iter().rev() {
-                fs::rename(mods.join(prev), tmp.join(prev))?
+    for (i, (src, dst)) in paths.iter().enumerate() {
+        if let Err(e) = fs::rename(src, dst) {
+            for (prev, published) in paths[..i].iter().rev() {
+                fs::rename(published, prev)?
             }
             return Err(e);
         }

@@ -13,7 +13,7 @@ const MAX_FILES: usize = 4096;
 const MAX_NESTED_ENTRIES: usize = 65_536;
 
 fn asset(name: &str) -> bool {
-    [".yft", ".ytd", ".meta"].iter().any(|s| name.ends_with(s))
+    [".yft", ".ytd", ".meta", ".gxt2"].iter().any(|s| name.ends_with(s))
 }
 
 fn wanted(name: &str) -> bool {
@@ -54,6 +54,20 @@ struct Assets {
     size: u64,
 }
 impl Assets {
+    // Language archives commonly all contain a file named global.gxt2.
+    // Preserve their precedence without trusting the archive as a path.
+    fn add_asset(&mut self, container: &str, name: String, data: Vec<u8>) -> Result<()> {
+        if name.ends_with(".gxt2") {
+            let lower = container.to_ascii_lowercase();
+            let rank = if lower.contains("american") || lower.contains("english") {
+                0
+            } else if lower.contains("lang/") || lower.ends_with("dlc.rpf") { 2 } else { 1 };
+            let file = format!("labels-{rank}-{:04}.gxt2", self.files.len());
+            return self.add(file, data);
+        }
+        self.add(name, data)
+    }
+
     fn add(&mut self, name: String, data: Vec<u8>) -> Result<()> {
         self.size += data.len() as u64;
         if self.size > LIMIT || self.files.len() >= MAX_FILES {
@@ -161,6 +175,9 @@ impl Catalog {
                     }
                 }
                 if folder != scope && self.groups[scope].files.contains_key(file) {
+                    continue;
+                }
+                if file.ends_with(".gxt2") && files.contains_key(file.as_str()) {
                     continue;
                 }
                 if files.insert(file.as_str(), bytes.as_slice()).is_some() {
@@ -278,7 +295,7 @@ impl Import {
         if name.ends_with(".rpf") {
             // Discard partial results from a failed DLC without refunding its
             // entries or expanded bytes against the archive-wide limits.
-            let result = self.rpf(&data, 0);
+            let result = self.rpf_named(&data, 0, &name);
             let packed = std::mem::take(&mut self.packed);
             match result {
                 Ok(()) => {}
@@ -303,11 +320,16 @@ impl Import {
                 .groups
                 .entry(folder.replace('\\', "/").to_ascii_lowercase())
                 .or_default()
-                .add(name, data)
+                .add_asset(raw, name, data)
         }
     }
 
+    #[cfg(test)]
     fn rpf(&mut self, data: &[u8], depth: usize) -> std::result::Result<(), RpfError> {
+        self.rpf_named(data, depth, "")
+    }
+
+    fn rpf_named(&mut self, data: &[u8], depth: usize, container: &str) -> std::result::Result<(), RpfError> {
         use RpfError::{Fatal, Unreadable};
         if depth > 6 {
             return Err(Fatal("Too many nested RPF archives.".into()));
@@ -387,7 +409,7 @@ impl Import {
                 raw
             };
             if name.ends_with(".rpf") {
-                self.rpf(bytes, depth + 1).map_err(|e| match e {
+                self.rpf_named(bytes, depth + 1, &name).map_err(|e| match e {
                     Unreadable(reason) => Unreadable(format!("{name} — {reason}")),
                     Fatal(reason) => Fatal(format!("{name} — {reason}")),
                 })?;
@@ -407,7 +429,7 @@ impl Import {
                     payload[8..12].copy_from_slice(&sys.to_le_bytes());
                     payload[12..16].copy_from_slice(&gfx.to_le_bytes());
                 }
-                self.packed.add(name, payload).map_err(Fatal)?;
+                self.packed.add_asset(container, name, payload).map_err(Fatal)?;
             }
         }
         Ok(())
@@ -656,6 +678,16 @@ mod tests {
         }
         zip.finish().unwrap();
         dir
+    }
+
+    #[test]
+    fn language_packs_do_not_collide() {
+        let mut group = Assets::default();
+        for lang in ["frenchdlc.rpf", "americandlc.rpf"] {
+            group.add_asset(lang, "global.gxt2".into(), lang.as_bytes().to_vec()).unwrap();
+        }
+        assert_eq!(group.files.len(), 2);
+        assert_eq!(group.files.values().next().unwrap(), b"americandlc.rpf");
     }
 
     #[test]
