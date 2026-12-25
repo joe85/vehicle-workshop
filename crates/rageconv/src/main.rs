@@ -3,6 +3,13 @@ mod preview;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [cmd, path] = args.as_slice() {
+        if cmd == "gallery-mods" {
+            if let Err(e) = preview::render_mods(std::path::Path::new(path)) {
+                eprintln!("rageconv: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if cmd == "gallery" {
             if std::env::var_os("RAGECONV_CANCEL_PIPE").is_some() {
                 std::thread::spawn(|| {

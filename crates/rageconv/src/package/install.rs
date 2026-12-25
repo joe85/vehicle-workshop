@@ -434,10 +434,24 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
-    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref(), &Identifier::current(src)?)
+    stamp_with(
+        src,
+        &tuning::load(src)?,
+        plate::load(&src.join(plate::FILE))?.as_ref(),
+        &Identifier::current(src)?,
+        &mods::load_selection(&src.join(mods::FILE))?,
+        wheels::choice(src)?,
+    )
 }
 
-fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &Identifier) -> Result<String> {
+fn stamp_with(
+    src: &Path,
+    tune: &Settings,
+    design: Option<&plate::Plate>,
+    id: &Identifier,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
+) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
@@ -469,12 +483,16 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &I
         hash.update(identifier::FILE.as_bytes());
         hash.update(serde_json::to_vec(id)?);
     }
+    if !selected_mods.is_empty() {
+        hash.update(mods::FILE.as_bytes());
+        hash.update(serde_json::to_vec(selected_mods)?);
+    }
     let width_scale = wheels::width_scale();
     if (width_scale - 1.0).abs() > f64::EPSILON {
         hash.update(b"wheel_width_scale");
         hash.update(width_scale.to_bits().to_le_bytes());
     }
-    if wheels::choice(src)? == wheels::Wheels::Stock {
+    if wheel_choice == wheels::Wheels::Stock {
         hash.update(wheels::CHOICE.as_bytes());
     }
     Ok(digest(&hash.finalize()))
@@ -548,6 +566,34 @@ fn stage_identifier(src: &Path, temp: &Path, id: &Identifier, moves: &mut Vec<(P
     Ok(())
 }
 
+fn stage_mods(src: &Path, temp: &Path, selected: &mods::Selection, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(mods::FILE);
+    if file.exists() {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-mods")));
+    }
+    if !selected.is_empty() {
+        let staged = temp.join("new-mods");
+        fs::write(&staged, serde_json::to_vec(selected)?)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
+fn stage_wheels(src: &Path, temp: &Path, choice: wheels::Wheels, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(wheels::CHOICE);
+    if file.exists() {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-wheels")));
+    }
+    if choice == wheels::Wheels::Stock {
+        let staged = temp.join("new-wheels");
+        fs::write(&staged, br#"{"wheels":"stock"}"#)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -558,6 +604,8 @@ fn prepare(
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
+    mod_edits: Option<&mods::Selection>,
+    wheel_edit: Option<wheels::Wheels>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -566,7 +614,11 @@ fn prepare(
     let active = design.map_or(saved_plate.as_ref(), plate::Change::design);
     let saved_id = Identifier::current(src)?;
     let id = identifier.unwrap_or(&saved_id);
-    let key = stamp_with(src, tune, active, id)?;
+    let saved_mods = mods::load_selection(&src.join(mods::FILE))?;
+    let selected_mods = mod_edits.unwrap_or(&saved_mods);
+    let saved_wheels = wheels::choice(src)?;
+    let active_wheels = wheel_edit.unwrap_or(saved_wheels);
+    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -576,13 +628,15 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active)?;
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, selected_mods, active_wheels)? != key || tuning::load(src)? != saved
         || Identifier::current(src)? != saved_id
-        || plate::load(&src.join(plate::FILE))? != saved_plate {
+        || plate::load(&src.join(plate::FILE))? != saved_plate
+        || mods::load_selection(&src.join(mods::FILE))? != saved_mods
+        || wheels::choice(src)? != saved_wheels {
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
@@ -625,6 +679,8 @@ pub fn change(
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
+    mod_edits: Option<&mods::Selection>,
+    wheel_edit: Option<wheels::Wheels>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -658,8 +714,8 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some();
+        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -671,6 +727,12 @@ pub fn change(
             }
             if let Some(id) = identifier {
                 stage_identifier(&src, temp.path(), id, &mut moves)?;
+            }
+            if let Some(selected) = mod_edits {
+                stage_mods(&src, temp.path(), selected, &mut moves)?;
+            }
+            if let Some(choice) = wheel_edit {
+                stage_wheels(&src, temp.path(), choice, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -787,7 +849,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -796,6 +858,12 @@ pub fn change(
             }
             if let Some(id) = identifier {
                 stage_identifier(&src, trash.path(), id, &mut moves)?;
+            }
+            if let Some(selected) = mod_edits {
+                stage_mods(&src, trash.path(), selected, &mut moves)?;
+            }
+            if let Some(choice) = wheel_edit {
+                stage_wheels(&src, trash.path(), choice, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
@@ -920,7 +988,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default())?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -976,7 +1044,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default())?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));

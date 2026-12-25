@@ -642,6 +642,127 @@ pub(super) fn render(
     out
 }
 
+pub(super) fn render_part(
+    draws: &[Draw],
+    mats: &[Material],
+    angle: f32,
+    w: usize,
+    h: usize,
+    floor: &Floor,
+) -> Vec<u8> {
+    const PART_SAMPLES: [(i32, i32); 4] = [(0, 0), (4, 4), (-4, 4), (4, -4)];
+    let (s, c) = angle.to_radians().sin_cos();
+    let (up, flat) = 0.28f32.sin_cos();
+    let right = [-c, s, 0.];
+    let eye = [s * flat, c * flat, up];
+    let vertical = [-s * up, -c * up, flat];
+    let dist = floor.span.max(0.1) * 3.0;
+    let cam: Point = std::array::from_fn(|k| floor.center[k] + eye[k] * dist);
+    let project = |p: Point| {
+        let v = sub(p, floor.center);
+        let z = dot(v, eye);
+        let q = dist / (dist - z).max(0.01);
+        [dot(v, right) * q, -dot(v, vertical) * q, q]
+    };
+    let (lo, hi) = bounds(draws.iter().flat_map(points).map(project));
+    let dx_span = (hi[0] - lo[0]).max(1e-4);
+    let dy_span = (hi[1] - lo[1]).max(1e-4);
+    let scale = (w as f32 * 0.80 / dx_span).min(h as f32 * 0.80 / dy_span);
+    let cx = w as f32 * 0.5 - scale * (lo[0] + hi[0]) * 0.5;
+    let cy = h as f32 * 0.5 - scale * (lo[1] + hi[1]) * 0.5;
+    let screen = |p: Point| {
+        let [u, v, q] = project(p);
+        [cx + scale * u, cy + scale * v, q]
+    };
+
+    let mut img = vec![[0.; 3]; w * h];
+    for (i, pix) in img.iter_mut().enumerate() {
+        let x = (i % w) as f32 / w as f32 - 0.5;
+        let y = (i / w) as f32 / h as f32;
+        let v = 32. + (1. - y) * 18. - x * x * 12.;
+        *pix = [v, v + 2., v + 6.];
+    }
+
+    let lights = studio_lights();
+    let mut depth = vec![0.; w * h];
+    let mut sum = vec![[0.; 3]; w * h];
+    for (dx, dy) in PART_SAMPLES {
+        depth.fill(0.);
+        let mut target = img.clone();
+        let mut opaque = None;
+        for d in draws {
+            let m = &mats[d.mat];
+            if m.glass && opaque.is_none() {
+                opaque = Some(target.clone());
+            }
+            raster(
+                d,
+                w,
+                h,
+                |p| {
+                    let [x, y, z] = screen(p);
+                    [x - dx as f32 / 16., y - dy as f32 / 16., z]
+                },
+                |i, q, tri, b, vertex_q| {
+                    if q <= depth[i] {
+                        return;
+                    }
+                    let weights: Point = std::array::from_fn(|j| b[j] * vertex_q[j] / q);
+                    let interpolate = |f: fn(Vertex) -> Point| -> Point {
+                        std::array::from_fn(|k| dot(weights, tri.map(|v| f(v)[k])))
+                    };
+                    let p = interpolate(|v| v.p);
+                    let mut col = m.color;
+                    if let Some((tw, th, data)) = &m.tex {
+                        let uv = std::array::from_fn(|k| dot(weights, tri.map(|v| v.uv[k])));
+                        let pixel = filtered_texel(data, *tw, *th, uv);
+                        if m.lit && pixel[3] < 40. {
+                            return;
+                        }
+                        let alpha = if m.paint { pixel[3] / 255. } else { 1. };
+                        for k in 0..3 {
+                            col[k] += (pixel[k] - col[k]) * alpha
+                        }
+                    }
+                    let n = unit(interpolate(|v| v.n));
+                    let view = unit(sub(cam, p));
+                    let pos = sub(p, floor.center).map(|v| v / floor.span.max(0.1));
+                    let background = opaque.as_ref().map_or([0.; 3], |v| v[i]);
+                    let visibility = dot(weights, tri.map(|v| v.visibility)).clamp(0., 1.);
+                    target[i] = lighting(
+                        m,
+                        col,
+                        n,
+                        view,
+                        pos,
+                        p[2] / floor.span.max(0.1),
+                        &lights,
+                        background,
+                        visibility,
+                        std::array::from_fn(|k| {
+                            dot(weights, tri.map(|v| v.light[k] as f32)) / 255.
+                        }),
+                    );
+                    depth[i] = q;
+                },
+            );
+        }
+        for (s, t) in sum.iter_mut().zip(&target) {
+            for k in 0..3 {
+                s[k] += t[k];
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(w * h * 3);
+    for (i, rgb) in sum.into_iter().enumerate() {
+        let hash = (i as u32).wrapping_mul(2654435761);
+        let noise = ((hash ^ (hash >> 16)).wrapping_mul(0x85ebca6b) >> 24) as f32 / 256.;
+        out.extend(rgb.map(|v| (v / PART_SAMPLES.len() as f32 + noise) as u8));
+    }
+    out
+}
+
 fn accumulate(sum: &mut [Point], img: &[Point], depth: &[f32], depth_scale: f32) {
     // Paired samples cancel the slope of flat panels. Fade out large depth
     // discontinuities so foreground parts don't darken distant surfaces.

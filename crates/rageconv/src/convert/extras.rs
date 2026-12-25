@@ -189,7 +189,7 @@ fn max_rows_f32(p: &NdArray) -> NdArray {
 }
 
 /// `_filter`: drop triangles wholly owned by a hidden bone (None when nothing remains).
-fn filter(g: Geometry, hidden: &BTreeSet<i64>) -> Option<Geometry> {
+pub(super) fn filter(g: Geometry, hidden: &BTreeSet<i64>) -> Option<Geometry> {
     let Some(own) = owners(&g) else {
         return Some(g);
     };

@@ -647,7 +647,13 @@ pub fn run(folder: &Path) -> Result<()> {
         folder.join(format!("{model}.yft"))
     };
     let saved = crate::package::plate::load(&folder.join(crate::package::plate::FILE))?;
+    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
+    let mod_atts = crate::package::mods::resolve(folder, model, &saved_mods)?;
     let mut f = preview_fragment(&source)?;
+    if !mod_atts.is_empty() {
+        let mut report = ConversionReport::default();
+        rageconv::convert::mods::apply_mods(&mut f, &source.to_string_lossy(), &mod_atts, None, &mut report)?;
+    }
     let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
     let names: Vec<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
@@ -868,5 +874,128 @@ pub fn run(folder: &Path) -> Result<()> {
         fs::rename(f.path(), gallery.join(f.file_name()))?
     }
     fs::copy(gallery.join("quarter-card.png"), folder.join("preview.png"))?;
+    Ok(())
+}
+
+fn save_rgb(path: &Path, img: &[u8], w: u32, h: u32) -> Result<()> {
+    let mut png = png::Encoder::new(fs::File::create(path)?, w, h);
+    png.set_color(png::ColorType::Rgb);
+    png.set_compression(png::Compression::Fast);
+    png.write_header()?.write_image_data(img)?;
+    Ok(())
+}
+
+fn part_meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
+    let lod = d
+        .lods
+        .get(1)
+        .and_then(|l| l.as_ref())
+        .filter(|l| !l.models.is_empty())
+        .or_else(|| d.lods.iter().flatten().find(|l| !l.models.is_empty()));
+    lod.into_iter()
+        .flat_map(|l| &l.models)
+        .flat_map(|m| &m.geometries)
+        .filter(|g| g.vertices.count() > 0 && g.indices.size() >= 3)
+}
+
+pub fn render_mods(folder: &Path) -> Result<()> {
+    let model = folder
+        .file_name()
+        .and_then(|x| x.to_str())
+        .ok_or("No model name")?;
+    let entries = crate::package::mods::preview_entries(folder)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let out_dir = folder.join("preview").join("mods");
+    fs::create_dir_all(&out_dir)?;
+    let pending: Vec<_> = entries
+        .into_iter()
+        .filter(|e| !out_dir.join(format!("{}.png", e.thumb_name)).is_file())
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+
+    let mut assets = HashMap::new();
+    let mut paths = fs::read_dir(folder)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort_by_key(|p| {
+        (
+            p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(model)),
+            p.clone(),
+        )
+    });
+    for p in paths {
+        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ytd")) {
+            for tex in rageconv::gta5::read_ytd(p)?.textures.into_iter().flatten() {
+                if let Some(n) = &tex.name {
+                    assets.insert(n.to_lowercase(), tex);
+                }
+            }
+        }
+    }
+    let paints = style::paints(folder, model, None, &[]);
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 8);
+
+    for batch in pending.chunks(workers) {
+        std::thread::scope(|scope| -> Result<()> {
+            let jobs: Vec<_> = batch
+                .iter()
+                .map(|entry| {
+                    let assets = &assets;
+                    let paints = &paints;
+                    let out_dir = &out_dir;
+                    scope.spawn(move || -> std::result::Result<(), String> {
+                        let mut part_assets = assets.clone();
+                        let mut mats = Vec::new();
+                        let mut draws = Vec::new();
+                        for path in &entry.model_paths {
+                            let frag = rageconv::gta5::read_yft(path)
+                                .map_err(|e| format!("{}: {e:?}", path.display()))?
+                                .fragment;
+                            for t in &frag.drawable.embedded_textures {
+                                if let Some(n) = &t.name {
+                                    part_assets.insert(n.to_lowercase(), t.clone());
+                                }
+                            }
+                            let shader_offset = mats.len();
+                            for s in &frag.drawable.shaders {
+                                mats.push(material(s, &part_assets, paints, false, None, None));
+                            }
+                            for g in part_meshes(&frag.drawable) {
+                                let mut draw = geometry(g, [0.; 3], false);
+                                draw.mat += shader_offset;
+                                draws.push(draw);
+                            }
+                        }
+                        draws.retain(|d| d.mat < mats.len() && !d.faces.is_empty());
+                        if draws.is_empty() {
+                            return Ok(());
+                        }
+                        draws.sort_by_key(|d| mats[d.mat].glass);
+                        let floor = studio::Floor::new(&draws, &mats);
+                        let img = studio::render_part(&draws, &mats, entry.angle, 640, 320, &floor);
+                        let tmp_path = out_dir.join(format!("{}.tmp.png", entry.thumb_name));
+                        let final_path = out_dir.join(format!("{}.png", entry.thumb_name));
+                        save_rgb(&tmp_path, &img, 640, 320).map_err(|e| e.to_string())?;
+                        fs::rename(tmp_path, final_path).map_err(|e| e.to_string())?;
+                        Ok(())
+                    })
+                })
+                .collect();
+            for job in jobs {
+                match job.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eprintln!("Mod thumbnail skipped: {e}"),
+                    Err(_) => eprintln!("Mod thumbnail worker panicked"),
+                }
+            }
+            Ok(())
+        })?;
+    }
     Ok(())
 }

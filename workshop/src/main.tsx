@@ -18,7 +18,7 @@ import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
-type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
+type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; hasMods?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
 type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
@@ -42,6 +42,7 @@ function combineVehicles(rows:Vehicle[],root:string){
     const pkg=cars.get(name)
     cars.set(name,{...(pkg??source),name,source:source.name,imported_at:source.imported_at||pkg?.imported_at||0,
       sourceReady:!source.missing.length&&["","_hi","_mid"].some(s=>source.files.includes(source.name+s+".yft")),
+      hasMods:source.files.includes("carcols.meta"),
       image:source.image??pkg?.image??null,
       dimensions:source.dimensions,
       usePackageGallery:!source.image&&!!pkg?.image})
@@ -508,8 +509,10 @@ function Workshop(){
     const {root,vehicle_limit,limit_warning}=data
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
-    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier?"Handling and design":"Handling"):
-      changes.identifier?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
+    const modsChanged=!!(changes?.mods||changes?.wheels)
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||modsChanged?"Handling and design":"Handling"):
+      modsChanged&&!plateChanged&&!changes.identifier?"Apply mods":
+      changes.identifier||modsChanged?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")
@@ -533,7 +536,7 @@ function Workshop(){
         const action=!changes?"install":current.installed?"rebuild":"prepare"
         await packageJob(root,name,action,changes)
         setPrepErrors(prev=>({...prev,[name]:""}))
-        if(plateChanged&&current.source)queuePreview(current.source,true)
+        if((plateChanged||changes?.mods)&&current.source)queuePreview(current.source,true)
         const after=await refresh()
         if(changes)setEditVersions(prev=>({...prev,[name]:(prev[name]??0)+1}))
         if(after.root!==root||action!=="prepare"&&!after.cars.some(c=>c.name===name&&c.installed&&(action==="install"||c.build?.status==="current")))
@@ -742,7 +745,7 @@ function Workshop(){
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label={t("common.dismiss")}><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
   const labOpen=tuning==="open"
-  const canTune=selected?.sourceReady&&!selected.dimensions&&data?.packaging
+  const canTune=selected?.sourceReady&&data?.packaging&&(!selected.dimensions||selected.hasMods)
   const tabs=canTune&&<div className="vehicleTabs" role="group" aria-label={t("vehicle.tabsLabel")}>
     <button aria-pressed={!labOpen} disabled={!!busy} onClick={()=>{if(labOpen)setTuning("hidden")}}><CarFront size={17}/>{t("vehicle.overview")}</button>
     <button aria-pressed={labOpen} disabled={!!busy||selected.build?.status==="newer"||(selected.installed&&!data.online)}
@@ -963,6 +966,7 @@ function Workshop(){
       </article>}
       {tuning&&<div hidden={!labOpen} className="labView">
         <TuneCar key={selected.name+":"+(editVersions[selected.name]??0)} name={selected.name} visible={labOpen} installed={selected.installed}
+          handlingSupported={!selected.dimensions}
           opponents={cars.filter(c=>c.sourceReady&&!c.dimensions&&c.name!==selected.name).map(c=>({name:c.name,title:title(c)}))}
           busy={!!busy||!!editJob} queued={editJob?.changes}
           stage={editJob&&editJob!==packages.items[0]?t("queue.waitingKind",{kind:t(`queue.kind.${editJob.kind}`)}):jobStatus(selected.name)||stages[selected.name]}

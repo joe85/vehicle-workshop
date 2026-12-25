@@ -169,7 +169,7 @@ fn _diffuse(sh: &Shader) -> Result<Option<&Dict>, String> {
     material(sh).texture("DiffuseTex")
 }
 
-fn source_texture(d: Option<&Dict>) -> Option<String> {
+pub(super) fn source_texture(d: Option<&Dict>) -> Option<String> {
     d.and_then(|d| d.get("source_texture"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
@@ -340,6 +340,14 @@ pub(super) fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Resu
             &[gain.clamp(0., 1.)],
             "native bucket-0 emissive range",
         )?;
+        if mat.texture("DiffuseTex")?.is_none() {
+            mat.set_texture(
+                "DiffuseTex",
+                Some("5D7A3A87CC19967D"),
+                "native white",
+                Some(0x5C74C225),
+            )?;
+        }
         let emission = mat.schema.param("EmissiveTex")?.slot.unwrap() as usize;
         if mat.textures[emission].is_none() {
             mat.textures[emission] = mat.texture("DiffuseTex")?.cloned();
@@ -425,7 +433,7 @@ const LAYER_LAMP: &str = "standard_vehicle_emissive_layer";
 const REFLECTOR: &str = "standard_vehicle_2lyr_reflector";
 /// Output of a lit tail strip on the layered material, relative to a white texture at multiplier 1.
 /// GTA V's own multiplier for these lamps, which is clearly visible in game on a bright texture.
-const TAIL_OUTPUT: f64 = 3.0;
+pub(super) const TAIL_OUTPUT: f64 = 3.0;
 /// Output of a tail lamp that also brakes, relative to its light. The stock lamps have a white texture at multiplier 1.
 const SHARED_OUTPUT: f64 = 1.0;
 /// Highest emissivemultiplier of the game's own lamp materials.
@@ -534,7 +542,7 @@ impl Pixels {
 /// emissivemultiplier that brings a lamp texture of this strength (sRGB) to the given output.
 ///
 /// GTA V multiplies its lamp textures in the shader, so authors draw them dark (80 to 110 of 255).
-fn glow_for(peak: u8, output: f64) -> i64 {
+pub(super) fn glow_for(peak: u8, output: f64) -> i64 {
     let v = peak as f64 / 255.;
     let linear = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     (output / linear.max(output / MAX_GLOW)).round() as i64
@@ -568,7 +576,7 @@ impl<'a> RearEmitters<'a> {
     }
 
     /// Median strength (sRGB) of the part of a texture that a strip uses.
-    fn strength(&mut self, uv: Option<&NdArray>, faces: &[[usize; 3]], texture: Option<String>) -> Option<u8> {
+    pub(super) fn strength(&mut self, uv: Option<&NdArray>, faces: &[[usize; 3]], texture: Option<String>) -> Option<u8> {
         let (name, textures) = (texture?.to_lowercase(), self.textures?);
         let pixels = self.decoded.entry(name.clone()).or_insert_with(|| textures.get(&name).and_then(Pixels::decode));
         let uv = uv.filter(|u| u.shape.get(1) == Some(&2));

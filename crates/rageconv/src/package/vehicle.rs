@@ -465,6 +465,8 @@ pub fn build(
     layouts: &BTreeMap<String, Layout>,
     settings: &handling::tuning::Settings,
     plate: Option<&plate::Plate>,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -502,6 +504,7 @@ pub fn build(
     };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
+    options.mods = mods::resolve(source, base, selected_mods)?;
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
@@ -700,7 +703,7 @@ pub fn build(
     );
     fs::write(folder.join("rvr-package.ini"), ini)?;
     if wheels::CUSTOM_WHEELS
-        && wheels::choice(source)? == wheels::Wheels::Own
+        && wheel_choice == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
     {

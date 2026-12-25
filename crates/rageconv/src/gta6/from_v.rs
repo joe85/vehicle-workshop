@@ -1422,11 +1422,18 @@ pub fn materials_and_geometry(
     let nb = bones.len() as i64;
     // ---- materials
     let names = crate::materials::database::load_names()?;
-    let sg = crate::materials::shadergroup::gta5_fragment_shader_group(
+    let mut sg = crate::materials::shadergroup::gta5_fragment_shader_group(
         &g5.rsc.r#virtual,
         &g5.rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
+    if let Some(Value::List(extra)) = d5.extras.get("mod_shader_records") {
+        for v in extra {
+            sg.shaders.push(
+                <crate::materials::shadergroup::ShaderRecord as crate::pyobj::FromValue>::from_value(v)?,
+            );
+        }
+    }
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
     let mut livery_uv = HashSet::new();
@@ -1831,7 +1838,8 @@ pub fn materials_and_geometry(
     }
     let mut lens_variants: Variants = vec![];
     let mut emitters = lamp_lenses::RearEmitters::new(o.texture_assets.as_ref());
-    let mut lamp_emitter_variants: Variants = Vec::new();
+    let mut lamp_emitter_variants: Vec<((i64, Option<i64>), i64)> = Vec::new();
+    let mut unclaimed_lens_variants: HashMap<i64, i64> = HashMap::new();
     let cabin = match o.cabin_light {
         Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
             .position(|b| b.name.eq_ignore_ascii_case("interiorlight"))
@@ -1998,22 +2006,59 @@ pub fn materials_and_geometry(
                                 g3.vertices.colors.clear();
                                 report.add("info", SUB, "Bound ceiling reflector to interiorlight");
                             } else if o.motorcycle
-                                && shaders[g3.shader_index as usize].extras.get("supplied_lamp_atlas").is_some()
                                 && shaders[g3.shader_index as usize].draw_bucket != 0
+                                && (shaders[g3.shader_index as usize].extras.get("supplied_lamp_atlas").is_some()
+                                    || (shaders[g3.shader_index as usize].name.as_deref()
+                                        == Some("standard_vehicle_emissive_layer")
+                                        && shaders[g3.shader_index as usize]
+                                            .extras
+                                            .get("v_shader")
+                                            .and_then(Value::as_str)
+                                            == Some("vehicle_lightsemissive")))
                             {
                                 let si = g3.shader_index;
-                                let vi = match lamp_emitter_variants.iter().find(|(s, _)| *s == si) {
+                                let supplied = shaders[si as usize].extras.get("supplied_lamp_atlas").is_some();
+                                let mult = if supplied {
+                                    let tex = shaders[si as usize]
+                                        .material
+                                        .as_deref()
+                                        .and_then(|m| lamp_lenses::source_texture(m.texture("DiffuseTex").ok().flatten()));
+                                    let faces = lamp_lenses::tris(&g3.indices);
+                                    let uv = g3.vertices.uvs.first().and_then(Option::as_ref);
+                                    emitters.strength(uv, &faces, tex).map(|peak| {
+                                        let v = peak as f64 / 255.0;
+                                        let linear = if v <= 0.04045 {
+                                            v / 12.92
+                                        } else {
+                                            ((v + 0.055) / 1.055).powf(2.4)
+                                        };
+                                        let target_output = lamp_lenses::TAIL_OUTPUT * 15.0;
+                                        (target_output / linear.max(1e-3)).round() as i64
+                                    })
+                                } else {
+                                    Some(15)
+                                };
+                                let key = (si, mult);
+                                let vi = match lamp_emitter_variants.iter().find(|(k, _)| *k == key) {
                                     Some(&(_, v)) => v,
                                     None => {
-                                        let variant = lamp_lenses::textured_rear_material(&shaders[si as usize], None)?;
+                                        let mut variant = lamp_lenses::textured_rear_material(&shaders[si as usize], None)?;
+                                        if let Some(m) = mult {
+                                            if let Some(mat) = variant.material.as_deref_mut() {
+                                                mat.set_value("emissivemultiplier", &[m as f64], "strength of a dark lamp texture")?;
+                                            }
+                                        }
                                         let v = shaders.len() as i64;
-                                        lamp_emitter_variants.push((si, v));
+                                        lamp_emitter_variants.push((key, v));
                                         shaders.push(variant);
                                         v
                                     }
                                 };
                                 g3.shader_index = vi;
                                 g3.vertices.colors.clear();
+                                if let Some(mat) = shaders[vi as usize].material.as_deref() {
+                                    lamp_lenses::repair_shared_atlas_uv(&mut g3.vertices, mat)?;
+                                }
                                 report.add(
                                     "approximation",
                                     "materials",
@@ -2026,7 +2071,50 @@ pub fn materials_and_geometry(
                                     parts.push((part, glass));
                                 } else {
                                     let front = front_lenses.bind(part, v5_bones, &mut shaders, reg, report)?;
-                                    parts.extend(front.into_iter().map(|part| (part, None)));
+                                    for mut fp in front {
+                                        let fsi = fp.shader_index;
+                                        let is_unclaimed_lamp_cover = shaders[fsi as usize].name.as_deref() == Some("standard_vehicle_glass")
+                                            && shaders[fsi as usize].extras.get("v_shader").and_then(Value::as_str) == Some("vehicle_vehglass")
+                                            && reg.contains("standard_vehicle_alpha")
+                                            && shaders[fsi as usize]
+                                                .material
+                                                .as_deref()
+                                                .and_then(|m| lamp_lenses::source_texture(m.texture("DiffuseTex").ok().flatten()))
+                                                .is_some()
+                                            && fp.bone_palette.as_deref().unwrap_or(&[]).iter().all(|&b| {
+                                                v5_bones
+                                                    .get(b as usize)
+                                                    .is_some_and(|bn| !super::lens_glass::is_window(&bn.name))
+                                            })
+                                            && fp.vertices.colors.first().and_then(|c| c.as_ref()).is_some_and(|c| {
+                                                c.dtype == DType::U8
+                                                    && c.shape.get(1) == Some(&4)
+                                                    && c.data.chunks_exact(4).any(|px| px[3] == 0)
+                                            });
+                                        if is_unclaimed_lamp_cover {
+                                            let lsi = match unclaimed_lens_variants.get(&fsi) {
+                                                Some(&v) => v,
+                                                None => {
+                                                    let lens = lamp_lenses::lens_material(&shaders[fsi as usize], reg, true)?;
+                                                    let v = shaders.len() as i64;
+                                                    unclaimed_lens_variants.insert(fsi, v);
+                                                    shaders.push(lens);
+                                                    v
+                                                }
+                                            };
+                                            fp.shader_index = lsi;
+                                            let n = fp.vertices.count();
+                                            fp.vertices.colors = [
+                                                [63u8, 255, 255, 255],
+                                                [2, 0, 0, 0],
+                                                [32, 128, 128, 0],
+                                            ]
+                                            .iter()
+                                            .map(|c| Some(NdArray::from_u8(vec![n, 4], &c.repeat(n))))
+                                            .collect();
+                                        }
+                                        parts.push((fp, None));
+                                    }
                                 }
                             }
                             for (part, glass) in parts {
