@@ -351,6 +351,10 @@ function Workshop(){
   const rebuildDialog=useRef<HTMLDialogElement>(null)
   const replaceGallery=useRef<HTMLDialogElement>(null)
   const [deleting,setDeleting]=useState(false)
+  const [picking,setPicking]=useState(false)
+  const [picked,setPicked]=useState<Set<string>>(()=>new Set())
+  const [bulkProgress,setBulkProgress]=useState("")
+  const bulkDialog=useRef<HTMLDialogElement>(null)
   const [changing,setChanging]=useState("")
   const [stages,setStages]=useState<Record<string,string>>({})
   const [prepErrors,setPrepErrors]=useState<Record<string,string>>({})
@@ -502,7 +506,8 @@ function Workshop(){
     lock.current=true;setBusy(label);report("")
     try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
   }
-  function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
+  function stopPicking(){setPicking(false);setPicked(new Set())}
+  function navigate(p:Page){stopPicking();setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
   function enqueueVehicle(car:Vehicle,changes?:Changes){
     if(!data||lock.current)return
     const {root,vehicle_limit,limit_warning}=data
@@ -581,10 +586,9 @@ function Workshop(){
       else setVehicleError({name:car.name,message})
     })
   }
-  function deleteVehicle(car:Vehicle){
+  // Callers hold the run() lock, so only one vehicle is removed at a time.
+  async function removeVehicle(car:Vehicle){
     if(!data)return
-    void run(t("vehicle.busy.deleting"),async()=>{
-      setDeleting(true)
       cancelling.current=car.name
       let resume!:()=>void
       deletionGate.current=new Promise<void>(resolve=>{resume=resolve})
@@ -616,10 +620,45 @@ function Workshop(){
         cancelling.current=null
         deletionGate.current=null
         resume()
-        setDeleting(false)
-        deleteDialog.current?.close()
       }
+  }
+  function deleteVehicle(car:Vehicle){
+    void run(t("vehicle.busy.deleting"),async()=>{
+      setDeleting(true)
+      try{await removeVehicle(car)}
+      finally{setDeleting(false);deleteDialog.current?.close()}
     },message=>setVehicleError({name:car.name,message}))
+  }
+  const chosen=cars.filter(c=>picked.has(c.name))
+  const installable=chosen.filter(c=>!c.installed&&!c.missing.length&&!!data?.packaging&&!!data.online&&
+    !packages.items.some(j=>j.name===c.name&&j.kind==="Install"))
+  const deleteBlocked=chosen.some(c=>!!c.package&&(!data?.online||!data?.packaging))
+  function togglePicked(name:string){
+    setPicked(prev=>{const next=new Set(prev);if(!next.delete(name))next.add(name);return next})
+  }
+  function installPicked(){
+    if(!data||lock.current)return
+    const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name)).length
+    const free=Math.max(0,data.vehicle_limit-installed.length-reserved)
+    if(installable.length>free){setError(t("bulk.limit",{free}));return}
+    navigate("Queue")
+    installable.forEach(car=>enqueueVehicle(car))
+  }
+  function deletePicked(){
+    const list=chosen
+    void run(t("vehicle.busy.deleting"),async()=>{
+      setDeleting(true)
+      const failures:string[]=[]
+      try{
+        for(const [i,car] of list.entries()){
+          setBulkProgress(t("bulk.progress",{current:i+1,total:list.length,title:title(car)}))
+          try{await removeVehicle(car)}catch(e){failures.push(title(car)+": "+String(e))}
+        }
+      }finally{
+        setDeleting(false);setBulkProgress("");stopPicking();bulkDialog.current?.close()
+      }
+      if(failures.length)setError(t("bulk.failed",{count:failures.length,details:failures.join(" · ")}))
+    })
   }
   function load(paths?:string[]){
     void run(t("import.openingArchive"),async()=>{
@@ -731,7 +770,9 @@ function Workshop(){
     </span>
   }
   const cards=(list:Vehicle[])=><div className="grid">{list.map(c=>
-    <button className="card" key={c.folder} onClick={e=>{
+    <button className={"card"+(picking&&picked.has(c.name)?" picked":"")} key={c.folder}
+      aria-pressed={picking?picked.has(c.name):undefined} disabled={picking&&deleting} onClick={e=>{
+      if(picking){togglePicked(c.name);return}
       origin.current=e.currentTarget.querySelector("img")
       select(c.name)
     }}>
@@ -876,11 +917,38 @@ function Workshop(){
       <button className="refresh" title={t("vehicle.refreshFromDisk")} aria-label={t("vehicle.refreshFromDisk")} onClick={()=>run(t("vehicle.refreshing"),async()=>{await refresh()})}><RefreshCw size={17}/></button>
       {page==="Import vehicle"&&<button className="outline" onClick={()=>{setPage("Installed vehicles");document.querySelector("main")?.scrollTo(0,0)}}>{t("vehicle.viewAll")} <ChevronRight size={16}/></button>}
     </div>
+    <div className="bulkBar">
+      {!picking?<button className="outline" disabled={!cars.length} onClick={()=>setPicking(true)}>{t("bulk.select")}</button>:<>
+        <strong role="status">{t("bulk.count",{count:chosen.length})}</strong>
+        <button className="outline" onClick={()=>setPicked(new Set([...picked,
+          ...(page==="Import vehicle"?[...cars.filter(c=>c.source&&!c.installed),...visible.slice(0,3)]:visible).map(c=>c.name)]))}>{t("bulk.selectAll")}</button>
+        <button className="outline" disabled={!!busy||!installable.length} onClick={installPicked}>{t("bulk.install",{count:installable.length})}</button>
+        <button className="outline" disabled={exclusive||!chosen.length||deleteBlocked} onClick={()=>bulkDialog.current?.showModal()}><Trash2 size={16}/>{t("bulk.delete",{count:chosen.length})}</button>
+        <button className="outline" onClick={stopPicking}>{t("common.cancel")}</button>
+      </>}
+    </div>
     {data&&!data.packaging&&<p>{t("vehicle.needGameFolder")}</p>}
     {data?.packaging&&!data.online&&<p>{t("vehicle.needViseFolder")}</p>}
     {visible.length?cards(visible.slice(0,page==="Import vehicle"?3:undefined)):<p>{data?t("vehicle.noMatching"):t("vehicle.readingPackages")}</p>}
     </>}
   </main>
+  <dialog className="deleteDialog" ref={bulkDialog} aria-labelledby="bulkDeleteTitle" aria-describedby="bulkDeleteRisk"
+    onCancel={e=>{if(deleting)e.preventDefault()}}>
+    <article>
+      <h2 id="bulkDeleteTitle">{t("bulk.deleteTitle",{count:chosen.length})}</h2>
+      <p id="bulkDeleteRisk" className="saveRisk">{t("bulk.deleteRisk")}</p>
+      <ul className="bulkList">{chosen.map(c=><li key={c.name}>{title(c)} · {c.installed?t("vehicle.status.installed"):t("vehicle.status.notInstalled")}</li>)}</ul>
+      <p>{t("bulk.deleteDescription")}</p>
+      {deleting&&<p role="status">{bulkProgress}</p>}
+      <div className="choiceActions">
+        <button disabled={deleting} onClick={()=>bulkDialog.current?.close()}>{t("common.cancel")}</button>
+        <button disabled={deleting||exclusive||!chosen.length} onClick={deletePicked}>
+          {deleting?<LoaderCircle className="spin" size={17}/>:<Trash2 size={17}/>}
+          {deleting?t("vehicle.busy.deleting"):t("vehicle.deleteDialog.confirm")}
+        </button>
+      </div>
+    </article>
+  </dialog>
   {choice&&<ImportChooser {...choice}/>}
   {data&&limitReason&&<VehicleLimit data={data} reason={limitReason} dismiss={()=>setLimitReason(undefined)}/>}
   <dialog className={"details vehicleDetails"+(canTune?" hasTabs":"")} ref={dialog} aria-label={selected?title(selected):undefined}

@@ -324,3 +324,6 @@ body.motion{
 .aboutContact a:hover{color:#ffcf8c}
 .aboutContact svg{color:#f6f6f7}
 .aboutDialog [role=alert]{margin:12px 0 0}
+.bulkBar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px}
+.card.picked{border-color:var(--amber);box-shadow:0 0 0 2px var(--amber)}
+.bulkList{max-height:30vh;overflow:auto;color:#ccc;line-height:1.6}
