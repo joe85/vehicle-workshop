@@ -5,7 +5,7 @@ use super::{
     window_collision::quantized_hull,
 };
 use crate::{
-    ir::{Bound, ConversionReport, Fragment, FragmentChild, FragmentGroup},
+    ir::{Bone, Bound, ConversionReport, Fragment, FragmentChild, FragmentGroup},
     skeleton::{
         derive::{worlds_any, GeomView},
         la,
@@ -633,7 +633,7 @@ fn door_bodies(f: &mut Fragment, surfaces: &[Surface], notes: &mut Vec<String>) 
         let Some((bound, tr)) = prism(centre, half, &outline) else {
             continue;
         };
-        let g = group(f, &name, 0);
+        let g = chassis::joint_group(f, &name, id)?;
         let weight = (4. * half[1] * half[2] * 50.) as f64;
         attach(f, bound, tr, weight, bone.tag, g)?;
         mass += weight;
@@ -737,6 +737,7 @@ fn boot_limit(joints: &mut Dict, tag: i64) {
     joints.set("rotation_limits", Value::List(limits));
 }
 
+pub(super) mod chassis;
 mod quarters;
 
 pub(super) fn recover(src: &Fragment, report: &mut ConversionReport) -> Option<Fragment> {
@@ -826,7 +827,7 @@ fn recover_parts(src: &Fragment, report: &mut ConversionReport) -> Option<Fragme
         {
             let mut boxes = Vec::new();
             partition(faces, 4, &mut boxes);
-            let g = group(&mut f, "boot", 0);
+            let g = chassis::joint_group(&mut f, "boot", id)?;
             add_boxes(&mut f, boxes, id, g, 85.)?;
             let mut joints = f
                 .drawable
@@ -899,9 +900,11 @@ fn recover_parts(src: &Fragment, report: &mut ConversionReport) -> Option<Fragme
     }
     let mut carriers = std::collections::BTreeMap::from([(0usize, 0i64)]);
     for (id, bound, tr, half) in equipment {
-        let g = *carriers
-            .entry(id)
-            .or_insert_with(|| group(&mut f, &names[id], 0));
+        let g = match carriers.get(&id) {
+            Some(&g) => g,
+            None => chassis::joint_group(&mut f, &names[id], id)?,
+        };
+        carriers.insert(id, g);
         let mass = (8. * half[0] * half[1] * half[2] * 12.) as f64;
         attach(&mut f, bound, tr, mass, bones[id].tag, g)?;
         stock_mass += mass;
@@ -1011,10 +1014,7 @@ fn recover_parts(src: &Fragment, report: &mut ConversionReport) -> Option<Fragme
                 let Some(collision) = pane_shape(&pane, name == "windscreen") else {
                     continue;
                 };
-                let parent = bones
-                    .get(bones[id].parent as usize)
-                    .and_then(|p| f.children.iter().find(|c| c.bone_tag == p.tag))
-                    .map_or(0, |c| c.group_index);
+                let parent = chassis::group_above(&f, bones, id).unwrap_or(0);
                 let g = group(&mut f, &name, parent);
                 let mass = (4. * pane.half[0] * pane.half[1] * 10.) as f64;
                 attach(&mut f, collision, transform, mass, bones[id].tag, g)?;

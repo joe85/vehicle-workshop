@@ -809,7 +809,10 @@ struct Rigged<'a> {
 impl<'a> Rigged<'a> {
     fn new(source: &'a Fragment, report: &mut ConversionReport, o: &PrepareOptions) -> Result<Self, String> {
         let mut body = Cow::Borrowed(source);
-        if let Some(quartered) = super::window_collision::quarter_windows(source) {
+        if let Some(rooted) = super::recovery::chassis::under_chassis(source, report) {
+            body = Cow::Owned(rooted);
+        }
+        if let Some(quartered) = super::window_collision::quarter_windows(&body) {
             report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
             body = Cow::Owned(quartered);
         }
