@@ -514,6 +514,12 @@ mod tests {
             ini.push_str(&format!("demo{suffix}={sum}\n"));
         }
         fs::write(model.join("rvr-package.ini"), ini).unwrap();
+        let wheels = ["rim_demo", "tyre_demo", "rim_demo_rear"]
+            .into_iter()
+            .flat_map(|stem| ["", "_mid", "_hi"].map(|suffix| format!("addon/{stem}{suffix}.zdr")));
+        for file in wheels.clone() {
+            fs::write(model.join(file), b"wheel").unwrap();
+        }
         fs::write(model.join("addon/demo.zft"), b"bad").unwrap();
         assert!(publish(&src, &root)
             .unwrap_err()
@@ -530,6 +536,9 @@ mod tests {
             assert_eq!(fs::read(temp.path().join("runner/mods").join(file)).unwrap(), b"demo");
         }
         assert!(root.join("demo/addon/demo.zft").is_file());
+        for file in wheels {
+            assert!(root.join("demo").join(&file).is_file(), "{file}");
+        }
         assert!(root
             .parent()
             .unwrap()
