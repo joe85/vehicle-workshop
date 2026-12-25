@@ -344,9 +344,9 @@ fn stage_donor_wheels(
     moves: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<()> {
     let mut files = vec![package.join("rvr-wheels.txt")];
-    for kind in ["rim", "tyre"] {
+    for stem in wheels::stems(name) {
         for suffix in ["", "_mid", "_hi"] {
-            files.push(package.join("addon").join(format!("{kind}_{name}{suffix}.zdr")));
+            files.push(package.join("addon").join(format!("{stem}{suffix}.zdr")));
         }
     }
     for file in files {
@@ -1042,17 +1042,23 @@ mod tests {
         fs::create_dir_all(parked.join("addon"))?;
         fs::create_dir(&stage)?;
         fs::write(parked.join("rvr-wheels.txt"), b"legacy")?;
-        for file in ["rim_demo.zdr", "tyre_demo_hi.zdr", "rim_other.zdr", "demo.zft"] {
+        for file in [
+            "rim_demo.zdr",
+            "rim_demo_rear_mid.zdr",
+            "tyre_demo_hi.zdr",
+            "rim_other.zdr",
+            "demo.zft",
+        ] {
             fs::write(parked.join("addon").join(file), b"test")?;
         }
         let mut moves = Vec::new();
         stage_donor_wheels(&parked, "demo", &stage, &mut moves)?;
-        assert_eq!(moves.len(), 3);
+        assert_eq!(moves.len(), 4);
         moves.push((parked.clone(), active.clone()));
         moves.push((tmp.path().join("missing"), tmp.path().join("unused")));
         assert!(publish(&moves).is_err());
         assert!(parked.join("rvr-wheels.txt").is_file());
-        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 4);
+        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 5);
         moves.pop();
         publish(&moves)?;
         assert!(!active.join("rvr-wheels.txt").exists());
