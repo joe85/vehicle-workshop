@@ -3,7 +3,7 @@
 //! (`g5.fragment`). Includes a private copy of skeleton.vi_skeleton.{quat_to_matrix, local_affine,
 //! bind_worlds} (skeleton area); the 4x4 products follow Accelerate's dgemm order (npx::matmul4_f64).
 use crate::geometry::npx::{matmul4_f64, np_max, rows_f64};
-use crate::ir::{Bone, Bound, Drawable, Fragment};
+use crate::ir::{Bone, Bound, Drawable, Fragment, FragmentChild};
 use crate::npcompat::pairwise_sum;
 use crate::value::{Dict, Value};
 
@@ -151,8 +151,8 @@ pub const CYLINDER_SOURCE: &str = "GTA V fragment composite cylinder bound";
 /// How wide the wheel collision shapes become. The game draws its tyres to the width of these shapes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TyreFit {
-    /// Width of the car's own tyre. Without it every wheel starts from the shape that it already has.
-    pub width: Option<f64>,
+    /// Width of the car's own front and rear tyres. Without it every wheel starts from the shape that it already has.
+    pub widths: Option<[f64; 2]>,
     /// Collision width per drawn width.
     pub scale: f64,
 }
@@ -175,6 +175,23 @@ fn bound_dims(b: &Bound) -> Option<Dims> {
         }),
         _ => None,
     }
+}
+
+/// Radius and width of a wheel's collision shape.
+pub fn shape_size(frag: &Fragment, wheel: &str) -> Option<[f64; 2]> {
+    let bones = &frag.drawable.skeleton.as_ref()?.bones;
+    let shapes = frag.bound.as_ref().filter(|b| b.kind == "composite")?;
+    let on_wheel = |child: &FragmentChild| {
+        bones
+            .iter()
+            .any(|b| b.tag == child.bone_tag && b.name.eq_ignore_ascii_case(wheel))
+    };
+    let mut pairs = frag.children.iter().zip(&shapes.children);
+    let (_, shape) = pairs.find(|(child, _)| on_wheel(child))?;
+    let size = bound_dims(shape).map(|d| [d.radius, d.width])?;
+    size.iter()
+        .all(|&v| v > 0. && v.is_finite())
+        .then_some(size)
 }
 
 /// Radial statistics of the highest LOD of a GTA V wheel child drawable (wheel axis = local X).

@@ -1203,19 +1203,22 @@ pub(super) fn fit_tyres(
     };
     let mut fitted = 0;
     for (shape, child) in b.children.iter_mut().zip(&f.children) {
-        let on_wheel = rig.bones.iter().any(|bone| {
-            bone.tag == child.bone_tag
-                && crate::convert::wheels::wheel_name(&bone.name.to_lowercase()).is_some()
-        });
-        if !on_wheel || !matches!(shape.kind.as_str(), "disc" | "cylinder") {
+        let wheel = rig
+            .bones
+            .iter()
+            .filter(|bone| bone.tag == child.bone_tag)
+            .find_map(|bone| crate::convert::wheels::wheel_name(&bone.name.to_lowercase()));
+        let Some((_, axle)) = wheel else { continue };
+        if !matches!(shape.kind.as_str(), "disc" | "cylinder") {
             continue;
         }
+        let own = fit.widths.map(|widths| widths[usize::from(axle != "f")]);
         let x = &mut shape.extras;
         let side = |key: &str| Some(x.get(key)?.as_nd()?.as_f64_vec());
         let (Some(mut lo), Some(mut hi)) = (side("box_min"), side("box_max")) else {
             continue;
         };
-        let half = fit.width.unwrap_or(hi[0] - lo[0]) * fit.scale / 2.;
+        let half = own.unwrap_or(hi[0] - lo[0]) * fit.scale / 2.;
         if !(half > 0. && half < hi[1]) {
             continue;
         }
@@ -1379,18 +1382,18 @@ mod tests {
             (row("box_min"), row("box_max"), margin)
         };
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} is not {b}");
-        for (kind, width, half) in [
-            ("disc", Some(0.264), 0.12),
-            ("disc", None, 0.16 / 1.1),
-            ("cylinder", Some(0.264), 0.12),
+        for (kind, widths, halves) in [
+            ("disc", Some([0.264, 0.308]), [0.12, 0.14]),
+            ("disc", None, [0.16 / 1.1; 2]),
+            ("cylinder", Some([0.264, 0.308]), [0.12, 0.14]),
         ] {
             let (mut f, rig) = car(kind);
             let before = read(&f, 2);
             let mut log = ConversionReport::default();
             let scale = 1. / 1.1;
-            fit_tyres(&mut f, &rig, TyreFit { width, scale }, &mut log);
+            fit_tyres(&mut f, &rig, TyreFit { widths, scale }, &mut log);
             assert_eq!(log.items.len(), 1);
-            for i in 0..2 {
+            for (i, half) in halves.into_iter().enumerate() {
                 let (lo, hi, margin) = read(&f, i);
                 near(lo[0], -half);
                 near(hi[0], half);
@@ -1404,8 +1407,8 @@ mod tests {
         let (mut f, rig) = car("disc");
         let before = read(&f, 0);
         let mut log = ConversionReport::default();
-        let (width, scale) = (Some(0.7), 1.);
-        fit_tyres(&mut f, &rig, TyreFit { width, scale }, &mut log);
+        let (widths, scale) = (Some([0.7; 2]), 1.);
+        fit_tyres(&mut f, &rig, TyreFit { widths, scale }, &mut log);
         assert_eq!(read(&f, 0), before);
         assert!(log.items.is_empty());
     }

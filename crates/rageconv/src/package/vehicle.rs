@@ -525,8 +525,8 @@ pub fn build(
         .then(|| assemblies::Assembly::convert(vi, source, name, &textures, scale))
         .flatten();
     if car {
-        let width = assembly.as_ref().map(|a| a.tyre_width);
-        options.tyres = Some(rageconv::convert::wheels::TyreFit { width, scale });
+        let widths = assembly.as_ref().map(|a| a.tyre_widths);
+        options.tyres = Some(rageconv::convert::wheels::TyreFit { widths, scale });
     }
     let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
