@@ -23,7 +23,7 @@ pub(super) fn plain(p: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn dir(p: &Path) -> Result<()> {
+pub(super) fn dir(p: &Path) -> Result<()> {
     if !p.try_exists()? {
         fs::create_dir(p)?
     }
@@ -309,6 +309,7 @@ fn generate(
     }
     // Each flush relocates growing tables and leaves their old space in
     // the image. Serialize once, after every vehicle has updated the blocks.
+    native_audio::generate(vi, stage, &mut d, models, dirs, &mut report)?;
     d.flush();
     if !models.is_empty() {
         let serialized = Doc::new(std::mem::take(&mut d.data), 68, 0)?;
@@ -443,7 +444,7 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &I
         let p = f?.path();
         if matches!(
             p.extension().and_then(|s| s.to_str()),
-            Some("yft" | "ytd" | "meta")
+            Some("yft" | "ytd" | "meta" | "awc" | "rel")
         ) {
             plain(&p)?;
             files.push(p)
@@ -451,6 +452,9 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &I
     }
     files.sort();
     let mut hash = Sha256::new();
+    if native_audio::enabled() && files.iter().any(|p| p.extension().is_some_and(|s| s == "awc")) {
+        hash.update(b"native-engine-v2");
+    }
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -577,6 +581,7 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active)?;
+    native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
@@ -870,6 +875,7 @@ pub fn change(
             moves.push((next, path));
         }
     }
+    native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {

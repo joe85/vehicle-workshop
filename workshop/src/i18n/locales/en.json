@@ -1,4 +1,25 @@
 {
+  "audio": {
+    "tab": "Audio",
+    "title": "Engine sound clips",
+    "source": "Original recordings before in-game mixing",
+    "loading": "Reading sound clips…",
+    "empty": "No custom engine recordings",
+    "donor": "This import uses donor audio. If the original archive includes sound files, reimport it to add them.",
+    "unsupported": "No playable clips in this bank",
+    "format": "Preview supports mono PCM engine and exhaust recordings.",
+    "previewOnly": "Preview only. Installation needs all six compatible clips and a registered game audio bank.",
+    "engine": "Engine",
+    "exhaust": "Exhaust",
+    "idle": "Idle",
+    "accel": "Acceleration",
+    "decel": "Deceleration",
+    "play": "Play",
+    "pause": "Pause",
+    "volume": "Preview volume",
+    "seek": "Seek",
+    "loop": "Loop"
+  },
   "common": {
     "cancel": "Cancel",
     "close": "Close",

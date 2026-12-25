@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { ChevronRight, LoaderCircle, RotateCcw, SlidersHorizontal, Palette, RectangleEllipsis, IdCard } from "lucide-react"
+import { ChevronRight, LoaderCircle, RotateCcw, SlidersHorizontal, Palette, AudioLines, RectangleEllipsis, IdCard } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Performance } from "./Performance"
 import { stockGears, type Transmission } from "./simulation"
@@ -8,6 +8,7 @@ import { TransmissionEditor, savedRatios, transmissionEdits } from "./Transmissi
 import {useIdentifier, type Identifier} from "./CarIdentifier"
 import {usePlateEditor} from "./Customize"
 import {renderPlate,original as defaultLayout,type PlateChange} from "./plate"
+import {EngineAudio} from "./EngineAudio"
 import {DonorPicker} from "./DonorPicker"
 import "./tuning.css"
 
@@ -71,7 +72,8 @@ function original(p:Profile):Tune{
 }
 
 export function TuneCar({name,visible,opponents,installed,busy,stage,queued,apply}:Props){
-  const [design,setDesign]=useState(false)
+  const [section,setSection]=useState<"handling"|"design"|"audio">("handling")
+  const design=section==="design"
   const [showId,setShowId]=useState(false)
   const identifier=useIdentifier(name,busy,queued?.identifier)
   const plate=usePlateEditor(name,busy,queued?.restorePlates?null:queued?.plate)
@@ -171,17 +173,18 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,queued,appl
     setDraft(next)
     setError("")
   }
-  function go(to:string){setGroup(to);setDesign(false);setReview(false)}
+  function go(to:string){setGroup(to);setSection("handling");setReview(false)}
   const base=profile?original(profile):{}
   const rival=against==="original"?base:against==="saved"&&saved?{...original(saved),...saved.overrides}:
     against==="donor"?{...base,...Object.fromEntries(fields.map(f=>[f.key,f.donor[0]]))}:opponent
   const layout=plate.change?.layout??defaultLayout
   return <div className="tune">
     {!review&&<div className="tuneNav tuneSections" role="group" aria-label={t("tune.sections")}>
-      <button aria-pressed={!design} onClick={()=>setDesign(false)}><SlidersHorizontal size={18}/>{t("tune.handling")}{!!handlingCount&&<i/>}</button>
-      <button aria-pressed={design} onClick={()=>setDesign(true)}><Palette size={18}/>{t("tune.design")}{(plate.dirty||identifier.dirty)&&<i/>}</button>
+      <button aria-pressed={section==="handling"} onClick={()=>setSection("handling")}><SlidersHorizontal size={18}/>{t("tune.handling")}{!!handlingCount&&<i/>}</button>
+      <button aria-pressed={design} onClick={()=>setSection("design")}><Palette size={18}/>{t("tune.design")}{(plate.dirty||identifier.dirty)&&<i/>}</button>
+      <button aria-pressed={section==="audio"} onClick={()=>setSection("audio")}><AudioLines size={18}/>{t("audio.tab")}</button>
     </div>}
-    {design&&!review?<div className="labView customize">
+    {section==="audio"&&!review?(visible&&<EngineAudio key={name} name={name}/>):design&&!review?<div className="labView customize">
       <div className="tuneNav" role="group" aria-label={t("identifier.categories")}>
         <button aria-pressed={!showId} onClick={()=>setShowId(false)}>
           <RectangleEllipsis size={18}/>{t("plate.title")}{plate.dirty&&<i/>}
@@ -211,11 +214,11 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,queued,appl
             {gearbox?.changes.map(c=><button key={c.label} disabled={busy} onClick={()=>go("Transmission")}>
               {c.label}<span>{c.from} → <b>{c.to}</b></span>
             </button>)}
-            {plate.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setDesign(true);setShowId(false)}}>
+            {plate.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setSection("design");setShowId(false)}}>
               {t("plate.title")}<span>{plate.change?<><b>{plate.change.text||t("plate.blank")}</b> · {plate.change.background==="texas"?t("plate.texas"):plate.change.name}
                 <small>{layout.size}% · X {layout.x}% · Y {layout.y}%</small></>:t("plate.restore")}</span>
             </button>}
-            {identifier.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setDesign(true);setShowId(true)}}>
+            {identifier.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setSection("design");setShowId(true)}}>
               {t("identifier.title")}<span className="identifierSummary">{identifier.summary}</span>
             </button>}
             {installed?<p className="saveRisk">{t("tune.installedRisk")}</p>:
@@ -278,8 +281,8 @@ export function TuneCar({name,visible,opponents,installed,busy,stage,queued,appl
         <button onClick={()=>setReview(false)}>{t("tune.backToEdits")}</button>
         <button className="tuneApply" disabled={!count||!!problem||identifier.invalid||!!plate.change&&!texture} onClick={submit}>{installed?t("tune.applyAndReinstall"):t("tune.applyAndRebuild")}</button>
       </>:<>
-        {design?(showId?identifier.actions:plate.actions):profile&&<button onClick={()=>{setDraft({});setChoice(null);setRatioDraft(savedRatios(profile.donors[profile.recommended].transmission,{}));setError("")}} disabled={!choice&&!Object.keys(draft).length&&!gearbox?.modified}><RotateCcw size={15}/>{t("tune.resetHandling")}</button>}
-        {identifier.invalid?<button onClick={()=>{setDesign(true);setShowId(true)}}>{t("identifier.check")}</button>:
+        {design?(showId?identifier.actions:plate.actions):section==="handling"&&profile&&<button onClick={()=>{setDraft({});setChoice(null);setRatioDraft(savedRatios(profile.donors[profile.recommended].transmission,{}));setError("")}} disabled={!choice&&!Object.keys(draft).length&&!gearbox?.modified}><RotateCcw size={15}/>{t("tune.resetHandling")}</button>}
+        {identifier.invalid?<button onClick={()=>{setSection("design");setShowId(true)}}>{t("identifier.check")}</button>:
         problem?<button onClick={()=>go(bad?fieldMeta[bad.key][0]:"Transmission")}>{t("tune.checkProblem", { problem })}</button>:<span>{t("tune.pendingCount", { count })}</span>}
         <button className="tuneApply" disabled={!!problem||!count||plate.pending||identifier.invalid} onClick={()=>setReview(true)}>{t("tune.reviewChanges")}<ChevronRight size={17}/></button>
       </>}
