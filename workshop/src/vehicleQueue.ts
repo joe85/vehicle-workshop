@@ -1,6 +1,6 @@
 export type VehicleJob<T> = {
   name:string
-  kind:"Install"|"Handling"|"Handling and design"|"Apply design"|"Apply plate"|"Restore plates"
+  kind:"Install"|"Handling"|"Handling and design"|"Apply design"|"Apply mods"|"Apply plate"|"Restore plates"
   changes?:T
   execute:()=>Promise<void>
   failed:(message:string,skipped?:VehicleJob<T>["kind"])=>void

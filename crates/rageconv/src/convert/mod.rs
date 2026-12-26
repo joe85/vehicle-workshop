@@ -11,6 +11,7 @@ pub mod lamp_glass;
 pub mod lamps;
 pub mod lens_colour;
 pub mod lenses;
+pub mod mods;
 pub mod pipeline;
 pub mod plates;
 pub mod shell;

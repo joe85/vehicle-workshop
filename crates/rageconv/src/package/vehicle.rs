@@ -465,6 +465,8 @@ pub fn build(
     layouts: &BTreeMap<String, Layout>,
     settings: &handling::tuning::Settings,
     plate: Option<&plate::Plate>,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -502,7 +504,9 @@ pub fn build(
     };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
-    options.shells = rageconv::convert::shell::find_shells(source, base)
+    options.mods = mods::resolve(source, base, selected_mods)?;
+    options.livery = mods::resolve_livery(source, selected_mods)?;
+    options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
         .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
@@ -524,7 +528,7 @@ pub fn build(
     }
     let marine = d.group.starts_with("boats_");
     let own_wheels = wheels::CUSTOM_WHEELS
-        && wheels::choice(source)? == wheels::Wheels::Own
+        && wheel_choice == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.

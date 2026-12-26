@@ -453,6 +453,7 @@ pub struct PrepareOptions {
     pub finish_namespace: Option<String>,
     pub preserve_skin: bool,
     pub alpha_badges: bool,
+    pub livery: Option<String>,
     /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
     pub extra_shader_records: Vec<ShaderRecord>,
 }
@@ -1479,7 +1480,15 @@ pub fn materials_and_geometry(
         &g5.rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
-    add_records(&mut sg.shaders, &o.extra_shader_records, &d5.shaders, &names)?;
+    // Materials of the picked mod parts come first, then those of the attached shells.
+    let mut attached = vec![];
+    if let Some(Value::List(parts)) = d5.extras.get("mod_shader_records") {
+        for part in parts {
+            attached.push(<ShaderRecord as crate::pyobj::FromValue>::from_value(part)?);
+        }
+    }
+    attached.extend(o.extra_shader_records.iter().cloned());
+    add_records(&mut sg.shaders, &attached, &d5.shaders, &names)?;
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
     let mut livery_uv = HashSet::new();
@@ -1487,6 +1496,43 @@ pub fn materials_and_geometry(
     let mut chrome_variants: Vec<(i64, i64)> = vec![];
     let mut white_modulation: HashSet<i64> = HashSet::new();
     let assets = o.texture_assets.as_ref();
+    if let Some(livery_choice) = &o.livery {
+        let low_choice = livery_choice.to_ascii_lowercase();
+        for (index, rec) in sg.shaders.iter_mut().enumerate() {
+            // The name table does not have every paint shader, so use the parsed name.
+            let is_paint = d5.shaders.get(index).and_then(|s| s.name.as_deref())
+                .is_some_and(|n| n.starts_with("vehicle_paint"));
+            if !is_paint {
+                continue;
+            }
+            for p in &rec.descriptor.params {
+                if p.kind() != 0 || p.hash != mapping::SECOND_DIFFUSE {
+                    continue;
+                }
+                // Panels without a livery of their own stay plain.
+                let has_livery = rec.textures[p.index()].as_ref().and_then(|t| t.name.as_deref())
+                    .is_some_and(|n| n.to_ascii_lowercase().contains("_sign_"));
+                if has_livery {
+                    if livery_choice.is_empty() {
+                        rec.textures[p.index()] = None;
+                    } else if let Some(tex) = assets.and_then(|a| a.get(&low_choice)) {
+                        rec.textures[p.index()] = Some(crate::materials::shadergroup::TextureSlot {
+                            slot: 0,
+                            ptr: 0,
+                            key64: tex.key64,
+                            name_hash: tex.name_hash.map(|h| h as u32),
+                            inline_name: None,
+                            name: tex.name.clone(),
+                            width: Some(tex.width),
+                            height: Some(tex.height),
+                            embedded: false,
+                            raw: vec![],
+                        });
+                    }
+                }
+            }
+        }
+    }
     let skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
     let streams = crate::gta6::vertex_requirements::stream_masks(d5, o.lods.as_deref());
     for (index, rec) in sg.shaders.iter().enumerate() {
@@ -1576,6 +1622,66 @@ pub fn materials_and_geometry(
             plan.target.as_deref(),
             Some("standard_vehicle_2lyr") | Some("standard_vehicle_2lyr_lod")
         );
+        if !custom && two_lyr && o.livery.as_deref().is_some_and(|name| !name.is_empty())
+            && plan.v_shader.starts_with("vehicle_paint")
+        {
+            if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+                let second_name = rec.descriptor.params.iter().find_map(|p| {
+                    (p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)
+                        .then(|| rec.textures[p.index()].as_ref().and_then(|t| t.name.as_deref()))
+                        .flatten()
+                });
+                if let Some(n) = second_name {
+                    let low = n.to_ascii_lowercase();
+                    if !skins.contains(&low) {
+                        if let Some(tex) = assets.get(&low).filter(|t| !t.mips.is_empty()) {
+                            if let Ok(mut rgba) = decode_rgba_bytes(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
+                                if rgba.chunks_exact(4).any(|px| px[3] > 0) {
+                                    for px in rgba.chunks_exact_mut(4) {
+                                        let a = px[3] as u16;
+                                        px[0] = ((255 * (255 - a) + px[0] as u16 * a) / 255) as u8;
+                                        px[1] = ((255 * (255 - a) + px[1] as u16 * a) / 255) as u8;
+                                        px[2] = ((255 * (255 - a) + px[2] as u16 * a) / 255) as u8;
+                                        px[3] = 255;
+                                    }
+                                    let tex_name = format!("{namespace}/livery_{low}");
+                                    let jh = crate::hashes::joaat(&tex_name);
+                                    let mut k = 0xcbf29ce484222325u64;
+                                    for b in tex_name.as_bytes() {
+                                        k ^= *b as u64;
+                                        k = k.wrapping_mul(0x100000001b3);
+                                    }
+                                    if !finishes.iter().any(|t| t.key64 == Some(k)) {
+                                        finishes.push(Texture {
+                                            name: Some(tex_name.clone()),
+                                            name_hash: Some(jh as i64),
+                                            key64: Some(k),
+                                            width: tex.width,
+                                            height: tex.height,
+                                            depth: 1,
+                                            dimension: 2,
+                                            mip_count: 1,
+                                            dxgi_format: 29,
+                                            mips: vec![rgba],
+                                            ..Default::default()
+                                        });
+                                    }
+                                    if let Some(m) = mat.as_mut() {
+                                        m.set_texture("DiffuseTex", Some(&format!("{k:016X}")), "livery overlay over paint", Some(jh as i64))?;
+                                        let slot = m.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
+                                        if let Some(b) = m.textures[slot].as_mut() {
+                                            b.set("source_texture", tex_name.as_str());
+                                        }
+                                        livery_uv.insert(here);
+                                        plan.approximations.push(format!("Composited transparent livery '{n}' over paintable 2-layer base"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let layered_secondary =
             o.secondary_color.is_some() && plan.v_shader.starts_with("vehicle_paint") && two_lyr;
         if (plan.target.as_deref() == Some("standard_vehicle") || layered_secondary)
@@ -1671,7 +1777,8 @@ pub fn materials_and_geometry(
                 None
             };
             let swatch = swatch.filter(|_| {
-                reg.contains("standard_vehicle")
+                o.livery.is_none()
+                    && reg.contains("standard_vehicle")
                     && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)
             });
             if let Some((name, key, hash)) = swatch {

@@ -163,6 +163,79 @@ fn model(file: &str) -> Option<&str> {
     )
 }
 
+fn extract_tag_texts(slice: &str, tag: &str, out: &mut BTreeSet<String>) {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut rest = slice;
+    while let Some(start) = rest.find(&open) {
+        let after_open = &rest[start + open.len()..];
+        let Some(end) = after_open.find(&close) else { break };
+        let value = after_open[..end].trim().to_ascii_lowercase();
+        if !value.is_empty() {
+            out.insert(value);
+        }
+        rest = &after_open[end + close.len()..];
+    }
+}
+
+fn parse_carcols_mod_names(bytes: &[u8]) -> BTreeSet<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut stripped = String::with_capacity(text.len());
+    let mut rest = text.trim_start_matches('\u{feff}');
+    while let Some(start) = rest.find("<!--") {
+        stripped.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 4..].find("-->") {
+            rest = &rest[start + 4 + end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    stripped.push_str(rest);
+
+    let mut out = BTreeSet::new();
+    for section in ["visibleMods", "linkMods"] {
+        let open = format!("<{section}>");
+        let close = format!("</{section}>");
+        let mut s = stripped.as_str();
+        while let Some(start) = s.find(&open) {
+            let after_open = &s[start + open.len()..];
+            let Some(end) = after_open.find(&close) else { break };
+            extract_tag_texts(&after_open[..end], "modelName", &mut out);
+            s = &after_open[end + close.len()..];
+        }
+    }
+    let mut s = stripped.as_str();
+    while let Some(start) = s.find("<linkedModels>") {
+        let after_open = &s[start + "<linkedModels>".len()..];
+        let Some(end) = after_open.find("</linkedModels>") else { break };
+        extract_tag_texts(&after_open[..end], "Item", &mut out);
+        s = &after_open[end + "</linkedModels>".len()..];
+    }
+    out
+}
+
+/// Every part file of the kits that this model uses, alternatives included.
+fn kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
+    let text = String::from_utf8_lossy(variations);
+    let Ok(cars) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else {
+        return BTreeSet::new();
+    };
+    let field = |row: roxmltree::Node, tag: &str| row.children().find(|n| n.has_tag_name(tag))
+        .and_then(|n| n.text()).unwrap_or("").trim().to_ascii_lowercase();
+    let kits: BTreeSet<_> = cars.descendants()
+        .filter(|r| r.has_tag_name("Item") && field(*r, "modelName") == model.to_ascii_lowercase())
+        .flat_map(|r| r.children().filter(|n| n.has_tag_name("kits")))
+        .flat_map(|r| r.children().filter(|n| n.has_tag_name("Item")))
+        .filter_map(|n| n.text()).map(|s| s.trim().to_ascii_lowercase()).collect();
+    let carcols = String::from_utf8_lossy(carcols);
+    carcols.split("<kitName>").skip(1)
+        .filter(|kit| kit.split_once("</kitName>").is_some_and(|(name, _)| kits.contains(&name.trim().to_ascii_lowercase())))
+        .flat_map(|kit| parse_carcols_mod_names(kit.as_bytes()))
+        .map(|name| format!("{name}.yft"))
+        .collect()
+}
+
 // Inside a `<base>_mods.rpf` walk only that model's part YFTs belong to the vehicle.
 fn part(name: &str, base: &str) -> bool {
     name.strip_suffix(".yft")
@@ -176,6 +249,7 @@ fn part(name: &str, base: &str) -> bool {
 pub(super) struct Catalog {
     groups: BTreeMap<String, Assets>,
     models: BTreeMap<String, String>,
+    mod_parts: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -194,6 +268,23 @@ impl Catalog {
                 }
             }
         }
+        if self.models.len() > 1 {
+            let mut mod_names = BTreeSet::new();
+            for group in self.groups.values() {
+                if let Some(bytes) = group.files.get("carcols.meta") {
+                    mod_names.extend(parse_carcols_mod_names(bytes));
+                }
+            }
+            if !mod_names.is_empty() {
+                for name in self.models.keys().cloned().collect::<Vec<_>>() {
+                    if mod_names.contains(&name) {
+                        self.models.remove(&name);
+                        self.mod_parts.insert(name);
+                    }
+                }
+            }
+        }
+        self.keep_loose_props();
         // Associate data/ with its sibling stream/ using the nearest common
         // ancestor. A folder outside all vehicle branches is shared.
         let scopes: BTreeSet<_> = self.models.values().cloned().collect();
@@ -223,6 +314,29 @@ impl Catalog {
         Ok(())
     }
 
+    /// Some cars ship loose props, such as air fresheners, beside their body. A model is one of these when a car in the
+    /// same folder is in vehicles.meta, the model is not, and it has no textures or high detail file of its own.
+    fn keep_loose_props(&mut self) {
+        let mut declared = BTreeSet::new();
+        for bytes in self.groups.values().filter_map(|g| g.files.get("vehicles.meta")) {
+            extract_tag_texts(&String::from_utf8_lossy(bytes), "modelName", &mut declared);
+        }
+        let cars: BTreeSet<_> = self.models.iter()
+            .filter(|(name, _)| declared.contains(*name))
+            .map(|(_, scope)| scope.clone()).collect();
+        let props: Vec<_> = self.models.iter()
+            .filter(|(name, scope)| {
+                let files = &self.groups[*scope].files;
+                cars.contains(*scope) && !declared.contains(*name)
+                    && ![".ytd", "+hi.ytd", "_hi.yft"].iter().any(|end| files.contains_key(&format!("{name}{end}")))
+            })
+            .map(|(name, _)| name.clone()).collect();
+        for name in props {
+            self.models.remove(&name);
+            self.mod_parts.insert(name);
+        }
+    }
+
     pub(super) fn names(&self) -> Vec<String> {
         self.models.keys().cloned().collect()
     }
@@ -232,8 +346,14 @@ impl Catalog {
         let mut files = BTreeMap::new();
         let mut attachments = Vec::new();
         for (folder, group) in &self.groups {
-            // Include shared data folders, but never take a sibling vehicle's metadata.
-            if folder != scope && group.files.keys().any(|f| model(f).is_some()) {
+            // Include shared data folders and tuning-only folders, but never take a sibling vehicle's metadata.
+            if folder != scope
+                && group
+                    .files
+                    .keys()
+                    .filter_map(|f| model(f))
+                    .any(|m| !self.mod_parts.contains(m))
+            {
                 continue;
             }
             if let Some(branch) = &group.branch {
@@ -247,7 +367,7 @@ impl Catalog {
             }
             attachments.extend(&group.attachments);
             for (file, bytes) in &group.files {
-                if model(file).is_some_and(|owner| owner != name) {
+                if model(file).is_some_and(|owner| owner != name && !self.mod_parts.contains(owner)) {
                     continue;
                 }
                 if let Some(stem) = file.strip_suffix(".ytd") {
@@ -273,11 +393,10 @@ impl Catalog {
                 file.strip_prefix(&key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
         }
         if !attachments.is_empty() {
-            let declared = body_kit::body_parts(
-                name,
-                files.get("carvariations.meta").copied().unwrap_or_default(),
-                files.get("carcols.meta").copied().unwrap_or_default(),
-            );
+            let variations = files.get("carvariations.meta").copied().unwrap_or_default();
+            let carcols = files.get("carcols.meta").copied().unwrap_or_default();
+            let mut declared = body_kit::body_parts(name, variations, carcols);
+            declared.extend(kit_parts(name, variations, carcols));
             for (owner, parts) in attachments {
                 for (file, bytes) in parts {
                     if owner != name && !declared.contains(file) {
@@ -1140,7 +1259,7 @@ mod tests {
     }
 
     #[test]
-    fn kit_alias_is_scoped_and_skips_alternatives() {
+    fn kit_alias_is_scoped_and_keeps_alternatives() {
         let cars = nested(&[("car.yft", b"base"), ("other.yft", b"other")]);
         let parts = nested(&[("kit_roof_1.yft", b"fenders"), ("kit_skirt_1.yft", b"bumper"),
             ("kit_b1.yft", b"a"), ("kit_b2.yft", b"b")]);
@@ -1159,7 +1278,9 @@ mod tests {
         let files = catalog.files("car").unwrap();
         assert_eq!(files["kit_roof_1.yft"], b"fenders");
         assert_eq!(files["kit_skirt_1.yft"], b"bumper");
-        assert!(!files.contains_key("kit_b1.yft"));
+        assert_eq!(files["kit_b1.yft"], b"a");
+        assert_eq!(files["kit_b2.yft"], b"b");
+        assert!(!catalog.files("other").unwrap().contains_key("kit_b1.yft"));
         assert!(!catalog.files("other").unwrap().contains_key("kit_roof_1.yft"));
     }
 
@@ -1329,5 +1450,77 @@ mod tests {
         fs::write(&a, b"").unwrap();
         fs::write(&b, b"").unwrap();
         assert!(inspect_paths(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn excludes_carcols_mod_parts_from_vehicle_list_while_keeping_them_for_import() {
+        let carcols = br#"<?xml version="1.0" encoding="UTF-8"?>
+<CVehicleModelInfoVarGlobal>
+  <Kits>
+    <Item>
+      <kitName>8831_nisa31_modkit</kitName>
+      <visibleMods>
+        <Item>
+          <modelName>nisa31_spoiler_1</modelName>
+          <type>VMT_SPOILER</type>
+          <linkedModels>
+            <Item>nisa31_spoiler_1_part</Item>
+          </linkedModels>
+        </Item>
+      </visibleMods>
+      <linkMods>
+        <Item>
+          <modelName>nisa31_spoiler_1_part</modelName>
+          <bone>chassis</bone>
+        </Item>
+      </linkMods>
+    </Item>
+  </Kits>
+</CVehicleModelInfoVarGlobal>"#;
+        let dir = pack(&[
+            ("stream/nisa31.yft", b"body"),
+            ("stream/nisa31_hi.yft", b"body_hi"),
+            ("stream/tuning/nisa31_spoiler_1.yft", b"spoiler"),
+            ("stream/tuning/nisa31_spoiler_1_part.yft", b"linked"),
+            ("stream/nisa31_tuning.ytd", b"tex"),
+            ("common/carcols.meta", carcols),
+        ]);
+        let catalog = inspect_paths(&[dir.path().join("vehicles.zip")]).unwrap();
+        assert_eq!(catalog.names(), vec!["nisa31"]);
+        let lib = tempfile::tempdir().unwrap();
+        assert_eq!(
+            catalog.publish(lib.path(), vec!["nisa31".into()]).unwrap(),
+            vec!["nisa31"]
+        );
+        assert!(lib.path().join("nisa31/nisa31.yft").exists());
+        assert!(lib.path().join("nisa31/nisa31_spoiler_1.yft").exists());
+        assert!(lib.path().join("nisa31/nisa31_spoiler_1_part.yft").exists());
+        assert!(lib.path().join("nisa31/nisa31_tuning.ytd").exists());
+        assert!(lib.path().join("nisa31/carcols.meta").exists());
+    }
+
+    #[test]
+    fn loose_props_stay_with_their_car() -> Result<()> {
+        let meta: &[u8] = b"<root><Item><modelName>CAR</modelName></Item></root>";
+        let zip = pack(&[
+            ("pack/vehicles.meta", meta),
+            ("pack/stream/car.yft", b"car"),
+            ("pack/stream/car.ytd", b"textures"),
+            ("pack/stream/air_freshener.yft", b"prop"),
+            ("pack/stream/other.yft", b"other"),
+            ("pack/stream/other.ytd", b"textures"),
+        ]);
+        let catalog = inspect(&zip.path().join("vehicles.zip"))?;
+        // A model with its own textures can still be a vehicle that the metadata leaves out.
+        assert_eq!(catalog.names(), ["car", "other"]);
+        let library = tempfile::tempdir().map_err(err)?;
+        catalog.publish(library.path(), vec!["car".into()])?;
+        assert!(library.path().join("car/air_freshener.yft").is_file());
+        assert!(!library.path().join("car/other.yft").exists());
+
+        // Without metadata there is nothing to tell them apart.
+        let zip = pack(&[("stream/car.yft", b"car"), ("stream/air_freshener.yft", b"prop")]);
+        assert_eq!(inspect(&zip.path().join("vehicles.zip"))?.names(), ["air_freshener", "car"]);
+        Ok(())
     }
 }
