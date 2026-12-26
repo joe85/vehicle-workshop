@@ -703,9 +703,20 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let local = style::local_finish(folder, model, d, &assets);
-    let paints = style::paints(folder, model, None, &names);
-    let pearl = style::car_pearl(folder, model);
-    let secondary = style::fixed_car_paints(folder, model)[1];
+    let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
+    let mut paints = style::paints(folder, model, None, &names);
+    let [authored, mut secondary] = style::fixed_car_paints(folder, model);
+    if let Some([r, g, b]) = picked {
+        let hex = format!("{r:02x}{g:02x}{b:02x}");
+        if paints.0 == paints.1 {
+            paints.1 = hex.clone();
+        }
+        paints.0 = hex;
+        if secondary.is_some() && secondary == authored {
+            secondary = picked;
+        }
+    }
+    let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
     let mats: Vec<_> = d
         .shaders

@@ -558,11 +558,6 @@ pub(crate) fn fixed_vehicle_paints(folder: &Path, model: &str, aircraft: bool) -
     }
 }
 
-/// A car with one factory colour can still be resprayed. A local paint choice stays fixed.
-pub(crate) fn repaintable(folder: &Path, model: &str) -> bool {
-    local_paint(folder, model).is_none() && fixed_car_paints(folder, model)[0].is_some()
-}
-
 /// Read a single authored car primary or watercraft secondary colour (RGB tuple).
 pub fn single_car_paint(folder: &Path, model: &str, boat_secondary: bool) -> Option<(u8, u8, u8)> {
     let [r, g, b] = if boat_secondary {
@@ -595,7 +590,6 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
         fixed_car_paints(folder, "car"),
         [Some([13, 17, 22]), Some([140, 144, 149])]
     );
-    assert!(repaintable(folder, "car"));
     set(colors("000 027 027 131"));
     assert_eq!(car_pearl(folder, "car"), Some([192, 14, 26]));
     assert_eq!(fixed_car_paints(folder, "car"), [Some([13, 17, 22]), Some([192, 14, 26])]);
@@ -608,7 +602,6 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
     set(colors("0 18") + &colors("1 2"));
     assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
     assert_eq!(fixed_vehicle_paints(folder, "car", true), [None; 2]);
-    assert!(!repaintable(folder, "car"));
     set(colors("0 18"));
     write("vehicles.meta", "<type>VEHICLE_TYPE_HELI</type>");
     assert_eq!(fixed_vehicle_paints(folder, "car", aircraft(folder, "car", &[])),
@@ -620,11 +613,8 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
     assert_eq!(paints(folder, "car", None, &[]), ("8c9095".into(), "0d1116".into()));
     assert_eq!(fixed_vehicle_paints(folder, "car", true),
         [Some([140, 144, 149]), Some([13, 17, 22])]);
-    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
-    assert!(!repaintable(folder, "car"));
     write("vehicles.meta", "<type>VEHICLE_TYPE_BOAT</type>");
     assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
-    assert!(!repaintable(folder, "car"));
 }
 
 /// Use a repeatable source pair for the gallery. A near-black first swatch

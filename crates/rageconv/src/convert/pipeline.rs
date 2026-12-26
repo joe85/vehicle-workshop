@@ -393,6 +393,7 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub paint: crate::paint_choice::PaintChoice,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
@@ -592,6 +593,7 @@ pub struct ConversionResult {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub paint: crate::paint_choice::PaintChoice,
     pub plate_mounts: super::plates::Mounts,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
@@ -626,6 +628,7 @@ pub struct ConvertOptions {
 impl Default for ConvertOptions {
     fn default() -> Self {
         ConvertOptions {
+            paint: Default::default(),
             group_draw_buckets: false,
             recover_physics: false,
             door_hinges: false,
@@ -1064,13 +1067,17 @@ fn convert_level(
     for tx in &texs {
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
-    let [authored, secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
-    // One factory colour is only where the car starts. Leave its panels on the native
-    // paint so they can be resprayed, unless artwork has to be blended into that colour.
-    let repaintable = !aircraft && crate::preview_style::repaintable(folder, &model)
+    let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
+    let [authored, mut secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
+    let picked = o.paint.colour().filter(|_| !aircraft && !boat && !bike);
+    if picked.is_some() && secondary_paint.is_some() && secondary_paint == authored {
+        secondary_paint = picked; // A car in one colour stays in one colour.
+    }
+    // Leave the panels on the native paint so they can be resprayed, unless artwork has to be blended into the colour.
+    let repaintable = o.paint == crate::paint_choice::PaintChoice::Unlocked && !aircraft && authored.is_some()
         && crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets).is_empty()
         && crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets).liveries.is_empty();
-    let primary = authored.filter(|_| !repaintable);
+    let primary = picked.or(authored).filter(|_| !repaintable);
     if repaintable {
         report.add("info", "materials", "Single factory colour left on repaintable native paint");
     }
@@ -1099,13 +1106,13 @@ fn convert_level(
     let paint4_swatch = if primary.is_none() && !aircraft && !boat
         && g5.fragment.drawable.shaders.iter().any(|s| s.name.as_deref() == Some("vehicle_paint4"))
     {
-        crate::preview_style::first_primary(folder, &model).and_then(&mut bake)
+        picked.or_else(|| crate::preview_style::first_primary(folder, &model)).and_then(&mut bake)
     } else {
         paint_swatch.clone()
     };
     let secondary_swatch = if o.secondary_color.is_some() {
         None // Respect an explicit --secondary-color.
-    } else if secondary_paint.is_some() && secondary_paint == authored && paint4_swatch.is_some() {
+    } else if secondary_paint.is_some() && secondary_paint == picked.or(authored) && paint4_swatch.is_some() {
         paint4_swatch.clone()
     } else {
         secondary_paint.and_then(bake)
@@ -1128,7 +1135,6 @@ fn convert_level(
     for tx in &texs {
         assets.entry(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase()).or_insert_with(|| tx.clone());
     }
-    let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
     let bike_paint = if bike { crate::preview_style::first_primary(folder, &model) } else { None };
     let mut paint_layers = std::collections::HashMap::new();
     if primary.or(bike_paint).is_some() && o.name.is_some() {
@@ -1189,7 +1195,8 @@ fn convert_level(
         secondary_color: secondary,
         texture_assets: Some(assets),
         primary_color: primary,
-        pearl: crate::preview_style::car_pearl(folder, &model),
+        // The factory pearl belongs to the factory colour.
+        pearl: crate::preview_style::car_pearl(folder, &model).filter(|_| picked.is_none()),
         secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
         bike_paint,
         paint_layers,
@@ -1671,6 +1678,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         tyres: a.tyres,
         brake_inset: a.brake_inset,
         plate: a.plate.clone(),
+        paint: a.paint,
         high_beams: a.high_beams,
         beams: a.beams,
         aircraft_entries: a.aircraft_entries,

@@ -465,6 +465,7 @@ pub fn build(
     layouts: &BTreeMap<String, Layout>,
     settings: &handling::tuning::Settings,
     plate: Option<&plate::Plate>,
+    paint: PaintChoice,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -507,6 +508,7 @@ pub fn build(
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
+    options.paint = paint;
     options.recover_physics = car;
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
