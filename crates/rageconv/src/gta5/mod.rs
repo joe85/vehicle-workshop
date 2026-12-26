@@ -4,6 +4,7 @@
 pub mod bounds;
 pub mod drawable;
 pub mod fragment;
+mod lamp_names;
 pub mod names;
 pub mod reader;
 pub mod texture;
@@ -197,7 +198,10 @@ pub fn read_yft_bytes(data: &[u8]) -> RResult<Gta5Fragment> {
         return Err(format!("unsupported yft version {}", rsc.version));
     }
     let res = Res::new(rsc.r#virtual.clone(), rsc.physical.clone());
-    let (frag, ctx) = fragment::read_fragment(res, rsc.version == YFT_GEN9, 0x5000_0000)?;
+    let (mut frag, ctx) = fragment::read_fragment(res, rsc.version == YFT_GEN9, 0x5000_0000)?;
+    if let Some(skeleton) = &mut frag.drawable.skeleton {
+        lamp_names::repair(&mut skeleton.bones);
+    }
     Ok(Gta5Fragment {
         rsc,
         res: ctx.res,

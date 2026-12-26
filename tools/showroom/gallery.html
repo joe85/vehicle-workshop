@@ -51,7 +51,7 @@ function filter() {
             link.hidden = !!angle.value && link.dataset.view !== angle.value;
         for (const group of item.querySelectorAll('section'))
             group.hidden = !group.querySelector('a:not([hidden])');
-        if (angle.value && !item.querySelector('a:not([hidden])')) item.hidden = true;
+        if (angle.value && !item.querySelector('a[data-view]:not([hidden])')) item.hidden = true;
     }
 }
 search.oninput = angle.onchange = filter;

@@ -146,7 +146,7 @@ def comparison(directory, model):
     temp.replace(directory / "index.html")
 
 
-def gallery(directory, status, views, *, night=False, single=False):
+def gallery(directory, status, views, *, night=False, single=False, both=False):
     """Build a local contact sheet. All paths are relative so runs can move."""
     cards = []
     options = {}
@@ -154,28 +154,41 @@ def gallery(directory, status, views, *, night=False, single=False):
         if not PACKAGE.fullmatch(model):
             raise ValueError("Invalid gallery path")
         images = []
-        if state == "saved":
+        periods = ("night", "day") if both else ("",)
+        if state != "saved":
+            images.append(f'<p>{escape(state)}</p>')
+            if not both:
+                periods = ()
+        title = model
+        if both and (directory / model / "index.html").is_file():
+            title = f'<a href="{model}/index.html">{model} · Day and night ↗</a>'
+        for period in periods:
             folder = "preview" if single else f"{model}/preview"
+            if period:
+                folder = f"{model}/{period}/preview"
+                if not (directory / folder).is_dir():
+                    continue
             for prefix in ("", "open-"):
+                if period == "day" and prefix:
+                    continue
                 group = []
                 for name, label in VIEW_LABELS.items():
                     view = prefix + name
                     base = f"{folder}/{view}"
-                    if not (directory / f"{base}.png").is_file() and (prefix or name not in views):
+                    if (both or prefix or name not in views) and not (directory / f"{base}.png").is_file():
                         continue
-                    title = ("Doors open · " if prefix else "") + label
-                    options[view] = title
+                    caption = ("Doors open · " if prefix else "") + label
+                    options[view] = caption
                     group.append(f'<a href="{base}.png" data-view="{view}" '
-                                 f'aria-label="{model} {title}"><img loading="lazy" '
-                                 f'src="{base}-card.png" alt="{title}"><span>{label}</span></a>')
+                                 f'aria-label="{model} {period} {caption}"><img loading="lazy" '
+                                 f'src="{base}-card.png" alt="{caption}"><span>{label}</span></a>')
                 if group:
-                    heading = '<h3>Passenger doors open</h3>' if prefix else ''
+                    text = " · ".join(filter(None, [period.title(), "Passenger doors open" if prefix else ""]))
+                    heading = f'<h3>{text}</h3>' if text else ''
                     images.append(f'<section>{heading}<div>{"".join(group)}</div></section>')
-        else:
-            images.append(f'<p>{escape(state)}</p>')
-        cards.append(f'<article><h2>{model}</h2>{"".join(images)}</article>')
+        cards.append(f'<article><h2>{title}</h2>{"".join(images)}</article>')
     page = Path(__file__).with_name("gallery.html").read_text(encoding="utf-8")
-    page = page.replace("@@TITLE@@", "Midnight · Low beams" if night else "Vehicle review")
+    page = page.replace("@@TITLE@@", "Day and night" if both else "Midnight · Low beams" if night else "Vehicle review")
     page = page.replace("@@OPTIONS@@", "".join(
         f'<option value="{key}">{value}</option>' for key,value in options.items()))
     page = page.replace("@@TOTAL@@", str(len(status))).replace(

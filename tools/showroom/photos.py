@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import compare
 import fleet
 import scenery
 from datetime import datetime
@@ -26,13 +27,40 @@ from vise_mcp import DevBridgeClient, DevBridgeHttpError
 # Retain Preview's original four filenames, including its three-quarter "rear".
 VIEWS = {"quarter": -39, "side": -90, "rear": -141, "front": 0, "straight-rear": 180}
 MIRRORS = {"quarter-right": 39, "side-right": 90, "rear-right": 141}
+LIGHT_SHOTS = {"taillights": ("straight-rear",), "headlights": ("front",), "lights": ("straight-rear", "front")}
 
 
-def shot_list(kind, opened=False):
-    angles = VIEWS | MIRRORS if opened else VIEWS
+def shot_list(kind, opened=False, shots=None):
+    angles = VIEWS | MIRRORS if opened or shots else VIEWS
     if opened and kind != "car":
         return {}
-    return angles | ({"interior": 0} if kind == "car" else {})
+    angles = angles | ({"interior": 0} if kind == "car" else {})
+    if shots is None:
+        return angles
+    names = (v.removeprefix("open-") for v in shots if v.startswith("open-") == opened)
+    return {name: angles[name] for name in names if name in angles}
+
+
+def select_shots(parser, options):
+    """Resolve the same camera and lighting choices for preflight and capture."""
+    if options.shots is None:
+        return None
+    names = [s.strip().lower() for s in options.shots.split(",")]
+    valid = set(fleet.VIEW_LABELS) | {"open-" + s for s in shot_list("car", True)}
+    shots = tuple(dict.fromkeys(v for name in names for v in LIGHT_SHOTS.get(name, (name,))))
+    for view in shots:
+        if view not in valid:
+            parser.error(f"Unknown shot {view!r}. Choose from {', '.join(sorted(valid | LIGHT_SHOTS.keys()))}.")
+    if "mural" in shots and (not options.mural or options.model.lower() == "all"):
+        parser.error("The mural shot needs one car and -Mural Race or Vice.")
+    opened = [v for v in shots if v.startswith("open-")]
+    if opened and options.day:
+        parser.error("Open-door views require -Night or -Both.")
+    if options.both and len(opened) == len(shots):
+        parser.error("Include a closed-door shot for daylight or use -Night.")
+    if not (options.day or options.both) and (opened or any(n in LIGHT_SHOTS for n in names)):
+        options.night = True
+    return shots
 
 
 def stage(model, installed):
@@ -148,12 +176,14 @@ def framing(angle, dimensions, kind="car", opened=False):
         # Stay at the verified head-on camera height for every heading.
         # A higher camera can cull the whole room on a narrow bike shot.
         aim = h * 0.42
-    if not s and kind == "car":
+    # Short, tall cars (e.g. the Willys) can also cull the room from the
+    # side. Use the same camera height and clearance as the head-on shot.
+    if kind == "car" and (not s or (distance < 10 and h / 1.76 >= width / 3.46)):
         # Keep the bay visible and leave clearance above the roof for the
         # board. Close end-on cameras can cause the room to be culled.
         distance = max(distance, 11.5)
         fov = max(13.1, math.degrees(2*math.atan(half_height*9/8/(distance-near_edge))))
-        aim += .14
+        aim = h * .42 + .14
     return distance, aim + distance * math.tan(0.045), fov
 
 
@@ -186,20 +216,21 @@ def photo_root(night):
     return base / "night" if night else base
 
 
-def capture_both(model, camera, *, mural=None):
+def capture_both(model, camera, *, mural=None, shots=None):
     if not fleet.PACKAGE.fullmatch(model):
         raise ValueError("Invalid vehicle package")
     directory = photo_root(False) / model / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     directory.mkdir(parents=True)
     for night in (False, True):
-        capture(model, camera, run_dir=directory, night=night, keep=night, mural=mural)
+        capture(model, camera, run_dir=directory, night=night, keep=night, mural=mural, shots=shots)
         # Publish the daytime set immediately, even if the second pass fails.
         fleet.comparison(directory, model)
     print(f"Combined gallery {directory / 'index.html'}", flush=True)
     return directory
 
 
-def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, keep=True, night=False, mural=None):
+def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, keep=True,
+            night=False, both=False, mural=None, shots=None):
     client = DevBridgeClient("http://127.0.0.1:" + str(int(os.environ["VISE_DEV_BRIDGE_PORT"])),
                              token=os.environ["VISE_DEV_BRIDGE_TOKEN"], timeout=12)
     script = (HERE / "photo.luau").read_text(encoding="utf-8")
@@ -264,9 +295,9 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
                 time.sleep(1)
 
     print(f"Loading {model}", flush=True)
-    if slot == 1:
+    if slot == 1 or both:
         run("setup")
-        if batch_dir:
+        if batch_dir and slot == 1:
             time.sleep(8)  # Let the one-time location banner fade out.
     wait("empty", timeout=4)
     run("request")
@@ -276,9 +307,9 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
         def poses_for(open_doors):
             return {name: ((0, 0, 0, 75) if name == "interior" else
                            (angle, *framing(angle, dimensions, kind, open_doors)))
-                    for name, angle in shot_list(kind, open_doors).items()}
+                    for name, angle in shot_list(kind, open_doors, shots).items()}
         poses = poses_for(False)
-        if mural:
+        if mural and (shots is None or "mural" in shots):
             # Centre the wall, including both edges in the 2:1 crop.
             poses["mural"] = (VIEWS["quarter"], 11.5, 1.8, 20.5 if mural == "Race" else 24, True)
         clearance = -dimensions[0][2]
@@ -311,10 +342,8 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
             dest = batch_dir / model
         else:
             dest = photo_root(night) / model / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        output = dest.parent
-        output.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=output) as tmp:
-            staging = Path(tmp) / "shots"
+        def save_period(staging):
+            nonlocal opened
             gallery = staging / "preview"
             gallery.mkdir(parents=True)
             def photograph(views):
@@ -332,22 +361,45 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
                     image.resize((640, 320), Image.Resampling.LANCZOS).save(gallery / f"{view}-card.png")
 
             photograph(poses)
-            if night and kind == "car" and run("open"):
+            open_poses = poses_for(True) if night else {}
+            if open_poses and run("open"):
                 opened = True
                 try:
                     wait("doors-ready", timeout=3)
-                    photograph(poses_for(True))
+                    photograph(open_poses)
                 finally:
                     opened = False
                     run("close")
                     wait("doors-ready", timeout=3)
-            shutil.copyfile(gallery / "quarter-card.png", staging / "preview.png")
-            if not batch_dir:
-                fleet.gallery(staging, {model: "saved"}, VIEWS, night=night, single=True)
-            if keep:
-                pose_vehicle(poses["quarter"])
-            staging.rename(dest)
-            finished = True
+            elif not poses:
+                raise RuntimeError(f"No requested views available for {model} (no working passenger doors).")
+            cover = next(iter(poses), None) or "open-" + next(iter(open_poses))
+            shutil.copyfile(gallery / f"{cover}-card.png", staging / "preview.png")
+            if not batch_dir or both:
+                compare.describe(staging, runner / "mods/stream/vehicles", {model: kind}, night, shots=shots)
+                fleet.gallery(staging, {model: "saved"}, poses, night=night, single=True)
+
+        # Keep the same vehicle, paint and registration for both lighting passes.
+        # Publish each period separately so a night failure leaves the day shots usable.
+        periods = ("day", "night") if both else ("night" if night else "day",)
+        for period in periods:
+            if both:
+                print(f"Lighting {period}", flush=True)
+            if both and period == "night":
+                night = True
+                run("setup")
+                time.sleep(2)  # Settle the new clock, weather and exposure.
+            target = dest / period if both else dest
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+                staging = Path(tmp) / "shots"
+                save_period(staging)
+                staging.rename(target)
+            if both:
+                fleet.comparison(dest, model)
+        if keep and poses:
+            pose_vehicle(next(iter(poses.values())))
+        finished = True
         print(f"Saved {dest}", flush=True)
     finally:
         try:
@@ -365,12 +417,19 @@ def capture(model, camera, *, kind="car", batch_dir=None, run_dir=None, slot=1, 
             raise BayError(f"Could not verify bay clearance for {model}: {exc}") from exc
         finally:
             run("release")
+    return dest
 
 
-def batch(camera, *, night=False):
+def batch(camera, *, night=False, both=False, before=None, before_label=None, after_label=None, shots=None):
     models = fleet.inventory(fleet.RUNNER / "mods")
+    if shots:
+        models = {name: kind for name, kind in models.items()
+                  if shot_list(kind, False, shots) or shot_list(kind, True, shots)}
+        if not models:
+            raise ValueError("No installed vehicle supports the selected shots.")
     directory = photo_root(night) / "batches" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     directory.mkdir(parents=True)
+    compare.describe(directory, fleet.RUNNER / "mods/stream/vehicles", models, night, both=both, shots=shots)
     print(f"Gallery {directory}", flush=True)
     status = dict.fromkeys(models, "pending")
 
@@ -378,43 +437,64 @@ def batch(camera, *, night=False):
         temp = directory / "progress.tmp"
         temp.write_text(json.dumps(status, indent=2), encoding="utf-8")
         temp.replace(directory / "progress.json")
-        fleet.gallery(directory, status, VIEWS, night=night)
+        fleet.gallery(directory, status, () if shots else VIEWS, night=night, both=both)
 
+    fatal = None
     for index, (model, kind) in enumerate(models.items(), 1):
         print(f"[{index}/{len(models)}] {model}", flush=True)
         status[model] = "capturing"
         save()
         try:
             capture(model, camera, batch_dir=directory, kind=kind, slot=index,
-                    keep=index == len(models), night=night)
+                    keep=index == len(models), night=night, both=both, shots=shots)
             status[model] = "saved"
         except Exception as exc:
             status[model] = f"Failed: {exc}"
             print(status[model], flush=True)
             if isinstance(exc, BayError):
-                raise
+                fatal = exc
+                break
         finally:
             save()
     count = list(status.values()).count("saved")
     print(f"Saved {count}/{len(models)} vehicles in {directory}")
+    if before:
+        compare.build(before, directory, directory / "review", before_label=before_label, after_label=after_label)
+    if fatal:
+        raise fatal
     if count != len(models):
         raise RuntimeError(f"See {directory / 'progress.json'} for missing views.")
+    return directory
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("stage", "scenery", "capture"))
     parser.add_argument("model")
     parser.add_argument("arg", help="Installed vehicle folder or game camera handle")
     parser.add_argument("--mural", choices=scenery.MURALS)
+    parser.add_argument("--shots", help="Comma-separated camera names or lights, taillights, headlights")
+    parser.add_argument("--before", type=Path, help="Saved Bay 01 run to compare with the new captures")
+    parser.add_argument("--before-label")
+    parser.add_argument("--after-label")
     lighting = parser.add_mutually_exclusive_group()
-    lighting.add_argument("--night", action="store_true")
-    lighting.add_argument("--both", action="store_true", help="One car, day then midnight in the same session")
-    options = parser.parse_args()
+    lighting.add_argument("--day", action="store_true", help="Day only")
+    lighting.add_argument("--night", action="store_true", help="Midnight only")
+    lighting.add_argument("--both", action="store_true", help="Day and midnight (default for the fleet)")
+    options = parser.parse_args(argv)
     action, model, arg = options.action, options.model, options.arg
+    shots = select_shots(parser, options)
     if model.lower() == "all":
-        if options.both:
-            parser.error("--both needs a single model name")
+        model = "all"
+        options.both = not (options.day or options.night)
+    labels = dict(before_label=options.before_label, after_label=options.after_label)
+    if options.before and action == "stage":
+        baseline = compare.check(options.before, model, night=options.night, both=options.both, shots=shots)
+        if model == "all":
+            installed = fleet.inventory(Path(arg).resolve().parents[1])
+            if not baseline.keys() & installed.keys():
+                parser.error("The baseline has no installed vehicles in common.")
+    if model == "all":
         if (fleet.RUNNER / ".workshop-bay01").read_text().strip() != "Fleet-Bay01-v1":
             raise ValueError("Unrecognized fleet runner.")
         if action == "stage":
@@ -422,10 +502,10 @@ if __name__ == "__main__":
         elif action == "scenery":
             refresh_scenery(arg, fleet.RUNNER)
         elif action == "capture":
-            batch(int(arg), night=options.night)
+            batch(int(arg), night=options.night, both=options.both, before=options.before, shots=shots, **labels)
         else:
             raise ValueError(action)
-        sys.exit(0)
+        return
     if not fleet.PACKAGE.fullmatch(model):
         raise ValueError("Use an installed Workshop package name, e.g. bmwm84_gta5.")
     if (RUNNER / ".workshop-bay01").read_text().strip() != "Direct-Bay01-v1":
@@ -436,8 +516,14 @@ if __name__ == "__main__":
         refresh_scenery(arg, RUNNER, options.mural)
     elif action == "capture":
         if options.both:
-            capture_both(model, int(arg), mural=options.mural)
+            directory = capture_both(model, int(arg), mural=options.mural, shots=shots)
         else:
-            capture(model, int(arg), night=options.night, mural=options.mural)
+            directory = capture(model, int(arg), night=options.night, mural=options.mural, shots=shots)
+        if options.before:
+            compare.build(options.before, directory, directory / "review", **labels)
     else:
         raise ValueError(action)
+
+
+if __name__ == "__main__":
+    main()

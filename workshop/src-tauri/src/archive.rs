@@ -284,6 +284,7 @@ impl Catalog {
                 }
             }
         }
+        self.keep_loose_props();
         // Associate data/ with its sibling stream/ using the nearest common
         // ancestor. A folder outside all vehicle branches is shared.
         let scopes: BTreeSet<_> = self.models.values().cloned().collect();
@@ -311,6 +312,29 @@ impl Catalog {
             }
         }
         Ok(())
+    }
+
+    /// Some cars ship loose props, such as air fresheners, beside their body. A model is one of these when a car in the
+    /// same folder is in vehicles.meta, the model is not, and it has no textures or high detail file of its own.
+    fn keep_loose_props(&mut self) {
+        let mut declared = BTreeSet::new();
+        for bytes in self.groups.values().filter_map(|g| g.files.get("vehicles.meta")) {
+            extract_tag_texts(&String::from_utf8_lossy(bytes), "modelName", &mut declared);
+        }
+        let cars: BTreeSet<_> = self.models.iter()
+            .filter(|(name, _)| declared.contains(*name))
+            .map(|(_, scope)| scope.clone()).collect();
+        let props: Vec<_> = self.models.iter()
+            .filter(|(name, scope)| {
+                let files = &self.groups[*scope].files;
+                cars.contains(*scope) && !declared.contains(*name)
+                    && ![".ytd", "+hi.ytd", "_hi.yft"].iter().any(|end| files.contains_key(&format!("{name}{end}")))
+            })
+            .map(|(name, _)| name.clone()).collect();
+        for name in props {
+            self.models.remove(&name);
+            self.mod_parts.insert(name);
+        }
     }
 
     pub(super) fn names(&self) -> Vec<String> {
@@ -1473,5 +1497,30 @@ mod tests {
         assert!(lib.path().join("nisa31/nisa31_spoiler_1_part.yft").exists());
         assert!(lib.path().join("nisa31/nisa31_tuning.ytd").exists());
         assert!(lib.path().join("nisa31/carcols.meta").exists());
+    }
+
+    #[test]
+    fn loose_props_stay_with_their_car() -> Result<()> {
+        let meta: &[u8] = b"<root><Item><modelName>CAR</modelName></Item></root>";
+        let zip = pack(&[
+            ("pack/vehicles.meta", meta),
+            ("pack/stream/car.yft", b"car"),
+            ("pack/stream/car.ytd", b"textures"),
+            ("pack/stream/air_freshener.yft", b"prop"),
+            ("pack/stream/other.yft", b"other"),
+            ("pack/stream/other.ytd", b"textures"),
+        ]);
+        let catalog = inspect(&zip.path().join("vehicles.zip"))?;
+        // A model with its own textures can still be a vehicle that the metadata leaves out.
+        assert_eq!(catalog.names(), ["car", "other"]);
+        let library = tempfile::tempdir().map_err(err)?;
+        catalog.publish(library.path(), vec!["car".into()])?;
+        assert!(library.path().join("car/air_freshener.yft").is_file());
+        assert!(!library.path().join("car/other.yft").exists());
+
+        // Without metadata there is nothing to tell them apart.
+        let zip = pack(&[("stream/car.yft", b"car"), ("stream/air_freshener.yft", b"prop")]);
+        assert_eq!(inspect(&zip.path().join("vehicles.zip"))?.names(), ["air_freshener", "car"]);
+        Ok(())
     }
 }

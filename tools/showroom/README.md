@@ -6,9 +6,59 @@ With VODKA closed, double-click **Photograph One Car.cmd** to photograph the ins
 
 For `-Both`, open `work/showroom-photos/<model>/<timestamp>/index.html`. Each run has one folder. The master gallery pairs the same angle in daylight and at midnight, then shows the nighttime passenger-door views. Click a photo to switch lighting at that angle, use the arrow keys to browse, or press Escape to close. The `day/` and `night/` folders each include their own gallery and `preview/` images. Copy the whole timestamp folder to keep every link working.
 
-Leave the terminal open. The script finishes on the front three-quarter view with doors shut. Close with Alt+F4 before starting another run. If the timed input misses the local Player prompt, select Player manually.
+Leave the terminal open. A standard run finishes on the front three-quarter view with doors shut. Close with Alt+F4 before starting another run. If the timed input misses the local Player prompt, select Player manually.
 
 The car gets six standard views including a straight rear shot and a driver's view. The camera uses the steering wheel and driver seat bones where available. The engine runs during interior shots to light the gauges. The script suppresses pedestrian spawning, sweeps a 45 m radius before turns and captures, and repeats the cleanup while the camera is active. It preserves the player and hides protected mission and scenario pedestrians.
+
+## Choose shots
+
+For a quick lighting check, run this from the repository root in PowerShell with VODKA closed.
+
+    .\tools\showroom\launch.ps1 -Direct -Shots taillights,headlights
+
+This saves two midnight photos per installed vehicle with the doors closed. `-Shots lights` is shorthand for both. Use `-Shots taillights` for just the straight rear or `-Shots headlights` for just the straight front. These use the normal low-beam setup with running lights. They don't activate the brakes or turn signals. Aircraft keep their own lights.
+
+Choose any combination of camera names, separated by commas. Duplicate views are captured once.
+
+    .\tools\showroom\launch.ps1 -Direct -Night -Shots straight-rear,rear,rear-right
+    .\tools\showroom\launch.ps1 -Direct -PhotoModel viper_gta5 -Both -Shots front,side,interior
+    .\tools\showroom\launch.ps1 -Direct -Shots front,open-front
+
+- Exterior names are `front`, `quarter`, `side`, `rear`, `straight-rear`, `rear-right`, `side-right` and `quarter-right`. The `rear` camera is a three-quarter view.
+- Use `interior` for the driver's view. Prefix a view with `open-` for a midnight shot with passenger doors open. Fleet runs skip bikes and aircraft for cabin and door views. For a wide wall shot, use `mural` with one car and `-Mural Race` or `-Mural Vice`.
+- Light shortcuts and open-door views default to midnight. Other views default to both periods for the fleet and daytime for one car. Use `-Day`, `-Night` or `-Both` to choose explicitly. With `-Both`, include at least one closed-door view for daylight.
+- Omit `-Shots` to run the full set. With `-Shots`, only named views are captured, including for night runs.
+
+To compare with a previous full day-and-night run, pass its folder to `-Before`. The review includes only the selected vehicles, lighting and angles. Skipped views don't count as missing.
+
+    .\tools\showroom\launch.ps1 -Direct -Shots lights -Before $before
+
+## Compare two builds
+
+Run these commands in PowerShell from the repository root. A full regression photographs the **installed** fleet in daylight and at midnight by default. Parked vehicles and uninstalled imports are excluded.
+
+    .\tools\showroom\launch.ps1 -Direct -PhotoModel all
+
+Copy the timestamped folder printed after `Gallery` and close the booth. Change builds and rebuild the installed vehicles in Workshop. A source checkout alone leaves the previously converted vehicles in the game. The booth only reads the installed packages and never operates Git.
+
+Pass the saved folder or its `index.html` to the second run. Replace the example timestamp with yours. Both labels are optional.
+
+    $before = '.\work\showroom-photos\batches\20261226-121049-750833'
+    .\tools\showroom\launch.ps1 -Direct -PhotoModel all -Before $before -BeforeLabel 'Master' -AfterLabel 'PR #40'
+
+Open the **Review** path printed at the end, `<new run>\review\index.html`. The review folder contains copies of the images and works offline. Copy the whole folder to share it. The original galleries remain intact. Allow extra space for both sets of PNGs.
+
+The overview and side-by-side photos work even when scripts are blocked. Open `review\browse.html` for the basic version, or open `review\index.html` in a browser with JavaScript enabled for the interactive controls.
+
+- Search by make, model or package. Filter the fleet by type or show only flagged or incomplete vehicles. **Show before** switches all overview thumbnails.
+- Open a vehicle to see each angle side by side. Open a photo and drag across it for a split view or use the left and right keys to switch versions. Escape returns to the vehicle.
+- Use **Flag issue** on an individual shot and enter a note. Flags stay in that browser for this review when local storage is available. **Export flags** saves a Markdown file with links to both originals. Put the file beside the review's `index.html` for the relative links to work. Export before moving the gallery or changing browsers.
+- Night comparisons come first. Choose **Night** or **Day** in the lighting filter to review just that period across the fleet. Each photo is paired by vehicle, lighting, angle and door state. The game may choose different paint on separate runs.
+- For full runs, use the same lighting options for both builds. Add `-Day` or `-Night` for a single lighting pass, including when comparing to older single-period runs. Use `-PhotoModel fmgt_gta5 -Both` for one car with both lighting passes.
+
+For two existing runs, generate a new review without starting the game. The third argument must be a new directory. This also works with older timestamped captures in their original layout.
+
+    python -B .\tools\showroom\compare.py $before $after .\work\my-review --before-label Master --after-label 'PR #40'
 
 ## Racing mural
 
@@ -53,7 +103,9 @@ Night-only sets go to `work/showroom-photos/night/<model>/<timestamp>/`. The gam
 
     .\tools\showroom\launch.ps1 -Direct -PhotoModel all
 
-**Launch Direct Bay 01.cmd** runs the daytime fleet. Open `work/showroom-photos/batches/<timestamp>/index.html` to search for models, compare one angle across the fleet, or click through to a full-size shot. Refresh the page to see newly completed models. Each vehicle has its own directory. Fleet motorcycles and aircraft get the five exterior views. Check `progress.json` for incomplete models. A model failure is recorded and the loop continues if the bay can be cleared. An unresolved spawn or removal stops the batch to prevent overlapping vehicles.
+**Launch Direct Bay 01.cmd** runs the full fleet. The booth takes the day and night photos of each vehicle in a single spawn before moving on. The same command accepts `-Both` in PowerShell. Use `-PhotoModel all -Day` or `-PhotoModel all -Night` to run only one period.
+
+Open `work/showroom-photos/batches/<timestamp>/index.html` to search for models, compare one angle across the fleet, or click through to a full-size shot. Refresh the page to see newly completed models. Each vehicle has its own directory with an index and separate `day/` and `night/` folders. Fleet motorcycles and aircraft get the five exterior views per period. Check `progress.json` for incomplete models. A model failure is recorded and the loop continues if the bay can be cleared. An unresolved spawn or removal stops the batch to prevent overlapping vehicles.
 
 The separate `work/photo-fleet` runner copies the installed packages and their shared registration, handling, engine audio and existing game configuration before launch. It excludes parked cars and raw imports. Allow disk space for the active collection plus a temporary copy during refresh. The fleet room is widened to 50 × 50 m to fit aircraft. Changes to the normal installation take effect on the next batch.
 

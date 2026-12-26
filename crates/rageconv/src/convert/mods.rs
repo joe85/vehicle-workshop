@@ -597,78 +597,7 @@ pub fn apply_mods(
             .set("mod_shader_records", Value::List(records));
     }
 
-    bind_mod_front_lamps(frag);
-
     Ok(())
-}
-
-fn bind_mod_front_lamps(frag: &mut Fragment) {
-    const FRONT_LAMPS: [(i128, &str); 6] = [
-        (1, "headlight_l"),
-        (2, "headlight_r"),
-        (5, "indicator_lf"),
-        (6, "indicator_rf"),
-        (14, "headlight_hi_l"),
-        (15, "headlight_hi_r"),
-    ];
-    let d = &mut frag.drawable;
-    let Some(bones) = d.skeleton.as_ref().map(|s| s.bones.clone()) else {
-        return;
-    };
-    let targets: Vec<(i128, usize)> = FRONT_LAMPS
-        .iter()
-        .filter_map(|&(id, name)| {
-            bones
-                .iter()
-                .position(|b| b.name.eq_ignore_ascii_case(name))
-                .map(|idx| (id, idx))
-        })
-        .collect();
-    if targets.is_empty() {
-        return;
-    }
-    for g in d
-        .lods
-        .iter_mut()
-        .flatten()
-        .flat_map(|l| &mut l.models)
-        .flat_map(|m| &mut m.geometries)
-    {
-        if d.shaders
-            .get(g.shader_index as usize)
-            .and_then(|s| s.name.as_deref())
-            != Some("vehicle_lightsemissive")
-        {
-            continue;
-        }
-        let alphas: Vec<i128> = {
-            let Some(colors) = g.vertices.colors.first().and_then(|c| c.as_ref()) else {
-                continue;
-            };
-            if colors.shape.get(1) != Some(&4) {
-                continue;
-            }
-            (0..g.vertices.count())
-                .map(|i| colors.get_int(4 * i + 3))
-                .collect()
-        };
-        for &(lamp_id, joint) in &targets {
-            let mut marked = vec![false; g.indices.size() / 3];
-            let mut any = false;
-            for (t, flag) in marked.iter_mut().enumerate() {
-                let a = g.indices.get_int(3 * t) as usize;
-                let b = g.indices.get_int(3 * t + 1) as usize;
-                let c = g.indices.get_int(3 * t + 2) as usize;
-                if alphas[a] == lamp_id && alphas[b] == lamp_id && alphas[c] == lamp_id {
-                    *flag = true;
-                    any = true;
-                }
-            }
-            if any {
-                super::lamps::attach(g, &marked, joint);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

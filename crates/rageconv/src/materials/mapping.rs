@@ -8,6 +8,7 @@ use crate::materials::registry::{MaterialInstance, ShaderRegistry};
 use crate::materials::shadergroup::ShaderRecord;
 use crate::pyobj;
 use crate::pyobj::{FromValue, NotByte, ToValue};
+use crate::textures::material_colour::source_name;
 use crate::value::{Dict, Value};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -722,7 +723,7 @@ pub fn emissive_body_atlas(
             .map(str::to_ascii_lowercase)
     };
     let Some(diffuse) = texture("DiffuseSampler") else { return false };
-    let Some(prefix) = diffuse.strip_suffix("_basecolor") else { return false };
+    let Some(prefix) = source_name(&diffuse).strip_suffix("_basecolor") else { return false };
     let metal = format!("{prefix}_metallic");
     if texture("SpecSampler").as_ref() != Some(&metal)
         || !assets.contains_key(&diffuse) || !assets.contains_key(&metal)
@@ -767,7 +768,7 @@ fn body_atlas_requires_paired_maps_untagged_alpha_and_mesh_majority() {
         ..Default::default()
     };
     let mut assets = HashMap::from([("body_basecolor".into(), ir::Texture::default())]);
-    let check = |assets: &HashMap<String, ir::Texture>, alpha: u8, other: usize| {
+    let check = |shader: &ir::Shader, assets: &HashMap<String, ir::Texture>, alpha: u8, other: usize| {
         let mesh = ir::Geometry {
             vertices: ir::VertexData {
                 positions: NdArray::from_f32(vec![3, 3], &[0.; 9]),
@@ -791,11 +792,26 @@ fn body_atlas_requires_paired_maps_untagged_alpha_and_mesh_majority() {
         };
         emissive_body_atlas(&d, 0, assets)
     };
-    assert!(!check(&assets, 255, 1));
+    assert!(!check(&shader, &assets, 255, 1));
     assets.insert("body_metallic".into(), ir::Texture::default());
-    assert!(check(&assets, 255, 1));
-    assert!(!check(&assets, 255, 2));
-    assert!(!check(&assets, 5, 1));
+    assert!(check(&shader, &assets, 255, 1));
+    assert!(!check(&shader, &assets, 255, 2));
+    assert!(!check(&shader, &assets, 5, 1));
+    // A copy in the material's own colour still counts as the body's picture.
+    let copy = "body_basecolor_rvc_times_cc0000";
+    let mut tinted = shader.clone();
+    tinted.params[0] = sampler("DiffuseSampler", copy);
+    assert!(!check(&tinted, &assets, 255, 1));
+    assets.insert(copy.into(), ir::Texture::default());
+    assert!(check(&tinted, &assets, 255, 1));
+}
+
+#[test]
+fn a_coloured_copy_follows_the_rules_for_its_picture() {
+    let copy = |picture: &str| format!("{picture}_rvc_times_cc0000");
+    assert!(tables().decoration.is_match(source_name(&copy("side_markers"))));
+    let glass = copy("lantglass");
+    assert!(lantern_glass(&glass, Some(&HashSet::from([glass.clone()]))));
 }
 
 fn _rotor_layer(shader: Option<&str>, diffuse: &str) -> bool {
@@ -811,6 +827,9 @@ fn _rotor_layer(shader: Option<&str>, diffuse: &str) -> bool {
             .iter()
             .any(|t| diffuse.contains(t))
 }
+
+/// Shared picture of the stock lamps with metal and roughness: key, name hash and label.
+const LAMP_SPECULAR: (&str, i64, &str) = ("C519947BDA597C29", 0xF16081FC, "native specular");
 
 /// Gen9 texture hashes corresponding to DiffuseSampler2 and BumpSampler2.
 pub const SECOND_DIFFUSE: u32 = 0x0DF47048;
@@ -1256,7 +1275,7 @@ pub(crate) fn translate_with_streams(
         ) && lantern_glass(&base, available_textures);
         let decoration = vn == Some("vehicle_dash_emissive_opaque")
             && avail_has(&base)
-            && tables().decoration.is_match(&base)
+            && tables().decoration.is_match(source_name(&base))
             && !["dash", "dial", "gauge", "speedo", "instrument"]
                 .iter()
                 .any(|t| base.contains(t));
@@ -1542,10 +1561,27 @@ pub(crate) fn translate_with_streams(
                                     act.result = Value::Str(format!(
                                         "V script render target '{srcv}' (runtime-rendered, not a texture asset)"
                                     ));
+                                } else if rt == "SpecularTex" && tgt == Some("standard_vehicle_glass") {
+                                    // GTA VI reads metal and roughness from it. The pictures of GTA V hold the
+                                    // strength of the shine, which turns windows into matte metal.
+                                    act.action = "native".into();
+                                    act.result = Value::Str(format!(
+                                        "'{srcv}' does not hold metal and roughness: native glass kept"
+                                    ));
+                                } else if rt == "SpecularTex"
+                                    && plan.v_shader.starts_with("vehicle_lightsemissive")
+                                    && tgt == Some("standard_vehicle_emissive_layer")
+                                {
+                                    // The same as for glass.
+                                    let (key, hash, label) = LAMP_SPECULAR;
+                                    m.set_texture(rt, Some(key), label, Some(hash))?;
+                                    act.action = "native".into();
+                                    act.result =
+                                        Value::Str(format!("'{srcv}' does not hold metal and roughness: {label}"));
                                 } else if tgt == Some("standard_vehicle_emissive_layer")
                                     && ((plan.v_shader.starts_with("vehicle_dash_emissive") && rt == "SpecularTex")
                                         || (plan.v_shader == "vehicle_lightsemissive"
-                                            && matches!(rt, "DiffuseTex" | "SpecularTex")
+                                            && rt == "DiffuseTex"
                                             && !use_shared_texture(&low, available_textures)))
                                     && avail_some
                                     && !avail_has(&low)
@@ -1555,7 +1591,7 @@ pub(crate) fn translate_with_streams(
                                     let (key, hash, label) = if rt == "DiffuseTex" {
                                         ("5D7A3A87CC19967D", 0x5C74C225, "native white")
                                     } else {
-                                        ("C519947BDA597C29", 0xF16081FC, "native specular")
+                                        LAMP_SPECULAR
                                     };
                                     m.set_texture(rt, Some(key), label, Some(hash))?;
                                     act.action = "native".into();
