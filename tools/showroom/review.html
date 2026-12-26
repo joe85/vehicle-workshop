@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vehicle Workshop · Before and after</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:dark;--paper:#121315;--card:#1c1e21;--line:#34373d;--ink:#f3f3ef;--dim:#abb0b8;--gold:#ffda60;--alert:#ff9986;--blue:#a7caff}
+body{margin:0;background:var(--paper);font:15px/1.45 system-ui,sans-serif;color:var(--ink)}
+header,.row,nav,.tools,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding:15px 4vw;background:#191a1d}
+main,header>div{width:min(92vw,1640px);margin:auto}
+.brand{font-size:12px;letter-spacing:.14em;font-weight:750;text-transform:uppercase}
+.brand svg{color:var(--gold);width:32px;vertical-align:middle;margin-right:10px}
+.grow{flex:1}
+main{padding:32px 0 72px}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(26px,3vw,38px);line-height:1.16;letter-spacing:-.035em;margin:6px 0}
+h2{font-size:17px;letter-spacing:-.01em}
+p,small,.subtle{color:var(--dim)}
+small{font-size:13px}
+code{font:13px ui-monospace,Consolas,monospace;color:var(--dim);overflow-wrap:anywhere}
+a{color:inherit;text-decoration:none}
+button,input,select,textarea,.btn{font:inherit;font-size:14px;background:var(--card);border:1px solid #42454b;padding:9px 13px;border-radius:7px;color:inherit}
+button,.btn,select{cursor:pointer}
+button:hover,.btn:hover,select:hover{background:#2d3035}
+button:disabled{opacity:.4;cursor:default}
+button[aria-pressed=true]{color:var(--gold);border-color:#9f8541;background:#39301d}
+button.flagged{color:var(--alert);background:#432824;border-color:#89493e}
+:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+input{width:min(310px,100%);padding:10px 13px}
+nav{gap:8px}
+.tools{margin:24px 0 18px;gap:10px}
+.label{font-weight:700;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim)}
+.before{color:var(--blue)}.after{color:var(--gold)}
+.runs{gap:24px;margin:15px 0 20px;overflow-wrap:anywhere}
+.runs span{margin-right:6px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,298px),1fr));gap:18px}
+.vehicle{display:block;border:1px solid var(--line);border-radius:11px;background:var(--card);overflow:hidden}
+.vehicle:hover{border-color:var(--gold)}
+.cover{position:relative;background:#0d0e0f;aspect-ratio:2}
+.cover img{position:absolute;inset:0}
+img{width:100%;display:block;aspect-ratio:2;object-fit:contain}
+.cover span,figure span{position:absolute;top:10px;left:10px;padding:4px 8px;border-radius:4px;background:#101114e8}
+.info{padding:14px 16px}
+.vehicle h2{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.info .row{margin-top:10px;gap:8px}
+.warn{color:var(--alert)}
+#back{color:var(--gold);font-weight:550}
+#detail .tools{padding:12px 0;position:sticky;top:0;z-index:1;background:#121315f7;border-bottom:1px solid var(--line)}
+article{margin:24px 0 40px;scroll-margin-top:110px}
+article .row{margin-bottom:10px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+figure,.absent{position:relative;background:var(--card);border-radius:8px;overflow:hidden}
+figure a{display:block;cursor:zoom-in}
+figure:focus-within{outline:2px solid var(--gold)}
+.absent{display:grid;place-items:center;aspect-ratio:2;color:var(--alert)}
+textarea{width:100%;margin-top:10px;resize:vertical}
+dialog{padding:0;width:min(98vw,176vh,1920px);max-width:none;max-height:98dvh;border:1px solid var(--line);border-radius:10px;background:#121315}
+dialog::backdrop{background:#060709ed}
+#frame{position:relative;cursor:ew-resize;touch-action:none}
+#frame img+img{position:absolute;inset:0;clip-path:inset(0 0 0 var(--cut))}
+#bar{position:absolute;top:0;bottom:0;left:var(--cut);width:2px;background:#fff;box-shadow:0 0 8px #000;pointer-events:none}
+#bar:after{content:"↔";position:absolute;top:50%;transform:translate(-48%,-50%);background:var(--ink);color:var(--paper);border-radius:50%;padding:5px 8px}
+footer{padding:10px;gap:8px}
+footer button,.btn{padding:7px 10px}
+#store{padding:12px 4vw;background:#3b241e}
+#empty{padding:40px 0}
+html:not(.ready) :is(#export,#total,#overview .tools,#detail,.interactive){display:none}
+.ready .basic{display:none}
+.basic{margin:18px 0}
+.basic a,.interactive a{color:var(--gold);text-decoration:underline}
+@media(max-width:740px){
+ main{padding-top:18px}.pair{grid-template-columns:1fr}.tools,.runs,nav{gap:8px}
+ .brand{font-size:10px}.brand svg{display:none}
+ nav a{width:100%}nav button{flex:1}.hint{display:none}
+ header .row{gap:8px}#detail .tools{position:static}
+ #export{padding:6px 9px}input{width:100%}button,select{font-size:13px;padding:8px}
+}
+</style>
+<header><div class="row">
+<div class="brand"><svg viewBox="0 0 36 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 30V11L18 2l16 9v19M7 30V13h22v17M8 18h20M8 23h20M8 28h20"/></svg>Vehicle Workshop</div>
+<div class="grow"></div><small id="total"></small><button id="export" disabled>Export flags ↓</button>
+</div></header>
+<div id="store" role="alert" hidden>Local storage is unavailable. Export your flags before closing this page.</div>
+<main>
+<!-- fleet -->
+<section id="overview">
+<div class="label">Bay 01 &nbsp; / &nbsp; Fleet review</div><h1>Before &amp; after</h1>
+@@VERSIONS@@
+<p>Choose a vehicle to compare its shots. The game can select a different paint color on each spawn.</p>
+<p class="basic">@@COUNT@@ · Open in a browser with JavaScript enabled for search, split view and flags.</p>
+<div class="tools">
+<input type="search" id="search" placeholder="Search make, model or package" aria-label="Find vehicle">
+<select id="kind" aria-label="Vehicle type"><option value="">All vehicle types</option></select>
+<select id="lighting" aria-label="Fleet lighting" hidden><option value="">All lighting</option><option value="night">Night</option><option value="day">Day</option></select>
+<select id="status" aria-label="Review status"><option value="">All vehicles</option><option value="flags">Flagged</option><option value="missing">Incomplete</option></select>
+<button id="covers" aria-pressed="false">Show before</button>
+<div class="grow"></div><small id="count" aria-live="polite"></small>
+</div>
+<div id="grid">@@CARDS@@</div><p id="empty" hidden>No vehicles match these filters.</p>
+<p class="interactive"><a href="browse.html">Basic gallery</a></p>
+</section>
+<!-- interactive -->
+<section id="detail" hidden>
+<nav><a id="back" href="#">← Fleet overview</a><div class="grow"></div>
+<button id="prev">← Previous vehicle</button><button id="next">Next vehicle →</button></nav>
+<h1 id="name"></h1><code id="package"></code>
+<div class="row runs" id="versions"></div>
+<div class="tools"><select id="period" aria-label="Lighting"><option value="">All lighting</option><option value="day">Day</option><option value="night">Night</option></select>
+<select id="angle" aria-label="Camera angle"><option value="">All angles</option></select>
+<button id="flagfilter" aria-pressed="false">Flagged only</button><div class="grow"></div>
+<small class="hint">Open a photo to compare at full size or drag the split.</small><small id="progress"></small></div>
+<div id="issues" class="warn"></div>
+<div id="shots"></div><p id="none" hidden>No matching shots.</p>
+</section>
+</main>
+<dialog aria-label="Full resolution comparison">
+<div id="frame"><img id="first" alt="Before"><img id="second" alt="After"><div id="bar"></div></div>
+<footer><small id="caption" class="grow"></small>
+<button id="showBefore">Before</button><button id="split">Split</button><button id="showAfter">After</button>
+<button id="mark"></button><a class="btn" id="full" target="_blank" rel="noopener">Original ↗</a><button id="close">Close</button></footer>
+</dialog>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const data = JSON.parse($('data').textContent)
+const key = 'bay01.review.' + data.id
+const kinds = {car:'Cars',bike:'Motorcycles',aircraft:'Aircraft',unknown:'Other'}
+const rows = data.vehicles
+const viewer = document.querySelector('dialog')
+let flags = {}, current, selected, visible, lastScroll = 0
+try { flags = JSON.parse(localStorage.getItem(key) || '{}') }
+catch { $('store').hidden = false }
+function has(shot) { return Object.hasOwn(flags,shot.id) }
+function flagged(car) { return car.shots.filter(has).length }
+function incomplete(car) { return car.issues.length || car.shots.some(s => !s.before || !s.after) }
+function title(s) { return [s.period==='day'?'Day':'Night',s.view.startsWith('open-')?'Doors open':'',s.label].filter(Boolean).join(' · ') }
+function el(tag,text,style) {
+  const e=document.createElement(tag)
+  if(text!==undefined) e.textContent=text
+  if(style) e.className=style
+  return e
+}
+function image(files,alt) {
+  const img=el('img')
+  img.loading='lazy'
+  img.alt=alt
+  img.src=files[1]
+  return img
+}
+function totals() {
+  const n=Object.keys(flags).length
+  $('total').textContent=n+' flagged'
+  $('export').disabled=!n
+}
+function save(){
+  try { localStorage.setItem(key, JSON.stringify(flags)) }
+  catch { $('store').hidden=false }
+  totals()
+}
+function fleetShots(car){
+  const period=$('lighting').value
+  return period ? car.shots.filter(s=>s.period===period) : car.shots
+}
+function matches(){
+  const text=$('search').value.toLowerCase().trim(), kind=$('kind').value, state=$('status').value
+  return rows.filter(c=>(!kind||c.type===kind) && (c.name+' '+c.title).toLowerCase().includes(text)
+    && (!state || (state==='flags'?fleetShots(c).some(has):incomplete(c))))
+}
+function grid(){
+  const list=matches(), preferBefore=$('covers').ariaPressed==='true'
+  const cards=document.createDocumentFragment()
+  $('empty').hidden=!!list.length
+  const count=list.flatMap(fleetShots).filter(s=>s.before&&s.after).length
+  $('count').textContent=list.length+' / '+rows.length+' vehicles · '+count+' pairs'
+  for(const car of list) {
+    const card=el('a',undefined,'vehicle')
+    card.href='#'+car.name
+    const cover=el('div',undefined,'cover')
+    const shots=fleetShots(car)
+    const hero=shots.find(s=>s.view==='quarter') || shots[0]
+    if(hero) {
+      const side=hero.before && (preferBefore || !hero.after)?'before':'after'
+      cover.append(image(hero[side],car.title),el('span',side,'label '+side))
+    }
+    const info=el('div',undefined,'info'), meta=el('div',undefined,'row')
+    const pairs=shots.filter(s=>s.before&&s.after)
+    const counts=['night','day'].map(t=>[pairs.filter(s=>s.period===t).length,t])
+    meta.append(el('small',counts.filter(([n])=>n).map(([n,t])=>n+' '+t).join(' · ')||'No pairs','grow'))
+    if(incomplete(car)) meta.append(el('small','Incomplete','warn'))
+    if(flagged(car)) meta.append(el('small',flagged(car)+' flagged','warn'))
+    info.append(el('h2',car.title),el('code',car.name),meta)
+    card.append(cover,info)
+    cards.append(card)
+  }
+  $('grid').replaceChildren(cards)
+}
+function toggle(s){
+  if(has(s)) delete flags[s.id]
+  else flags[s.id]=''
+  save()
+  updateShot(s)
+}
+function flagButton(button,s){
+  button.classList.toggle('flagged',has(s))
+  button.textContent=has(s)?'Remove flag':'⚑ Flag issue'
+}
+function updateShot(s){
+  const row=$(s.id), note=row.querySelector('textarea')
+  flagButton(row.querySelector('button'),s)
+  note.hidden=!has(s)
+  note.value=flags[s.id]||''
+  if(viewer.open) flagButton($('mark'),s)
+  filterShots()
+}
+function shotRow(s){
+  const row=el('article'), heading=el('div',undefined,'row'), pair=el('div',undefined,'pair'), button=el('button')
+  row.id=s.id
+  const note=el('textarea')
+  note.placeholder='Describe the issue in this shot…'
+  note.setAttribute('aria-label','Issue for '+title(s))
+  note.rows=2
+  note.hidden=!has(s)
+  note.value=flags[s.id]||''
+  note.oninput=()=>{flags[s.id]=note.value;save()}
+  flagButton(button,s)
+  button.onclick=()=>{toggle(s);if(has(s)) note.focus({preventScroll:true})}
+  heading.append(el('h2',title(s),'grow'),button)
+  for(const side of ['before','after']) {
+    const files=s[side]
+    if(!files) { pair.append(el('div','Missing '+side+' shot','absent'));continue }
+    const fig=el('figure'), link=el('a')
+    link.href=files[0]
+    link.append(image(files,side+' · '+title(s)),el('span',side,'label '+side))
+    link.onclick=e=>{
+      if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return
+      e.preventDefault()
+      show(s,side)
+    }
+    fig.append(link)
+    pair.append(fig)
+  }
+  row.append(heading,pair,note)
+  return row
+}
+function filterShots(){
+  visible=current.shots.filter(s=>{
+    const keep=(!$('period').value||s.period===$('period').value) &&
+      (!$('angle').value||s.view.replace(/^open-/,'')===$('angle').value) &&
+      ($('flagfilter').ariaPressed!=='true'||has(s))
+    $(s.id).hidden=!keep
+    return keep
+  })
+  $('progress').textContent=visible.length+(visible.length===1?' shot':' shots')+' · '+flagged(current)+' flagged'
+  $('none').hidden=!!visible.length
+}
+function route(){
+  if(viewer.open) viewer.close()
+  const wasGrid=!current
+  current=rows.find(c=>c.name===location.hash.slice(1))
+  if(wasGrid && current) lastScroll=window.scrollY
+  $('detail').hidden=!current
+  $('overview').hidden=!!current
+  if(!current){grid();scrollTo(0,lastScroll);return}
+  $('name').textContent=current.title
+  $('package').textContent=current.name
+  $('issues').replaceChildren(...current.issues.map(text=>el('div',text)))
+  const list=matches(),i=list.indexOf(current)
+  $('prev').disabled=i<1
+  $('next').disabled=i<0||i+1===list.length
+  $('prev').onclick=()=>location.hash=list[i-1].name
+  $('next').onclick=()=>location.hash=list[i+1].name
+  $('shots').replaceChildren(...current.shots.map(shotRow))
+  $('flagfilter').ariaPressed='false'
+  $('period').value=$('lighting').value
+  if(!current.shots.some(s=>s.period===$('period').value)) $('period').value=''
+  $('period').hidden=new Set(current.shots.map(s=>s.period)).size<2
+  $('angle').value=''
+  filterShots()
+  scrollTo(0,0)
+}
+function cut(amount){
+  const value=Math.max(0,Math.min(100,amount))
+  $('frame').style.setProperty('--cut',value+'%')
+  $('bar').hidden=value===0||value===100
+  $('full').href=selected[value>=50?'before':'after'][0]
+  $('full').textContent=(value>=50?'Before':'After')+' ↗'
+  for(const [id,n] of [['showBefore',100],['showAfter',0],['split',50]]) $(id).ariaPressed=String(n===value)
+}
+function show(s,side){
+  selected=s
+  $('first').src=(s.before||s.after)[0]
+  $('second').src=(s.after||s.before)[0]
+  $('caption').textContent=current.title+' · '+title(s)
+  $('showBefore').disabled=!s.before
+  $('showAfter').disabled=!s.after
+  $('split').disabled=!s.before||!s.after
+  flagButton($('mark'),s)
+  cut(side==='before'?100:0)
+  viewer.showModal()
+}
+function drag(e){
+  if($('split').disabled)return
+  const rect=$('frame').getBoundingClientRect()
+  cut(100*(e.clientX-rect.left)/rect.width)
+}
+$('frame').onpointerdown=e=>{e.preventDefault();$('frame').setPointerCapture(e.pointerId);drag(e)}
+$('frame').onpointermove=e=>{if($('frame').hasPointerCapture(e.pointerId))drag(e)}
+$('showBefore').onclick=()=>cut(100)
+$('showAfter').onclick=()=>cut(0)
+$('split').onclick=()=>cut(50)
+$('close').onclick=()=>viewer.close()
+$('mark').onclick=()=>toggle(selected)
+viewer.onkeydown=e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+    e.preventDefault()
+    $(e.key==='ArrowLeft'?'showBefore':'showAfter').click()
+  }
+}
+$('export').onclick=()=>{
+  const lines=['# Vehicle Workshop review','', 'Before — '+data.before, 'After — '+data.after,'']
+  for(const c of rows) if(flagged(c)){
+    lines.push('## '+c.title+' ('+c.name+')','')
+    for(const s of c.shots.filter(has)){
+      lines.push('### '+title(s),'',flags[s.id]||'Flagged for review','')
+      for(const side of ['before','after']) lines.push(s[side]?'['+side+']('+s[side][0]+')':'Missing '+side)
+      lines.push('')
+    }
+  }
+  const a=el('a')
+  a.download='vehicle-review-'+data.id.slice(0,8)+'.md'
+  a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/markdown;charset=utf-8'}))
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+}
+$('versions').append(...document.querySelector('.runs').cloneNode(true).children)
+for(const [kind,label] of Object.entries(kinds)){
+  const n=rows.filter(c=>c.type===kind).length
+  if(n) $('kind').add(new Option(label+' ('+n+')',kind))
+}
+const angles=new Map(rows.flatMap(c=>c.shots.map(s=>[s.view.replace(/^open-/,''),s.label])))
+for(const [id,label] of angles) $('angle').add(new Option(label,id))
+$('lighting').hidden=new Set(rows.flatMap(c=>c.shots.map(s=>s.period))).size<2
+$('search').oninput=$('kind').onchange=$('status').onchange=$('lighting').onchange=grid
+$('covers').onclick=()=>{
+  const before=$('covers').ariaPressed!=='true'
+  $('covers').ariaPressed=String(before)
+  $('covers').textContent=before?'Show after':'Show before'
+  grid()
+}
+$('period').onchange=()=>{$('lighting').value=$('period').value;filterShots()}
+$('angle').onchange=filterShots
+$('flagfilter').onclick=()=>{$('flagfilter').ariaPressed=String($('flagfilter').ariaPressed!=='true');filterShots()}
+window.onhashchange=route
+history.scrollRestoration='manual'
+totals()
+route()
+document.documentElement.classList.add('ready')
+</script>
+</html>
