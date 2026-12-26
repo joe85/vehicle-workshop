@@ -1,0 +1,5 @@
+f420 press A 400
+f570 press A 350
+f750 press A 300
+f960 press A 350
+f1200 press A 350

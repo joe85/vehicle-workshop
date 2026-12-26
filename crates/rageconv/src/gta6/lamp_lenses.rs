@@ -9,10 +9,11 @@ use crate::ir::{self, Bone, ConversionReport, Geometry, Shader, VertexData};
 use crate::materials::registry::{MaterialInstance, ShaderRegistry};
 use crate::pyobj::StrMap;
 use crate::value::{Dict, NdArray, Value};
-use crate::convert::lamps::{carrier, plain_name, OUTER_TAILS};
-use crate::convert::signals::area;
+use crate::convert::lamps::{both_sides, carrier, family, plain_name};
+use crate::convert::signals::{area, is_front_joint, is_headlight_joint};
 use crate::skeleton::derive::{emitter_faces, rear_lamp_bounds, rigid_faces, Face};
-use super::lens_glass::{LensGlass, SHARED_GLASS};
+use crate::textures::material_colour::source_name;
+use super::lens_glass::{is_red_or_orange, LensGlass, Place, SHARED_GLASS};
 use super::{lamp_reflector, lens_cut, recovery};
 use std::collections::{HashMap, HashSet};
 
@@ -169,7 +170,7 @@ fn _diffuse(sh: &Shader) -> Result<Option<&Dict>, String> {
     material(sh).texture("DiffuseTex")
 }
 
-pub(super) fn source_texture(d: Option<&Dict>) -> Option<String> {
+pub(crate) fn source_texture(d: Option<&Dict>) -> Option<String> {
     d.and_then(|d| d.get("source_texture"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
@@ -432,12 +433,19 @@ const ANIMATED_LAMP: &str = "standard_vehicle_emissive_animated_bones";
 const LAYER_LAMP: &str = "standard_vehicle_emissive_layer";
 const REFLECTOR: &str = "standard_vehicle_2lyr_reflector";
 /// Output of a lit tail strip on the layered material, relative to a white texture at multiplier 1.
-/// GTA V's own multiplier for these lamps, which is clearly visible in game on a bright texture.
 pub(super) const TAIL_OUTPUT: f64 = 3.0;
-/// Output of a tail lamp that also brakes, relative to its light. The stock lamps have a white texture at multiplier 1.
-const SHARED_OUTPUT: f64 = 1.0;
+/// Output of a tail lamp relative to the light of its joint. The stock lamps have a white texture at multiplier 1.
+const LIT_OUTPUT: f64 = 1.0;
 /// Highest emissivemultiplier of the game's own lamp materials.
 const MAX_GLOW: f64 = 30.0;
+/// Steps of the emissivemultiplier per unit. Fine enough that lamps with nearly the same picture look the same.
+const GLOW_STEPS: f64 = 10.0;
+/// GTA V shows a lamp of this strength in full. More looks the same.
+const FULL_STRENGTH: f64 = 1.0;
+/// Steps of the strength of a dimmer lamp part, up to that of the brightest part. Nobody sees a smaller difference.
+const SHARE_STEPS: f64 = 20.0;
+/// Strength of a lamp part next to the brightest one of its kind, on its shader. None for the brightest.
+const LAMP_SHARE: &str = "workshop_lamp_share";
 /// Left and right tail lamp. GTA V keeps the lamp number in the vertex colour alpha.
 const V_TAIL_LAMPS: std::ops::RangeInclusive<i128> = 3..=4;
 /// Joints that switch a rear lamp in stock cars, on the body and on the boot lid.
@@ -466,9 +474,14 @@ pub(crate) fn is_rear_joint(name: &str) -> bool {
     REAR_JOINTS.contains(&plain_name(name))
 }
 
+/// Whether a (lowercase) joint carries a tail lamp.
+fn is_tail_joint(name: &str) -> bool {
+    name.starts_with("taillight_")
+}
+
 /// Whether a (lowercase) joint carries a lamp that glows with the light of its joint.
 pub(crate) fn is_lamp_joint(name: &str) -> bool {
-    is_rear_joint(name) || crate::convert::signals::is_signal_joint(name)
+    is_rear_joint(name) || is_front_joint(name)
 }
 
 /// Brake, reverse and signal lamps glow evenly over their whole surface, with the colour and strength of the light on
@@ -512,24 +525,30 @@ fn animated_lamp(sh: &Shader, registry: &ShaderRegistry) -> Result<Shader, Strin
     Ok(shader_from_material(mat, 0, v_shader(sh)))
 }
 
-pub(super) struct Pixels {
+pub(crate) struct Pixels {
     width: usize,
     height: usize,
     rgba: Vec<u8>,
 }
 
 impl Pixels {
-    pub(super) fn decode(tex: &ir::Texture) -> Option<Self> {
+    pub(crate) fn decode(tex: &ir::Texture) -> Option<Self> {
         let (width, height) = (usize::try_from(tex.width).ok()?, usize::try_from(tex.height).ok()?);
         let rgba = crate::textures::decode::decode_rgba(tex.mips.first()?, width, height, tex.dxgi_format).ok()?.data;
         (width > 0 && height > 0 && rgba.len() == 4 * width * height).then_some(Self { width, height, rgba })
     }
 
     /// Colour and opacity at wrapped texture coordinates.
-    pub(super) fn at(&self, uv: [f32; 2]) -> [u8; 4] {
+    pub(crate) fn at(&self, uv: [f32; 2]) -> [u8; 4] {
         let at = |t: f32, size: usize| ((t.rem_euclid(1.) * size as f32) as usize).min(size - 1);
         let i = 4 * (at(uv[1], self.height) * self.width + at(uv[0], self.width));
         [0, 1, 2, 3].map(|k| self.rgba[i + k])
+    }
+
+    /// The lowest and the highest opacity.
+    pub(super) fn opacity(&self) -> std::ops::RangeInclusive<u8> {
+        let all = || self.rgba.chunks_exact(4).map(|p| p[3]);
+        all().min().unwrap_or(0)..=all().max().unwrap_or(0)
     }
 
     /// Strongest colour channel (sRGB) at wrapped texture coordinates.
@@ -539,54 +558,217 @@ impl Pixels {
     }
 }
 
+/// Strength of the light of an sRGB value.
+fn linear(value: u8) -> f64 {
+    let v = f64::from(value) / 255.;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 /// emissivemultiplier that brings a lamp texture of this strength (sRGB) to the given output.
 ///
 /// GTA V multiplies its lamp textures in the shader, so authors draw them dark (80 to 110 of 255).
-pub(super) fn glow_for(peak: u8, output: f64) -> i64 {
-    let v = peak as f64 / 255.;
-    let linear = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    (output / linear.max(output / MAX_GLOW)).round() as i64
+fn glow_for(peak: u8, output: f64) -> f64 {
+    output / linear(peak).max(output / MAX_GLOW)
 }
 
-/// How a rear lamp is lit, with the emissivemultiplier for the texture of a tail lamp.
+/// How a rear lamp is lit, with the emissivemultiplier for the texture of a tail lamp in `GLOW_STEPS`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Glow {
     /// Only with the light of its joint.
     Switched,
     /// Same joint-driven glow, with the source lens colour on UV0 while off.
     Textured,
-    /// A tail lamp that glows by itself.
-    Always(i64),
-    /// A tail lamp with the light of its joint, which also brakes.
-    Shared(i64),
+    /// A tail lamp with the light of its joint.
+    Lit(i64),
+}
+
+/// Which triangles of a draw are lamps that glow with the light of their joint. None without such lamps.
+fn switched_faces(
+    g: &Geometry,
+    bones: &[Bone],
+    headlights: bool,
+    sh: &Shader,
+    registry: &ShaderRegistry,
+) -> Option<Vec<bool>> {
+    let v = &g.vertices;
+    let palette = g.bone_palette.as_deref().unwrap_or_default();
+    let known = v_shader(sh) == "vehicle_lightsemissive"
+        && sh.name.as_deref() == Some(LAYER_LAMP)
+        && registry.contains(ANIMATED_LAMP)
+        && registry.contains(REFLECTOR);
+    if !known || palette.is_empty() || v.blend_indices.is_none() || v.blend_weights.is_none() {
+        return None;
+    }
+    let switches = |name: &str| is_lamp_joint(name) && (headlights || !is_headlight_joint(name));
+    let switched: Vec<_> = palette.iter().map(|&b| switches(&bones[b as usize].name.to_ascii_lowercase())).collect();
+    let (ids, weights) = dominant(v);
+    // Never animate a triangle across two independently switched lights.
+    let on_joint = |face: &[usize; 3]| {
+        let id = ids[face[0]];
+        switched[id] && face.iter().all(|&i| weights[i] == 255 && ids[i] == id)
+    };
+    let mask: Vec<_> = tris(&g.indices).iter().map(on_joint).collect();
+    mask.contains(&true).then_some(mask)
+}
+
+/// Lamps of one draw that glow with the light of their joints.
+struct SwitchedLamp {
+    geometry: Geometry,
+    /// Material that shows the source picture with the light of the joint.
+    strip: Shader,
+    /// (Lowercase) name of the joint of every palette position.
+    joints: Vec<String>,
+    /// The second set of texture coordinates was blank and now is a copy of the first.
+    repaired: bool,
+}
+
+impl SwitchedLamp {
+    fn new(
+        mut geometry: Geometry,
+        source: &Shader,
+        bones: &[Bone],
+        registry: &ShaderRegistry,
+    ) -> Result<Self, String> {
+        let strip = animated_lamp(source, registry)?;
+        // GTA V uses vertex alpha for lamp IDs. Use the native strip's
+        // white modulation and red control stream from vertex_requirements.
+        geometry.vertices.colors.clear();
+        geometry.vertices.uvs.truncate(2);
+        let repaired = repair_shared_atlas_uv(&mut geometry.vertices, material(&strip))?;
+        let palette = geometry.bone_palette.as_deref().unwrap_or_default();
+        let joints = palette.iter().map(|&b| bones[b as usize].name.to_ascii_lowercase()).collect();
+        Ok(Self { geometry, strip, joints, repaired })
+    }
+
+    /// (Lowercase) name of the picture on the lamps of a joint, with its texture coordinates.
+    fn picture(&self, joint: &str) -> Result<(Option<String>, Option<&NdArray>), String> {
+        let uvs = &self.geometry.vertices.uvs;
+        let (key, uv) = if is_tail_joint(joint) {
+            ("EmissiveTex", uvs.iter().rev().flatten().next())
+        } else {
+            ("DiffuseTex", uvs.first().and_then(Option::as_ref))
+        };
+        let texture = source_texture(material(&self.strip).texture(key)?).map(|name| name.to_lowercase());
+        Ok((texture, uv.filter(|uv| uv.shape.get(1) == Some(&2))))
+    }
+}
+
+/// The middle one of (value, weight).
+fn median(mut values: Vec<(u8, f64)>) -> Option<u8> {
+    values.sort_unstable_by_key(|x| x.0);
+    let half = values.iter().map(|x| x.1).sum::<f64>() / 2.;
+    let mut sum = 0.;
+    let middle = values.iter().find(|x| {
+        sum += x.1;
+        sum >= half
+    });
+    middle.map(|x| x.0)
 }
 
 #[derive(Default)]
 pub(super) struct RearEmitters<'a> {
     textures: Option<&'a HashMap<String, ir::Texture>>,
+    /// Lamps with the light of another joint, as (bone of the lamp, bone of the light).
+    shared: Vec<(usize, usize)>,
+    /// How bright the source draws each of its materials, apart from the picture.
+    materials: Vec<f64>,
+    /// (source shader, family of lamps) -> strength of the material with its picture on these lamps
+    shown: HashMap<(i64, String), f64>,
     decoded: HashMap<String, Option<Pixels>>,
-    /// (source shader, glow) -> strip shader
-    strips: Vec<((i64, Glow), i64)>,
+    /// (picture, lamp on both sides of the car) -> strength (sRGB) of the picture on that lamp
+    strengths: HashMap<(String, String), u8>,
+    /// (source shader, glow, share in `SHARE_STEPS`) -> strip shader
+    strips: Vec<((i64, Glow, i64), i64)>,
     other: Variants,
+    /// The vehicle has a light for headlights.
+    pub(super) headlights: bool,
 }
 
 impl<'a> RearEmitters<'a> {
-    pub(super) fn new(textures: Option<&'a HashMap<String, ir::Texture>>) -> Self {
-        Self { textures, ..Default::default() }
+    pub(super) fn new(
+        textures: Option<&'a HashMap<String, ir::Texture>>,
+        shared: Vec<(usize, usize)>,
+        materials: Vec<f64>,
+    ) -> Self {
+        Self { textures, shared, materials, ..Default::default() }
     }
 
     /// Median strength (sRGB) of the part of a texture that a strip uses.
     pub(super) fn strength(&mut self, uv: Option<&NdArray>, faces: &[[usize; 3]], texture: Option<String>) -> Option<u8> {
-        let (name, textures) = (texture?.to_lowercase(), self.textures?);
-        let pixels = self.decoded.entry(name.clone()).or_insert_with(|| textures.get(&name).and_then(Pixels::decode));
-        let uv = uv.filter(|u| u.shape.get(1) == Some(&2));
-        let (pixels, uv) = (pixels.as_ref()?, uv?.to_f32());
+        let name = texture?.to_lowercase();
+        let uv = uv.filter(|u| u.shape.get(1) == Some(&2))?;
         let mut peaks: Vec<u8> = faces
             .iter()
-            .map(|f| pixels.peak([0, 1].map(|k| f.iter().map(|&i| uv[2 * i + k]).sum::<f32>() / 3.)))
+            .filter_map(|&f| self.peak(&name, uv, f))
             .collect();
         peaks.sort_unstable();
         peaks.get(peaks.len() / 2).copied()
+    }
+
+    /// Strength of a material next to the brightest one on lamps like `joint`, in `SHARE_STEPS`.
+    ///
+    /// The strips get the same strength whatever their picture (see `measure`), so without it a frame that the author
+    /// only lets glimmer would shine like the lamp inside.
+    fn share(&self, shader: i64, joint: &str) -> i64 {
+        let family = family(joint);
+        let brightest = self.shown.iter().filter(|((_, f), _)| *f == family).map(|x| *x.1).fold(0., f64::max);
+        let shown = self.shown.get(&(shader, family)).copied().unwrap_or(brightest);
+        (if brightest > 0. { shown / brightest * SHARE_STEPS } else { SHARE_STEPS }).round() as i64
+    }
+
+    /// Finds how strong the pictures of the lamps are, before `split` picks the materials.
+    ///
+    /// The source cuts a large lamp into several draws, and its picture can be a little different on the other side of the
+    /// car. All of that is one lamp for the eye, so it gets one strength.
+    pub(super) fn measure<'g>(
+        &mut self,
+        geometries: impl Iterator<Item = &'g Geometry>,
+        bones: &[Bone],
+        shaders: &[Shader],
+        registry: &ShaderRegistry,
+    ) -> Result<(), String> {
+        let mut samples: HashMap<(String, String), Vec<(u8, f64)>> = HashMap::new();
+        let mut pictures: HashMap<(i64, String), Vec<(u8, f64)>> = HashMap::new();
+        for g in geometries {
+            let sh = &shaders[g.shader_index as usize];
+            let Some(mask) = switched_faces(g, bones, self.headlights, sh, registry) else { continue };
+            let lamp = SwitchedLamp::new(_subset(g, &mask), sh, bones, registry)?;
+            let (slots, _) = dominant(&lamp.geometry.vertices);
+            let positions = rows3_f32(&lamp.geometry.vertices.positions);
+            for face in tris(&lamp.geometry.indices) {
+                let name = &lamp.joints[slots[face[0]]];
+                let on_material = pictures.entry((g.shader_index, family(name))).or_default();
+                let (Some(texture), Some(uv)) = lamp.picture(name)? else { continue };
+                if let Some(peak) = self.peak(&texture, uv, face) {
+                    let sample = (peak, area(face.map(|i| positions[i])).into());
+                    on_material.push(sample);
+                    samples.entry((texture, both_sides(name))).or_default().push(sample);
+                }
+            }
+        }
+        self.strengths = samples.into_iter().filter_map(|(lamp, peaks)| Some((lamp, median(peaks)?))).collect();
+        let shown = |((shader, family), peaks): ((i64, String), _)| {
+            // A picture that does not come with the car counts as white.
+            let picture = median(peaks).map_or(1., linear);
+            let strength = self.materials.get(shader as usize).copied().unwrap_or(FULL_STRENGTH);
+            ((shader, family), (picture * strength).min(FULL_STRENGTH))
+        };
+        self.shown = pictures.into_iter().map(shown).collect();
+        Ok(())
+    }
+
+    /// Strength (sRGB) of a texture in the middle of a triangle.
+    fn peak(&mut self, texture: &str, uv: &NdArray, face: [usize; 3]) -> Option<u8> {
+        let textures = self.textures?;
+        if !self.decoded.contains_key(texture) {
+            self.decoded.insert(texture.into(), textures.get(texture).and_then(Pixels::decode));
+        }
+        let pixels = self.decoded[texture].as_ref()?;
+        Some(pixels.peak([0, 1].map(|k| face.iter().map(|&i| uv.get_f64(2 * i + k) as f32).sum::<f32>() / 3.)))
     }
 
     pub(super) fn split(
@@ -618,46 +800,13 @@ impl<'a> RearEmitters<'a> {
         report: &mut ConversionReport,
     ) -> Result<Vec<Geometry>, String> {
         let si = g.shader_index;
-        let sh = &shaders[si as usize];
-        let v = &g.vertices;
-        let palette = g.bone_palette.as_deref().unwrap_or_default();
-        if v_shader(sh) != "vehicle_lightsemissive"
-            || sh.name.as_deref() != Some(LAYER_LAMP)
-            || !registry.contains(ANIMATED_LAMP)
-            || !registry.contains(REFLECTOR)
-            || palette.is_empty()
-            || v.blend_indices.is_none()
-            || v.blend_weights.is_none()
-        {
+        let layer = shaders[si as usize].clone();
+        let Some(mask) = switched_faces(&g, bones, self.headlights, &layer, registry) else {
             return split_rear_emitter(g, bones, shaders, registry, &mut self.other, report);
-        }
-
-        // Never animate a triangle across two independently switched lights.
-        let switched: Vec<_> = palette
-            .iter()
-            .map(|&b| is_lamp_joint(&bones[b as usize].name.to_ascii_lowercase()))
-            .collect();
-        let tails: Vec<Option<bool>> = palette
-            .iter()
-            .map(|&b| {
-                let name = bones[b as usize].name.to_ascii_lowercase();
-                lower_starts(&name, &["taillight_"]).then(|| OUTER_TAILS.contains(&name.as_str()))
-            })
-            .collect();
-        let (ids, weights) = dominant(v);
-        let mask: Vec<_> = tris(&g.indices)
-            .iter()
-            .map(|face| {
-                let id = ids[face[0]];
-                switched[id] && face.iter().all(|&i| weights[i] == 255 && ids[i] == id)
-            })
-            .collect();
-        if !mask.contains(&true) {
-            return split_rear_emitter(g, bones, shaders, registry, &mut self.other, report);
-        }
+        };
 
         let mut rest = vec![];
-        let mut lamp = split_off(g, &mask, &mut rest);
+        let lamp = split_off(g, &mask, &mut rest);
         let mut draws = vec![];
         for other in rest {
             draws.extend(split_rear_emitter(
@@ -669,69 +818,49 @@ impl<'a> RearEmitters<'a> {
                 report,
             )?);
         }
-        let strip = animated_lamp(&shaders[si as usize], registry)?;
-        let layer = shaders[si as usize].clone();
-        let diffuse = source_texture(_diffuse(&layer)?);
-        // GTA V uses vertex alpha for lamp IDs. Use the native strip's
-        // white modulation and red control stream from vertex_requirements.
-        lamp.vertices.colors.clear();
-        lamp.vertices.uvs.truncate(2);
-        let repaired = repair_shared_atlas_uv(&mut lamp.vertices, material(&strip))?;
-        let uv_note = if repaired {
-            " (blank UV1 repaired from shared atlas)"
-        } else {
-            ""
-        };
+        let lamp = SwitchedLamp::new(lamp, &layer, bones, registry)?;
+        let uv_note = if lamp.repaired { " (blank UV1 repaired from shared atlas)" } else { "" };
         report.add(
             "approximation",
             "materials",
             format!(
             "{} light triangles use lamp materials on their joints{uv_note}",
-            lamp.indices.size() / 3
+            lamp.geometry.indices.size() / 3
         ),
         );
-        // Lamps share an atlas, but a dark red tail strip and a grey brake strip need different multipliers.
-        let texture = source_texture(material(&strip).texture("EmissiveTex")?);
-        let (ids, _) = dominant(&lamp.vertices);
-        let faces = tris(&lamp.indices);
+        let (ids, _) = dominant(&lamp.geometry.vertices);
+        let faces = tris(&lamp.geometry.indices);
         // The layered material glows all the time, whatever its joint does. The animated one glows with the light of its
         // joint, as long as the skeleton lists the surface of that joint (see `glow_areas`).
-        let palette = lamp.bone_palette.as_deref().unwrap_or_default();
-        let mut owners = vec![Glow::Switched; faces.len()];
-        for (slot, tail) in tails.iter().enumerate() {
-            // A single source material can span the front signals and the rear cluster.
-            // Pick the unlit picture per joint so the front keeps its native reflector.
-            if tail.is_none() && !is_rear_joint(&bones[palette[slot] as usize].name.to_ascii_lowercase()) {
+        let mut glows = vec![Glow::Switched; lamp.joints.len()];
+        for (glow, name) in glows.iter_mut().zip(&lamp.joints) {
+            if !is_lamp_joint(name) {
                 continue;
             }
-            let own: Vec<_> = (0..faces.len()).filter(|&i| ids[faces[i][0]] == slot).collect();
-            if own.is_empty() {
-                continue;
-            }
-            let own_faces: Vec<_> = own.iter().map(|&i| faces[i]).collect();
-            let Some(shared) = *tail else {
-                let uv = lamp.vertices.uvs.first().and_then(Option::as_ref);
-                if self.strength(uv, &own_faces, diffuse.clone()).is_some_and(|peak| peak > 0) {
-                    for i in own {
-                        owners[i] = Glow::Textured;
-                    }
-                }
-                continue;
+            // Lamps share an atlas, but a dark red tail strip and a grey brake strip need different multipliers.
+            let strength = lamp.picture(name)?.0.and_then(|texture| self.strengths.get(&(texture, both_sides(name))));
+            let lit = strength.map_or(LIT_OUTPUT, |&peak| glow_for(peak, LIT_OUTPUT)) * GLOW_STEPS;
+            *glow = match strength {
+                _ if is_tail_joint(name) => Glow::Lit(lit.round() as i64),
+                // A black lamp is black while it is off, and its light does not depend on the picture.
+                Some(_) => Glow::Textured,
+                None => Glow::Switched,
             };
-            let output = if shared { SHARED_OUTPUT } else { TAIL_OUTPUT };
-            let uv = lamp.vertices.uvs.iter().take(2).rev().flatten().next();
-            let peak = self.strength(uv, &own_faces, texture.clone());
-            let multiplier = peak.map_or(output as i64, |peak| glow_for(peak, output));
-            for i in own {
-                owners[i] = if shared { Glow::Shared(multiplier) } else { Glow::Always(multiplier) };
-            }
         }
+        // Lamps with the light of another joint need two joints per vertex, so they are draws of their own.
+        let palette = lamp.geometry.bone_palette.as_deref().unwrap_or_default();
+        let shares = |slot: usize| self.shared.iter().any(|x| x.0 as i64 == palette[slot]);
+        let strengths: Vec<_> = lamp.joints.iter().map(|name| self.share(si, name)).collect();
+        let owners: Vec<_> =
+            faces.iter().map(|f| ids[f[0]]).map(|slot| (glows[slot], strengths[slot], shares(slot))).collect();
         let mut kinds = owners.clone();
         kinds.sort_unstable();
         kinds.dedup();
-        for glow in kinds {
-            let mut part = _subset(&lamp, &owners.iter().map(|&x| x == glow).collect::<Vec<_>>());
-            let known = self.strips.iter().find(|(k, _)| *k == (si, glow)).map(|x| x.1);
+        for kind in kinds {
+            let mut part = _subset(&lamp.geometry, &owners.iter().map(|&x| x == kind).collect::<Vec<_>>());
+            let (glow, share, _) = kind;
+            let key = (si, glow, share);
+            let known = self.strips.iter().find(|(k, _)| *k == key).map(|x| x.1);
             if matches!(glow, Glow::Switched | Glow::Textured) {
                 part = lamp_reflector::lay_pattern(part, glow == Glow::Textured);
             }
@@ -740,16 +869,23 @@ impl<'a> RearEmitters<'a> {
                 None => {
                     let mut variant = match glow {
                         Glow::Switched | Glow::Textured => switched_lamp(&layer, registry, glow == Glow::Textured)?,
-                        Glow::Always(_) => layer.clone(),
-                        Glow::Shared(_) => strip.clone(),
+                        Glow::Lit(_) => lamp.strip.clone(),
                     };
-                    if let Glow::Always(multiplier) | Glow::Shared(multiplier) = glow {
+                    if let Glow::Lit(steps) = glow {
                         let mat = variant.material.as_deref_mut().ok_or("Missing rear lamp material")?;
-                        mat.set_value("emissivemultiplier", &[multiplier as f64], "strength of a dark lamp texture")?;
+                        let multiplier = steps as f64 / GLOW_STEPS;
+                        mat.set_value("emissivemultiplier", &[multiplier], "strength of a dark lamp texture")?;
+                    }
+                    let share = share as f64 / SHARE_STEPS;
+                    if share < 1. {
+                        let mat = variant.material.as_deref_mut().ok_or("Missing rear lamp material")?;
+                        let full = f64::from(mat.value("emissivemultiplier")?[0]);
+                        mat.set_value("emissivemultiplier", &[full * share], "part dimmer than the rest of the lamp")?;
+                        variant.extras.set(LAMP_SHARE, Value::Float(share));
                     }
                     shaders.push(variant);
                     let index = shaders.len() as i64 - 1;
-                    self.strips.push(((si, glow), index));
+                    self.strips.push((key, index));
                     index
                 }
             };
@@ -759,29 +895,45 @@ impl<'a> RearEmitters<'a> {
     }
 }
 
-/// Surface per bone of the lamps that glow with the light of their joint, as rows of (bone, square metres). `bones` has
-/// the bone of every palette position.
-pub(super) fn glowing_faces(g: &Geometry, shader: Option<&str>, bones: &[i64]) -> Value {
+/// Whether the light of a material comes from the joints of its vertices.
+pub(super) fn shines_with_joint(shader: Option<&str>) -> bool {
+    shader == Some(ANIMATED_LAMP)
+}
+
+/// Surface of the lamps that glow with the light of a joint, as rows of (bone of the light, bone of the lamp, square
+/// metres that look away from the middle of the car, square metres). A dimmer part counts as much less. `bones` has the
+/// bone of every palette position and `lights` the lamps with the light of another joint.
+pub(super) fn glowing_faces(g: &Geometry, sh: &Shader, bones: &[i64], lights: &[(i64, i64)]) -> Value {
     let v = &g.vertices;
-    if !matches!(shader, Some(ANIMATED_LAMP | REFLECTOR)) || v.blend_indices.is_none() || v.blend_weights.is_none() {
+    let glows = matches!(sh.name.as_deref(), Some(ANIMATED_LAMP | REFLECTOR));
+    if !glows || v.blend_indices.is_none() || v.blend_weights.is_none() {
         return Value::None;
     }
+    let share = sh.extras.get(LAMP_SHARE).and_then(Value::as_f64).unwrap_or(1.);
     let (slots, _) = dominant(v);
     let pos = rows3_f32(&v.positions);
-    let mut areas: Vec<(i64, f64)> = vec![];
+    let mut areas: Vec<(i64, [f64; 2])> = vec![];
     for f in tris(&g.indices) {
         let Some(&bone) = bones.get(slots[f[0]]) else { continue };
         let side = |i: usize| [0, 1, 2].map(|k| (pos[f[i]][k] - pos[f[0]][k]) as f64);
-        let area = crate::skeleton::derive::cross(side(1), side(2)).iter().map(|x| x * x).sum::<f64>().sqrt() / 2.;
+        let normal = crate::skeleton::derive::cross(side(1), side(2));
+        let area = share * normal.iter().map(|x| x * x).sum::<f64>().sqrt() / 2.;
+        let away: f64 = [0, 1].map(|k| normal[k] * f.map(|i| pos[i][k] as f64).iter().sum::<f64>()).iter().sum();
+        let outwards = if away >= 0. { area } else { 0. };
         match areas.iter_mut().find(|(b, _)| *b == bone) {
-            Some((_, sum)) => *sum += area,
-            None => areas.push((bone, area)),
+            Some((_, sum)) => *sum = [sum[0] + outwards, sum[1] + area],
+            None => areas.push((bone, [outwards, area])),
         }
     }
-    Value::List(areas.into_iter().map(|(b, a)| Value::List(vec![Value::Int(b as i128), Value::Float(a)])).collect())
+    let light = |bone: i64| lights.iter().find(|x| x.0 == bone).map_or(bone, |x| x.1);
+    let row = |(b, [outwards, all]): (i64, [f64; 2])| {
+        Value::List(vec![Value::Int(light(b).into()), Value::Int(b.into()), Value::Float(outwards), Value::Float(all)])
+    };
+    Value::List(areas.into_iter().map(row).collect())
 }
 
-/// Tail lamps on other moving parts have no light joint to switch them. They keep the layered material and always glow.
+/// Tail lamps that are no rear lamps, such as buttons on the steering wheel, have no light joint to switch them. They
+/// keep the layered material and always glow.
 fn light_trim(
     g: Geometry,
     shaders: &[Shader],
@@ -849,15 +1001,7 @@ pub fn split_rear_emitter(
             let name = bones[b as usize].name.to_ascii_lowercase();
             lower_starts(&name, &["taillight_", "brakelight_", "reversinglight_"])
                 || (textured
-                    && matches!(
-                        name.as_str(),
-                        "indicator_lr"
-                            | "indicator_rr"
-                            | "breaklight_l"
-                            | "breaklight_r"
-                            | "reversingslight_l"
-                            | "reversingslight_r"
-                    ))
+                    && matches!(name.as_str(), "indicator_lr" | "indicator_rr"))
         })
         .collect();
     let (ids, mx) = dominant(v);
@@ -1053,15 +1197,24 @@ const PIECE: f32 = 0.012;
 /// The same along the outline of a lamp, where the colour of the glass changes.
 const EDGE_PIECE: f32 = 0.004;
 
+/// Numbers for the colour of lamp glass. The lamps of GTA VI have one clear picture on clear, orange and red glass.
+const CLEAR_GLASS: u8 = 2;
+const ORANGE_GLASS: u8 = 10;
+const RED_GLASS: u8 = 14;
+
 impl RearLamp {
-    fn colors(&self) -> [[u8; 4]; 3] {
+    /// Vertex colours of glass over this lamp. `glass` is the colour of its picture, if that is known.
+    fn colors(&self, glass: Option<[u8; 3]>) -> [[u8; 4]; 3] {
         // Banshee high-detail lens samples. Keep the per-function bytes
         // exact and use representative values for the varying mask channels.
         let (kind, tint, mask) = match self.name.as_str() {
-            name if name.starts_with("indicator_") => (7, 10, 32),
-            name if name.starts_with("reversinglight_") => (5, 2, 32),
-            name if name.starts_with("taillight_") => (5, 14, 24),
-            _ => (5, 14, 36), // brake, including the high-mounted stop light
+            // A signal has orange light of its own, so clear glass stays clear. Orange glass shows when it is off.
+            name if name.starts_with("indicator_") => {
+                (7, if glass.is_none_or(is_red_or_orange) { ORANGE_GLASS } else { CLEAR_GLASS }, 32)
+            }
+            name if name.starts_with("reversinglight_") => (5, CLEAR_GLASS, 32),
+            name if name.starts_with("taillight_") => (5, RED_GLASS, 24),
+            _ => (5, RED_GLASS, 36), // brake, including the high-mounted stop light
         };
         [[63, 255, kind, 255], [tint, 0, 0, mask], [128, 0, 128, 0]]
     }
@@ -1101,12 +1254,17 @@ impl RearLamp {
         (0..3).all(|k| (self.lo[k] - reach[k]..=self.hi[k] + reach[k]).contains(&p[k]))
     }
 
+    /// Distance from `p` to the box around the lamp.
+    fn distance(&self, p: [f32; 3]) -> f32 {
+        (0..3).map(|k| (p[k] - p[k].clamp(self.lo[k], self.hi[k])).powi(2)).sum::<f32>().sqrt()
+    }
+
     fn holds(&self, face: &[[f32; 3]; 3], margin: f32) -> bool {
         face.iter().all(|&p| self.contains(p, margin))
     }
 
     fn is_tail(&self) -> bool {
-        self.name.starts_with("taillight_")
+        is_tail_joint(&self.name)
     }
 
     /// Whether a glass triangle lies right on the lamp.
@@ -1125,6 +1283,10 @@ impl RearLamp {
 /// Distance from `p` to a triangle along the length of the car, with a view that falls by `view` per metre.
 fn depth(face: &Face, p: [f32; 3], view: f64) -> Option<f32> {
     let p = p.map(f64::from);
+    // Nearly all triangles of a lamp are to the left or right of the point.
+    if face.iter().all(|corner| corner[0] < p[0]) || face.iter().all(|corner| corner[0] > p[0]) {
+        return None;
+    }
     let [a, b, c] = &face.map(|[x, y, z]| [x, y, z + view * (y - p[1])]);
     let cross = |u: &[f64; 3], v: &[f64; 3], x: f64, z: f64| (v[0] - u[0]) * (z - u[2]) - (v[2] - u[2]) * (x - u[0]);
     let area = cross(a, b, c[0], c[2]);
@@ -1148,6 +1310,16 @@ pub(crate) fn overlap<'a>(faces: &[Face], other: impl Iterator<Item = &'a Face> 
         total += area;
     }
     if total > 0. { hidden / total } else { 0. }
+}
+
+/// The spots of the picture that these triangles show. None without texture coordinates.
+fn places(v: &VertexData, faces: &[[usize; 3]]) -> Vec<Place> {
+    let Some(Some(uv)) = v.uvs.first().filter(|u| u.as_ref().is_some_and(|u| u.shape.get(1) == Some(&2))) else {
+        return vec![];
+    };
+    let (pos, uv) = (rows3_f32(&v.positions), uv.to_f32());
+    let middle = |f: &[usize; 3]| [0, 1].map(|k| f.iter().map(|&i| uv[2 * i + k]).sum::<f32>() / 3.);
+    faces.iter().map(|f| (middle(f), area(f.map(|i| pos[i])))).collect()
 }
 
 /// Whether `p` is on a triangle. This also finds the rim of a pane, which cannot be seen from behind.
@@ -1255,6 +1427,12 @@ impl<'a> RearLenses<'a> {
         piece.iter().flatten().all(|&p| self.lamps.iter().any(|l| l.part == part && l.within_reach(p)))
     }
 
+    /// Whether `bind` makes a piece of glass on this source bone the glass of a lamp.
+    pub(super) fn covers(&self, piece: &[[[f32; 3]; 3]], bones: &[Bone], bone: usize) -> bool {
+        self.lamps.iter().any(|l| l.name.eq_ignore_ascii_case(&bones[bone].name))
+            || self.is_cover(piece, carrier(bones, bone))
+    }
+
     /// Marks the triangles that may become the glass of a lamp: everything skinned to a lamp, and covers on other bones.
     /// Windows, body paint, badges on trim and blended triangles stay as they are.
     fn cover_faces(&self, g: &Geometry, palette: &[i64], bones: &[Bone], glass: bool) -> Vec<bool> {
@@ -1314,7 +1492,7 @@ impl<'a> RearLenses<'a> {
     fn owner(&self, face: &[[f32; 3]; 3], part: usize, authored: Option<usize>) -> Option<usize> {
         let lamps = || self.lamps.iter().enumerate().filter(|(_, l)| l.part == part);
         let cluster = self.cluster(face, part, CLUSTER_MARGIN);
-        // Tail strips glow by themselves. The other lamps behind the same glass need it more.
+        // Tail lamps fill most of a cluster. The other lamps behind the same glass need it more.
         let points = samples(face);
         if let Some((i, _)) = lamps().find(|(_, l)| l.pane.iter().any(|f| lies_on(f, points[0]))) {
             return Some(i);
@@ -1343,6 +1521,17 @@ impl<'a> RearLenses<'a> {
             .or_else(|| lamps().find(|(_, l)| l.holds(face, LAMP_MARGIN)).map(|(i, _)| i))
     }
 
+    /// The lamp for a triangle of a cover without an owner: the closest tail lamp, else the closest lamp. A cover can
+    /// reach further round the corner of the car than its lamps. As window glass that piece would be missing.
+    fn nearest(&self, face: &[[f32; 3]; 3], part: usize) -> Option<usize> {
+        let centre = samples(face)[0];
+        let away = |i: &usize| (!self.lamps[*i].is_tail(), self.lamps[*i].distance(centre));
+        (0..self.lamps.len()).filter(|&i| self.lamps[i].part == part).min_by(|a, b| {
+            let (a, b) = (away(a), away(b));
+            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })
+    }
+
     /// The see-through glass made for the lenses.
     pub(super) fn into_textures(self) -> Vec<ir::Texture> {
         self.glass.into_textures()
@@ -1360,20 +1549,16 @@ impl<'a> RearLenses<'a> {
         let Some(picture) = picture else {
             return vec![(lens, own.in_hole.then_some(SHARED_GLASS))];
         };
-        let v = &lens.vertices;
-        let Some(Some(uv)) = v.uvs.first().filter(|u| u.as_ref().is_some_and(|u| u.shape.get(1) == Some(&2))) else {
-            return vec![(lens, None)];
-        };
-        let (pos, uv, faces) = (rows3_f32(&v.positions), uv.to_f32(), tris(&lens.indices));
+        let (pos, faces) = (rows3_f32(&lens.vertices.positions), tris(&lens.indices));
         let close: Vec<bool> = faces.iter().map(|f| own.touches(&f.map(|i| pos[i]))).collect();
         let on: Vec<_> = faces.iter().zip(&close).filter(|(_, close)| **close).map(|(f, _)| *f).collect();
         let surface: Vec<Face> = on.iter().map(|f| f.map(|i| pos[i].map(f64::from))).collect();
         if on.is_empty() || overlap(&own.faces, surface.iter(), CLOSE) < CLOSE_COVER {
             return vec![(lens, None)];
         }
-        let middle = |f: &[usize; 3]| [0, 1].map(|k| f.iter().map(|&i| uv[2 * i + k]).sum::<f32>() / 3.);
-        let places: Vec<_> = on.iter().map(|f| (middle(f), area(f.map(|i| pos[i])))).collect();
-        let Some(colour) = self.glass.solid_colour(picture, &places) else { return vec![(lens, None)] };
+        let Some(colour) = self.glass.solid_colour(picture, &places(&lens.vertices, &on)) else {
+            return vec![(lens, None)];
+        };
         let mut rest = vec![];
         let solid = split_off(lens, &close, &mut rest);
         rest.into_iter().map(|g| (g, None)).chain([(solid, Some(colour))]).collect()
@@ -1476,7 +1661,8 @@ impl<'a> RearLenses<'a> {
                 _ => None,
             };
             for i in group {
-                owners[i] = insert.or_else(|| self.owner(&faces[i].map(|j| pos[j]), part, explicit));
+                let face = faces[i].map(|j| pos[j]);
+                owners[i] = insert.or_else(|| self.owner(&face, part, explicit)).or_else(|| self.nearest(&face, part));
             }
         }
         if owners.iter().all(Option::is_none) {
@@ -1498,13 +1684,17 @@ impl<'a> RearLenses<'a> {
             }
             for (mut lens, colour) in self.looks(i, _subset(&g, &mask), picture.as_deref().filter(|_| !clear)) {
                 lens.shader_index = self.lens_shader(si, colour, shaders, registry)?;
-                if clear {
+                let glass = if clear {
                     clear_lens(&mut lens);
-                }
+                    Some(SHARED_GLASS)
+                } else {
+                    let own = |name| self.glass.colour(name, &places(&lens.vertices, &tris(&lens.indices)));
+                    colour.or_else(|| picture.as_deref().and_then(own))
+                };
                 let lamp = &self.lamps[i];
                 let n = lens.vertices.count();
                 lens.vertices.colors = lamp
-                    .colors()
+                    .colors(glass)
                     .iter()
                     .map(|c| Some(NdArray::from_u8(vec![n, 4], &c.repeat(n))))
                     .collect();
@@ -1545,7 +1735,7 @@ impl SplitLenses {
                 && material(s).schema.name.as_deref() == Some("standard_vehicle_emissive_layer")
             {
                 if let Some(t) = source_texture(_diffuse(s)?) {
-                    emissive.insert(t);
+                    emissive.insert(source_name(&t).to_string());
                 }
             }
         }
@@ -1650,9 +1840,9 @@ impl SplitLenses {
             .iter()
             .map(|n| n.starts_with("taillight_") || n.starts_with("brakelight_"))
             .collect();
-        let shared = self.emissive.contains(&tex) || ids.iter().any(|&i| tail[i]);
         // The rear window of a hatchback is on the boot too, so there the glass must use the texture of the lamps.
-        let lamp_texture = self.emissive.contains(&tex);
+        let lamp_texture = self.emissive.contains(source_name(&tex));
+        let shared = lamp_texture || ids.iter().any(|&i| tail[i]);
         let body: Vec<bool> = names
             .iter()
             .map(|n| {
@@ -1864,6 +2054,67 @@ mod rear_tests {
         Ok(())
     }
 
+    /// Glass at the rear on the first bone, with these texture coordinates.
+    fn glass_triangle(uv: [f32; 6]) -> Geometry {
+        Geometry {
+            bone_palette: Some(vec![0]),
+            indices: NdArray::from_u32(vec![1, 3], &[0, 1, 2]),
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![3, 3], &[-0.8, -2., 0.5, -0.7, -2., 0.5, -0.7, -2., 0.6]),
+                uvs: vec![Some(NdArray::from_f32(vec![3, 2], &uv))],
+                blend_weights: Some(NdArray::from_u8(vec![3, 1], &[255; 3])),
+                blend_indices: Some(NdArray::from_u8(vec![3, 1], &[0; 3])),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_red_or_orange_glass_colours_a_signal() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let source = Shader { name: Some("vehicle_vehglass".into()), ..Default::default() };
+        let number = |lamp: &str, own: bool, colour: Option<[u8; 4]>| -> Result<u8, String> {
+            let mut glass = mapped(&reg, &source, "standard_vehicle_glass", 1)?;
+            if !own {
+                glass.material = Some(Box::new(reg.instantiate("standard_vehicle_glass", Some(1))?));
+            }
+            let picture = |pixel: [u8; 4]| ir::Texture {
+                width: 1,
+                height: 1,
+                dxgi_format: 28,
+                mips: vec![pixel.to_vec()],
+                ..Default::default()
+            };
+            let textures = colour.map(|c| ("fixture".to_string(), picture(c))).into_iter().collect();
+            let bones = [Bone { name: lamp.into(), parent: -1, ..Default::default() }];
+            let lamp = RearLamp {
+                name: lamp.into(),
+                joint: 1,
+                lo: [-0.8, -2., 0.5],
+                hi: [-0.7, -2., 0.6],
+                ..Default::default()
+            };
+            let glass_pictures = LensGlass::new(Some(&textures), Some("car"));
+            let mut lenses = RearLenses { lamps: vec![lamp], glass: glass_pictures, ..Default::default() };
+            let g = glass_triangle([0.5; 6]);
+            let parts = lenses.bind(g, &bones, &mut vec![glass], &reg, &mut Default::default())?;
+            let lens = &parts.iter().find(|(_, lamp)| lamp.is_some()).ok_or("the lamp has no lens")?.0;
+            Ok(lens.vertices.colors[1].as_ref().ok_or("no glass number")?.data[0])
+        };
+        let (dark, red) = ([8, 28, 24, 42], [181, 0, 0, 127]);
+        for signal in ["indicator_lr", "indicator_rm"] {
+            assert_eq!(number(signal, true, Some(dark))?, CLEAR_GLASS);
+            assert_eq!(number(signal, true, Some(red))?, ORANGE_GLASS);
+            // The clear lens of the stock cars, and a picture that did not come with the car.
+            assert_eq!(number(signal, false, None)?, CLEAR_GLASS);
+            assert_eq!(number(signal, true, None)?, ORANGE_GLASS);
+        }
+        assert_eq!(number("taillight_l", true, Some(dark))?, RED_GLASS);
+        assert_eq!(number("reversinglight_l", true, Some(red))?, CLEAR_GLASS);
+        Ok(())
+    }
+
     #[test]
     fn rear_glass_without_its_own_picture_becomes_a_clear_lens() -> Result<(), String> {
         let reg = ShaderRegistry::load()?;
@@ -1883,19 +2134,7 @@ mod rear_tests {
                 ..Default::default()
             };
             let mut lenses = RearLenses { lamps: vec![lamp], ..Default::default() };
-            let authored = [0.45, 0.22, 0.5, 0.22, 0.5, 0.25];
-            let g = Geometry {
-                bone_palette: Some(vec![0]),
-                indices: NdArray::from_u32(vec![1, 3], &[0, 1, 2]),
-                vertices: VertexData {
-                    positions: NdArray::from_f32(vec![3, 3], &[-0.8, -2., 0.5, -0.7, -2., 0.5, -0.7, -2., 0.6]),
-                    uvs: vec![Some(NdArray::from_f32(vec![3, 2], &authored))],
-                    blend_weights: Some(NdArray::from_u8(vec![3, 1], &[255; 3])),
-                    blend_indices: Some(NdArray::from_u8(vec![3, 1], &[0; 3])),
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let g = glass_triangle([0.45, 0.22, 0.5, 0.22, 0.5, 0.25]);
             let parts = lenses.bind(g, &bones, &mut shaders, &reg, &mut Default::default())?;
             let lens = &parts.iter().find(|(_, lamp)| lamp.is_some()).ok_or("the lamp has no lens")?.0;
             let shader = &shaders[lens.shader_index as usize];
@@ -1924,7 +2163,7 @@ mod rear_tests {
             "indicator_lr",
             "brakelight_l",
             "reversinglight_r",
-            "taillight_l_strip",
+            "taillight_l_spare",
         ]
         .map(|s| Bone {
             name: s.into(),
@@ -1958,12 +2197,12 @@ mod rear_tests {
             1
         );
         assert_eq!(shaders[0].draw_bucket, 3);
-        // Tail lamps burn with the lights. They keep the layered material.
+        // A tail lamp shows its picture with the light, also when it borrows that.
         let tail = &draws[2];
         assert_eq!(dominant(&tail.vertices).0, [4; 3]);
-        let layer = material(&shaders[tail.shader_index as usize]);
-        assert_eq!(layer.schema.name.as_deref(), Some(LAYER_LAMP));
-        assert_eq!(layer.value("emissivemultiplier")?, [3.]);
+        let strip = material(&shaders[tail.shader_index as usize]);
+        assert_eq!(strip.schema.name.as_deref(), Some(ANIMATED_LAMP));
+        assert_eq!(strip.value("emissivemultiplier")?, [1.]);
         assert_eq!(tail.vertices.uvs[1].as_ref().unwrap().to_f32(), [0.7; 6]);
         // Every other rear lamp has to wait for its joint, indicators and reverse inserts included.
         let strip = &draws[1];
@@ -2107,6 +2346,9 @@ mod rear_tests {
             assert_eq!(lenses.owner(&glass(-0.79, 0.41, 0.02), 0, authored), tail);
             assert_eq!(lenses.owner(&glass(-0.86, 0.41, 0.02), 0, authored), tail);
         }
+        // A piece of a cover further away goes to the tail lamp, although the signal is closer.
+        assert_eq!(lenses.nearest(&glass(-1.3, 0.5, 0.02), 0), tail);
+        assert_eq!(lenses.nearest(&glass(-1.3, 0.5, 0.02), 1), None);
         // The rear window in front of the high stop lamp, and glass on another part.
         assert_eq!(lenses.owner(&glass(-0.3, 0.9, 0.5), 0, None), None);
         assert_eq!(lenses.owner(&glass(-0.66, 0.49, 0.03), 1, None), None);
@@ -2231,9 +2473,9 @@ mod rear_tests {
             assert_eq!(lenses.cover_faces(&g, &[3], &bones, true), [false; 4]);
             let mut shaders = vec![mapped(&reg, &glass, "standard_vehicle_glass", 1)?];
             let parts = lenses.bind(g, &bones, &mut shaders, &reg, &mut Default::default())?;
-            // The glass around the corner is too far from the lamp to light up with it.
+            // The whole cover belongs to the lamp, also the piece around the corner.
             let sizes: Vec<_> = parts.iter().map(|p| (p.0.indices.size() / 3, p.1)).collect();
-            assert_eq!(sizes, [(3, None), (1, Some(5))]);
+            assert_eq!(sizes, [(2, None), (2, Some(5))]);
         }
         Ok(())
     }
@@ -2252,11 +2494,11 @@ mod rear_tests {
     }
 
     #[test]
-    fn switched_rear_lamps_keep_diffuse_uvs_and_native_glow_on_a_shared_atlas() -> Result<(), String> {
+    fn switched_lamps_keep_diffuse_uvs_and_native_glow_on_a_shared_atlas() -> Result<(), String> {
         let reg = ShaderRegistry::load()?;
         let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
         let mut shaders = vec![mapped(&reg, &source, LAYER_LAMP, 3)?];
-        // One material for front, red brake, amber signal, grey reverse and an empty black patch.
+        // One material for front, red brake, amber signal and grey reverse and a black one.
         let bones = ["indicator_lf", "brakelight_r", "indicator_lr", "reversinglight_l", "brakelight_m"]
             .map(|name| Bone { name: name.into(), ..Default::default() });
         let atlas = ir::Texture {
@@ -2279,37 +2521,42 @@ mod rear_tests {
             },
             ..Default::default()
         };
-        let parts = RearEmitters::new(Some(&textures)).split(g, &bones, &mut shaders, &reg, &mut Default::default())?;
         let native = reg.instantiate(ANIMATED_LAMP, Some(0))?;
         let stock = reg.instantiate(REFLECTOR, Some(0))?;
-        assert_eq!(parts.len(), 2);
-        let mut seen = [false; 5];
-        for part in parts {
+        // Without its pixels, a lamp gets the picture of the game.
+        for textures in [Some(&textures), None] {
+            let mut emitters = RearEmitters::new(textures, vec![], vec![]);
+            emitters.measure([&g].into_iter(), &bones, &shaders, &reg)?;
+            let parts = emitters.split(g.clone(), &bones, &mut shaders, &reg, &mut Default::default())?;
+            assert_eq!(parts.len(), 1);
+            let part = &parts[0];
             let mat = material(&shaders[part.shader_index as usize]);
             assert_eq!(mat.schema.name.as_deref(), Some(ANIMATED_LAMP));
             assert_eq!(mat.texture("EmissiveTex")?, native.texture("EmissiveTex")?);
             assert_eq!(mat.value("emissivemultiplier")?, [1.]);
+            let picture = mat.texture("DiffuseTex")?;
+            if textures.is_some() {
+                assert_eq!(source_texture(picture).as_deref(), Some("fixture"));
+            } else {
+                assert_eq!(picture, stock.texture("DiffuseTex")?);
+            }
             let uv = part.vertices.uvs[0].as_ref().unwrap().to_f32();
             let second = part.vertices.uvs[1].as_ref().unwrap().to_f32();
+            let mut seen = [false; 5];
             for (i, slot) in dominant(&part.vertices).0.into_iter().enumerate() {
                 seen[slot] = true;
-                if (1..=3).contains(&slot) {
-                    assert_eq!(source_texture(mat.texture("DiffuseTex")?).as_deref(), Some("fixture"));
-                    assert_eq!(uv[2 * i..2 * i + 2], [us[slot], 0.5]);
-                } else {
-                    assert_eq!(mat.texture("DiffuseTex")?, stock.texture("DiffuseTex")?);
-                }
+                assert!(textures.is_none() || uv[2 * i..2 * i + 2] == [us[slot], 0.5]);
                 assert_ne!(second[2 * i + 1], 0.5);
             }
+            assert!(seen.into_iter().all(|x| x));
         }
-        assert!(seen.into_iter().all(|x| x));
         Ok(())
     }
 
 
     #[test]
     fn dark_lamp_textures_get_full_strength_per_lamp() -> Result<(), String> {
-        assert_eq!([255, 188, 100, 0].map(|p| glow_for(p, TAIL_OUTPUT)), [3, 6, 24, 30]);
+        assert_eq!([255, 188, 100, 0].map(|p| glow_for(p, 3.).round()), [3., 6., 24., 30.]);
         let reg = ShaderRegistry::load()?;
         let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
         let mut shaders = vec![mapped(&reg, &source, "standard_vehicle_emissive_layer", 3)?];
@@ -2323,7 +2570,7 @@ mod rear_tests {
         };
         let textures = HashMap::from([("fixture".to_string(), atlas)]);
         let bones =
-            ["taillight_m_strip", "reversinglight_m"].map(|n| Bone { name: n.into(), ..Default::default() });
+            ["taillight_m_spare", "reversinglight_m"].map(|n| Bone { name: n.into(), ..Default::default() });
         let g = Geometry {
             bone_palette: Some(vec![0, 1]),
             indices: NdArray::from_u32(vec![2, 3], &[0, 1, 2, 3, 4, 5]),
@@ -2339,27 +2586,88 @@ mod rear_tests {
             },
             ..Default::default()
         };
-        let parts =
-            RearEmitters::new(Some(&textures)).split(g, &bones, &mut shaders, &reg, &mut Default::default())?;
+        let mut emitters = RearEmitters::new(Some(&textures), vec![], vec![]);
+        emitters.measure([&g].into_iter(), &bones, &shaders, &reg)?;
+        let parts = emitters.split(g, &bones, &mut shaders, &reg, &mut Default::default())?;
         let glow: Vec<_> = parts
             .iter()
             .map(|p| {
                 let mat = material(&shaders[p.shader_index as usize]);
-                let tail = mat.schema.name.as_deref() == Some(LAYER_LAMP);
-                assert!(tail || mat.schema.name.as_deref() == Some(ANIMATED_LAMP));
-                (dominant(&p.vertices).0[0], tail.then(|| mat.value("emissivemultiplier").unwrap()[0]))
+                assert_eq!(mat.schema.name.as_deref(), Some(ANIMATED_LAMP));
+                (dominant(&p.vertices).0[0], mat.value("emissivemultiplier").unwrap()[0])
             })
             .collect();
-        assert_eq!(glow, [(1, None), (0, Some(30.))]);
+        // The dark picture of the tail lamp gets a stronger glow, and the brighter one of the other lamp does not count.
+        assert_eq!(glow, [(1, 1.), (0, 12.5)]);
         Ok(())
     }
 
     #[test]
-    fn a_tail_lamp_that_brakes_follows_its_joint_and_lists_its_surface() -> Result<(), String> {
+    fn all_pieces_of_a_lamp_and_both_sides_get_one_strength() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
+        let mut shaders = vec![mapped(&reg, &source, LAYER_LAMP, 3)?];
+        let mips = vec![[100, 188, 255].map(|r| [r, 0, 0, 255]).concat()];
+        let atlas = ir::Texture { width: 3, height: 1, dxgi_format: 28, mips, ..Default::default() };
+        let textures = HashMap::from([("fixture".to_string(), atlas)]);
+        let bones =
+            ["taillight_l", "taillight_r", "taillight_m"].map(|n| Bone { name: n.into(), ..Default::default() });
+        // One triangle with this width on a joint, with the picture's column `u`.
+        let piece = |bone, u: f32, width: f32| Geometry {
+            bone_palette: Some(vec![bone]),
+            indices: NdArray::from_u32(vec![1, 3], &[0, 1, 2]),
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![3, 3], &[0., 0., 0., width, 0., 0., 0., 0., 0.1]),
+                uvs: vec![Some(NdArray::from_f32(vec![3, 2], &[u, 0.5].repeat(3)))],
+                blend_weights: Some(NdArray::from_u8(vec![3, 1], &[255; 3])),
+                blend_indices: Some(NdArray::from_u8(vec![3, 1], &[0; 3])),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Most of the outer lamps shows the dark part of the picture, although more of their triangles are bright.
+        let [dark, middle, bright] = [0.2, 0.5, 0.8];
+        let lamps = [piece(0, dark, 0.9), piece(0, bright, 0.1), piece(1, bright, 0.2), piece(2, middle, 0.1)];
+        let mut emitters = RearEmitters::new(Some(&textures), vec![], vec![]);
+        emitters.measure(lamps.iter(), &bones, &shaders, &reg)?;
+        let mut glow = vec![];
+        for g in lamps {
+            let parts = emitters.split(g, &bones, &mut shaders, &reg, &mut Default::default())?;
+            assert_eq!(parts.len(), 1);
+            glow.extend(material(&shaders[parts[0].shader_index as usize]).value("emissivemultiplier")?);
+        }
+        assert_eq!(glow, [7.8, 7.8, 7.8, 2.]);
+        Ok(())
+    }
+
+    #[test]
+    fn headlights_wait_for_their_light_only_on_vehicles_that_have_one() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
+        for (headlights, joint, expected) in [
+            (true, "headlight_l", ANIMATED_LAMP),
+            (true, "headlight_hi_r", ANIMATED_LAMP),
+            (false, "headlight_l", LAYER_LAMP),
+            (false, "headlight_hi_r", LAYER_LAMP),
+            (false, "brakelight_l", ANIMATED_LAMP),
+        ] {
+            let bones = [Bone { name: joint.into(), ..Default::default() }];
+            let mut shaders = vec![mapped(&reg, &source, LAYER_LAMP, 3)?];
+            let mut emitters = RearEmitters { headlights, ..Default::default() };
+            let lamp = rear_triangle(0, 0.5, true);
+            let parts = emitters.split(lamp, &bones, &mut shaders, &reg, &mut Default::default())?;
+            let names: Vec<_> = parts.iter().map(|g| shaders[g.shader_index as usize].name.as_deref()).collect();
+            assert_eq!(names, [Some(expected)], "{joint}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tail_lamp_follows_its_joint_and_lists_its_surface() -> Result<(), String> {
         let reg = ShaderRegistry::load()?;
         let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
         let mut shaders = vec![mapped(&reg, &source, "standard_vehicle_emissive_layer", 3)?];
-        let bones = ["taillight_l", "taillight_m_strip"].map(|n| Bone { name: n.into(), ..Default::default() });
+        let bones = ["taillight_l", "misc_a"].map(|n| Bone { name: n.into(), ..Default::default() });
         let corners = [[0., 0., 0.], [0.2, 0., 0.], [0., 0., 0.1]].concat();
         let g = Geometry {
             bone_palette: Some(vec![0, 1]),
@@ -2373,18 +2681,99 @@ mod rear_tests {
             },
             ..Default::default()
         };
-        let parts = RearEmitters::default().split(g, &bones, &mut shaders, &reg, &mut Default::default())?;
+        let parts = RearEmitters::default().split(g.clone(), &bones, &mut shaders, &reg, &mut Default::default())?;
         let shader = |i: usize| &shaders[parts[i].shader_index as usize];
         assert_eq!([0, 1].map(|i| shader(i).name.as_deref()), [Some(LAYER_LAMP), Some(ANIMATED_LAMP)]);
         let lamp = material(shader(1));
         assert_eq!(lamp.value("emissivemultiplier")?, [1.]);
         assert_eq!(source_texture(lamp.texture("EmissiveTex")?).as_deref(), Some("fixture"));
-        assert!(glowing_faces(&parts[0], Some(LAYER_LAMP), &[7, 8]).is_none());
-        let rows = glowing_faces(&parts[1], Some(ANIMATED_LAMP), &[7, 8]);
-        let row = rows.as_seq().unwrap()[0].as_seq().unwrap();
-        assert_eq!((rows.as_seq().unwrap().len(), row[0].as_int()), (1, Some(7)));
-        assert!((row[1].as_f64().unwrap() - 0.01).abs() < 1e-6);
+        assert!(glowing_faces(&parts[0], shader(0), &[7, 8], &[]).is_none());
+        for (lights, light) in [(&[][..], 7), (&[(7, 5)], 5)] {
+            let rows = glowing_faces(&parts[1], shader(1), &[7, 8], lights);
+            let row = rows.as_seq().unwrap()[0].as_seq().unwrap();
+            assert_eq!((rows.as_seq().unwrap().len(), row[0].as_int(), row[1].as_int()), (1, Some(light), Some(7)));
+            assert!((row[2].as_f64().unwrap() - 0.01).abs() < 1e-6);
+        }
+        // A lamp with the light of another joint is a draw of its own, with the same material.
+        for (other, shared, draws) in [
+            ("taillight_m", vec![], 1),
+            ("taillight_m", vec![(1, 0)], 2),
+            ("taillight_l_spare_door_dside_r", vec![(1, 0)], 2),
+        ] {
+            let bones = ["taillight_l", other].map(|n| Bone { name: n.into(), ..Default::default() });
+            let mut emitters = RearEmitters::new(None, shared, vec![]);
+            let parts = emitters.split(g.clone(), &bones, &mut shaders, &reg, &mut Default::default())?;
+            assert_eq!(parts.len(), draws);
+            assert!(parts.iter().all(|p| p.shader_index == parts[0].shader_index));
+        }
         Ok(())
+    }
+
+    /// One triangle with this lamp material and column of its picture on the first bone, 2 m behind the middle of the
+    /// car.
+    fn rear_triangle(shader_index: i64, u: f32, facing_back: bool) -> Geometry {
+        let corners = [[0., -2., 0.], [0.2, -2., 0.], [0., -2., 0.1]].concat();
+        Geometry {
+            shader_index,
+            bone_palette: Some(vec![0]),
+            indices: NdArray::from_u32(vec![1, 3], if facing_back { &[0, 1, 2] } else { &[0, 2, 1] }),
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![3, 3], &corners),
+                uvs: vec![Some(NdArray::from_f32(vec![3, 2], &[u, 0.5].repeat(3)))],
+                blend_weights: Some(NdArray::from_u8(vec![3, 1], &[255; 3])),
+                blend_indices: Some(NdArray::from_u8(vec![3, 1], &[0; 3])),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_dim_frame_stays_dimmer_than_its_lamp() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
+        let mips = vec![[89, 188, 255].map(|v| [v, v, v, 255]).concat()];
+        let atlas = ir::Texture { width: 3, height: 1, dxgi_format: 28, mips, ..Default::default() };
+        let textures = HashMap::from([("fixture".to_string(), atlas)]);
+        let [tenth, half, white] = [0.2, 0.5, 0.8];
+        // Strength of the two materials, the picture on them, and how much of the lamps shines.
+        for (materials, pictures, expected) in [
+            ([1.5, 0.45], Some([half, half]), [100., 30.]),
+            ([3., 1.], Some([tenth, white]), [30., 100.]),
+            // Both overexposed, and both without a picture.
+            ([450., 20.], Some([half, tenth]), [100., 100.]),
+            ([3., 0.45], None, [100., 45.]),
+        ] {
+            for joint in ["taillight_l", "brakelight_l", "reversinglight_l"] {
+                let bones = [Bone { name: joint.into(), ..Default::default() }];
+                let mut shaders = vec![mapped(&reg, &source, LAYER_LAMP, 3)?, mapped(&reg, &source, LAYER_LAMP, 3)?];
+                let parts = [0, 1].map(|i| rear_triangle(i as i64, pictures.map_or(half, |p| p[i]), true));
+                let mut emitters = RearEmitters::new(pictures.map(|_| &textures), vec![], materials.to_vec());
+                emitters.measure(parts.iter(), &bones, &shaders, &reg)?;
+                for (g, expected) in parts.into_iter().zip(expected) {
+                    let part = &emitters.split(g, &bones, &mut shaders, &reg, &mut Default::default())?[0];
+                    let sh = &shaders[part.shader_index as usize];
+                    let rows = glowing_faces(part, sh, &[4], &[]);
+                    let area = rows.as_seq().unwrap()[0].as_seq().unwrap()[2].as_f64().unwrap();
+                    assert_eq!((area * 1e4).round(), expected, "{joint} {materials:?}");
+                    if !is_tail_joint(joint) {
+                        let strength = material(sh).value("emissivemultiplier")?[0];
+                        assert!((f64::from(strength) - expected / 100.).abs() < 1e-6, "{joint} {materials:?}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_front_of_a_lamp_looks_outwards() {
+        let sh = Shader { name: Some(ANIMATED_LAMP.into()), ..Default::default() };
+        for (facing_back, outwards) in [(true, 100.), (false, 0.)] {
+            let rows = glowing_faces(&rear_triangle(0, 0.5, facing_back), &sh, &[4], &[]);
+            let row = rows.as_seq().unwrap()[0].as_seq().unwrap();
+            assert_eq!([2, 3].map(|i| (row[i].as_f64().unwrap() * 1e4).round()), [outwards, 100.]);
+        }
     }
 
     #[test]

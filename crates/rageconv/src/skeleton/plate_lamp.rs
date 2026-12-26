@@ -2,9 +2,10 @@
 //!
 //! The light of a plate lamp follows its joint. Most stock cars have two such joints side by side above the plate, but
 //! GTA V cars only have one, often so close to the plate that it burns out the middle.
-use super::derive::{cross, local, m4_nd, set_local, solid_faces_near, worlds_any};
+use super::derive::{cross, emitter_faces, local, m4_nd, set_local, solid_faces_near, worlds_any};
 use super::la::{self, M4};
 use super::lamp_light::{views, visible, COVER};
+use crate::convert::lamps::carrier;
 use crate::hashes::{bone_tag, joaat};
 use crate::ir::{Bone, Drawable, Skeleton};
 
@@ -40,7 +41,7 @@ pub(super) fn place(rig: &mut Skeleton, d: &Drawable) -> Result<(), String> {
     if rig.bones[left].parent < 0 || !at_plate(la::trans(&worlds[left]), la::trans(&worlds[plate])) {
         return Ok(());
     }
-    let places = best_places(d, &worlds[plate]);
+    let places = lens_pair(d, la::trans(&worlds[plate])).unwrap_or_else(|| best_places(d, &worlds[plate]));
     let right = find(&rig.bones, RIGHT).filter(|&i| rig.bones[i].parent >= 0).unwrap_or_else(|| {
         let twin = &rig.bones[left];
         let (name, name_hash, tag) = (RIGHT.into(), joaat(RIGHT) as i64, bone_tag(RIGHT) as i64);
@@ -60,6 +61,51 @@ pub(super) fn place(rig: &mut Skeleton, d: &Drawable) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Some models have two small, nearly horizontal emissive lenses above the plate, but only one lamp joint.
+/// Require both lenses on the same part. A single strip or an ambiguous pair keeps the stock placement.
+fn lens_pair(d: &Drawable, plate: Point) -> Option<[Point; 2]> {
+    let bones = &d.skeleton.as_ref()?.bones;
+    let mount = carrier(bones, find(bones, LEFT)?);
+    let mut pair = None;
+    for (owner, faces) in emitter_faces(d, bones) {
+        // A lens on a moving boot lid cannot locate a lamp fixed to the chassis.
+        if carrier(bones, find(bones, &owner)?) != mount {
+            continue;
+        }
+        let mut lo = [[f64::INFINITY; 3]; 2];
+        let mut hi = [[f64::NEG_INFINITY; 3]; 2];
+        for face in faces {
+            if !face.iter().all(|p| (p[0] - plate[0]).abs() < 0.22 && (p[1] - plate[1]).abs() < 0.08
+                && (0.05..0.16).contains(&(p[2] - plate[2]))) {
+                continue;
+            }
+            for p in face {
+                let side = usize::from(p[0] > plate[0]);
+                for k in 0..3 {
+                    lo[side][k] = lo[side][k].min(p[k]);
+                    hi[side][k] = hi[side][k].max(p[k]);
+                }
+            }
+        }
+        let sizes = [0, 1].map(|i| [0, 1, 2].map(|k| hi[i][k] - lo[i][k]));
+        if !sizes.iter().all(|&[width, depth, height]| (0.01..0.11).contains(&width)
+            && (0.005..0.06).contains(&depth) && height < 0.02) {
+            continue;
+        }
+        let [left, right] = [0, 1].map(|i| [0, 1, 2].map(|k| (hi[i][k] + lo[i][k]) * 0.5));
+        if hi[0][0] >= plate[0] - 0.02 || lo[1][0] <= plate[0] + 0.02
+            || ((left[0] + right[0]) * 0.5 - plate[0]).abs() > 0.01
+            || (left[1] - right[1]).abs() > 0.01 || (left[2] - right[2]).abs() > 0.01 {
+            continue;
+        }
+        if pair.is_some() {
+            return None;
+        }
+        pair = Some([left, right]);
+    }
+    pair
 }
 
 /// Places for the left and right lamp where bodywork hides them best, next to the best place for the plate.
@@ -129,6 +175,35 @@ mod tests {
     fn low_trim_pulls_the_lamps_down() {
         let got = lamps(0.515, Some([0., -2.31, 0.46]));
         assert!(got.iter().all(|(_, p)| (0.49..0.515).contains(&p[2])), "{got:?}");
+    }
+
+    #[test]
+    fn a_pair_of_lenses_on_the_boot_overrides_generic_plate_spacing() {
+        let bones = vec![bone("chassis", -1, [0.; 3]), bone("boot", 0, [0., -1.8, 0.7]),
+                         bone(LEFT, 1, [0., -0.51, -0.24])];
+        let lens = |x: f32| quad(2, 1, [
+            [x - 0.03, -2.31, 0.465], [x + 0.03, -2.31, 0.465],
+            [x + 0.03, -2.28, 0.465], [x - 0.03, -2.28, 0.465],
+        ]);
+        let mut d = car(vec![rear_plate(1), lens(-0.144), lens(0.144)], bones);
+        d.shaders.push(crate::ir::Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() });
+        let mut rig = d.skeleton.clone().unwrap();
+        rig.bones.push(bone("plate_r", 1, [0., -0.502, -0.325]));
+        place(&mut rig, &d).unwrap();
+        let worlds = worlds_any(&rig.bones).unwrap();
+        for (name, x) in [(LEFT, -0.144), (RIGHT, 0.144)] {
+            let p = la::trans(&worlds[find(&rig.bones, name).unwrap()]);
+            assert!((p[0] - x).abs() < 1e-5 && (p[1] + 2.295).abs() < 1e-5 && (p[2] - 0.465).abs() < 1e-5);
+        }
+
+        let middle = [0., -2.302, 0.375];
+        d.skeleton.as_mut().unwrap().bones[2].parent = 0;
+        assert_eq!(lens_pair(&d, middle), None);
+        d.skeleton.as_mut().unwrap().bones[2].parent = 1;
+        d.lods[0].as_mut().unwrap().models[0].geometries.pop();
+        assert_eq!(lens_pair(&d, middle), None);
+        d.lods[0].as_mut().unwrap().models[0].geometries[1] = lens(0.);
+        assert_eq!(lens_pair(&d, middle), None);
     }
 
     #[test]

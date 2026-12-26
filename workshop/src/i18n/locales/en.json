@@ -714,11 +714,11 @@
       "title": "Welcome to Vehicle Workshop",
       "subtitle": "Get ready to bring your vehicles into GTA VI.",
       "checking": "Checking your installation…",
-      "runnerName": "VODKA, VIctory Suspect or Darner",
+      "runnerName": "VODKA, VIctory Suspect, Darner or LarpMoreBetter",
       "selected": "Selected",
       "detected": "Detected",
       "folderNeeded": "Folder needed",
-      "locatePrompt": "Choose the installation folder containing vodka.exe, victory-suspect.exe or darner.exe.",
+      "locatePrompt": "Choose the folder containing vodka.exe, victory-suspect.exe or darner.exe. For LarpMoreBetter, choose the launcher folder or its bin subfolder.",
       "choosingFolder": "Choosing folder…",
       "changeFolder": "Change folder",
       "locateRunner": "Locate runner",
@@ -801,5 +801,19 @@
     "galleryRetry": "Retry gallery",
     "galleryError": "Gallery render failed. {{error}}",
     "galleryUpdated": "Vehicle updated. Gallery render failed. {{error}}"
+  },
+  "bulk": {
+    "select": "Select vehicles · {{list}}",
+    "exit": "Exit selection (Esc)",
+    "selectAll": "Select all",
+    "count": "{{count}} selected",
+    "install": "Install ({{count}})",
+    "delete": "Delete ({{count}})",
+    "limit": "Not enough free vehicle slots. Slots available: {{free}}. Select fewer vehicles.",
+    "deleteTitle": "Delete selected vehicles ({{count}})?",
+    "deleteRisk": "Did you register any of these in-game? Deleting a registered vehicle can corrupt your save and prevent it from loading. Choose Cancel if you registered one or you’re unsure.",
+    "deleteDescription": "Installed vehicles are uninstalled first. Imported files, previews, converted packages and saved names are permanently removed. Your original archives stay untouched.",
+    "progress": "Deleting {{current}} of {{total}}: {{title}}",
+    "failed": "Could not delete {{count}}. {{details}}"
   }
 }

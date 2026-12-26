@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bay 01 · @@TITLE@@</title>
+<style>
+* { box-sizing:border-box }
+body { background:#151618; color:#f3f1ea; margin:0; font:16px system-ui }
+header,main { max-width:1800px; margin:auto; padding:18px 3vw }
+header { display:flex; align-items:center; gap:20px; flex-wrap:wrap; position:sticky;
+    top:0; z-index:1; background:#151618fa; border-bottom:1px solid #37383a }
+h1,h2 { margin:0; font-weight:600 }
+h1 { font-size:21px; letter-spacing:-.5px; margin-right:auto }
+b { color:#efcc5c; margin-right:12px }
+output { color:#c6c6c8; font-size:14px }
+input,select { font:inherit; font-size:14px; background:#242629; color:inherit;
+    border:1px solid #4c4d51; border-radius:6px; padding:9px 12px; max-width:100% }
+article { margin-bottom:32px; break-inside:avoid }
+h2 { font:500 15px ui-monospace, Consolas, monospace; margin:6px 0 12px; overflow-wrap:anywhere }
+article div { display:grid; grid-template-columns:repeat(3,1fr); gap:10px }
+h3 { margin:20px 0 10px; color:#efcc5c; font-size:15px; font-weight:500 }
+a { display:block; position:relative; border-radius:6px; overflow:hidden; color:inherit }
+a:hover, a:focus-visible { outline:2px solid #efcc5c }
+img { width:100%; aspect-ratio:2; display:block; background:#292b2e }
+span { position:absolute; bottom:7px; left:7px; font-size:11px; text-transform:uppercase;
+    letter-spacing:.07em; border-radius:3px; padding:3px 6px; background:#191a1cce }
+p { color:#efcc5c; grid-column:1/-1; margin:0 }
+[hidden] { display:none }
+main.single { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr)); gap:12px }
+main.single article div { grid-template-columns:1fr }
+@media(max-width:950px) { article div { grid-template-columns:repeat(2,1fr) } header { gap:10px } }
+@media(max-width:530px) { article div { grid-template-columns:1fr } header { position:static } }
+</style>
+<header>
+<h1><b>Bay 01</b>@@TITLE@@</h1>
+<output>@@SAVED@@ / @@TOTAL@@ captured</output>
+<input type="search" placeholder="Find a model" aria-label="Filter vehicles">
+<select aria-label="Compare by angle"><option value="">All angles</option>
+@@OPTIONS@@</select>
+</header>
+<main>
+@@GALLERY@@
+</main>
+<script>
+const search = document.querySelector('input'), angle = document.querySelector('select');
+function filter() {
+    document.querySelector('main').classList.toggle('single', !!angle.value);
+    for (const item of document.querySelectorAll('article')) {
+        item.hidden = !item.querySelector('h2').textContent.toLowerCase().includes(search.value.trim().toLowerCase());
+        for (const link of item.querySelectorAll('a'))
+            link.hidden = !!angle.value && link.dataset.view !== angle.value;
+        for (const group of item.querySelectorAll('section'))
+            group.hidden = !group.querySelector('a:not([hidden])');
+        if (angle.value && !item.querySelector('a[data-view]:not([hidden])')) item.hidden = true;
+    }
+}
+search.oninput = angle.onchange = filter;
+filter();
+</script>
+</html>
