@@ -721,7 +721,8 @@
     "galleryUpdated": "Vehicle updated. Gallery render failed. {{error}}"
   },
   "bulk": {
-    "select": "Select",
+    "select": "Select vehicles · {{list}}",
+    "exit": "Exit selection (Esc)",
     "selectAll": "Select all",
     "count": "{{count}} selected",
     "install": "Install ({{count}})",

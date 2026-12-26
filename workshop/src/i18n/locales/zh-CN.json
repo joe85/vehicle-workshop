@@ -721,7 +721,8 @@
     "galleryUpdated": "载具已更新，但预览图渲染失败。{{error}}"
   },
   "bulk": {
-    "select": "选择",
+    "select": "选择载具 · {{list}}",
+    "exit": "退出选择（Esc）",
     "selectAll": "全选",
     "count": "已选择 {{count}} 项",
     "install": "安装（{{count}}）",
