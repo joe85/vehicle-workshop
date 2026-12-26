@@ -3,7 +3,7 @@
 //! The game builds the skeleton of a spawned car from one of its files and addresses the joints of every file by number.
 //! The three files of each stock car have the same joints. GTA V cars can have a different model in each file. Joints
 //! that are derived from the model then differ, and the game crashes on the first number past the end.
-use crate::convert::lamps::plain_name;
+use crate::convert::lamps::SPARE;
 use crate::ir::{Bone, Skeleton};
 use crate::value::Value;
 
@@ -14,15 +14,18 @@ pub struct SharedRig {
     pub limits: Option<Value>,
 }
 
-/// The place of an own joint in the shared list. Lamp joints can have another ending in another file.
+/// The place of an own joint in the shared list. A lamp joint of the author can have lost its light in another file.
 fn find(shared: &[Bone], own: &[Bone], i: usize) -> Option<usize> {
+    fn plain(name: &str) -> &str {
+        name.strip_suffix(SPARE).unwrap_or(name)
+    }
     let name = &own[i].name;
     let same = |b: &Bone| b.name.eq_ignore_ascii_case(name);
     if shared.get(i).is_some_and(same) {
         return Some(i);
     }
-    let plain = plain_name(name);
-    shared.iter().position(same).or_else(|| shared.iter().position(|b| plain_name(&b.name).eq_ignore_ascii_case(plain)))
+    let alike = |b: &Bone| plain(&b.name).eq_ignore_ascii_case(plain(name));
+    shared.iter().position(same).or_else(|| shared.iter().position(alike))
 }
 
 impl SharedRig {
@@ -75,7 +78,7 @@ mod tests {
     fn a_lamp_joint_without_light_is_the_same_joint() {
         let mut list = shared(&[
             ("chassis", -1),
-            ("taillight_l_strip", 0),
+            ("taillight_l_spare", 0),
             ("indicator_lf_spare", 0),
             ("bumper_f", 0),
             ("indicator_lf", 3),

@@ -197,7 +197,7 @@ class PhotoTests(unittest.TestCase):
             self.assertEqual(page, (run / "index.html").read_text(encoding="utf-8"))
 
     def test_night_failure_preserves_day_gallery(self):
-        def capture(model, camera, *, run_dir, night, keep, mural):
+        def capture(model, camera, *, run_dir, night, keep, mural, shots):
             self.assertEqual(keep, night)
             if night:
                 raise RuntimeError("Night pass failed")
@@ -214,6 +214,123 @@ class PhotoTests(unittest.TestCase):
             self.assertIn('href="day/preview/quarter.png"', page)
             self.assertNotIn('href="night/', page)
             self.assertNotIn('href="#doors"', page)
+
+    def test_fleet_defaults_to_both_periods_and_accepts_explicit_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(photos.fleet, "RUNNER", Path(tmp)), \
+                patch.object(photos, "batch") as batch:
+            (Path(tmp) / ".workshop-bay01").write_text("Fleet-Bay01-v1")
+            for args, both, night in [([], True, False), (["--both"], True, False),
+                                      (["--night"], False, True), (["--day"], False, False)]:
+                photos.main(["capture", "all", "257", "--before", "baseline", *args])
+                batch.assert_called_once_with(257, both=both, night=night, shots=None, before=Path("baseline"),
+                                              before_label=None, after_label=None)
+                batch.reset_mock()
+
+    def test_light_shots_capture_and_compare_only_two_midnight_views(self):
+        actions = []
+
+        def evaluate(script, **kwargs):
+            action = script.split('"')[1]
+            actions.append(action)
+            if action == "setup":
+                self.assertIn("local night, fleet = true, true", script)
+            replies = {"bounds": [[-1, -2, -.5], [1, 2, .8]], "found": "a"*32, "board-ready": "b"*32}
+            return {"ok": True, "result": replies.get(action, True)}
+
+        frame = io.BytesIO()
+        Image.new("RGB", (32, 18)).save(frame, "PNG")
+        models = {"a_gta5": "car"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(photos, "ROOT", Path(tmp)), \
+                patch.object(photos.fleet, "RUNNER", Path(tmp)), \
+                patch.object(photos.fleet, "inventory", return_value=models), \
+                patch.dict(os.environ, VISE_DEV_BRIDGE_PORT="1234", VISE_DEV_BRIDGE_TOKEN="test"), \
+                patch.object(photos, "DevBridgeClient") as bridge, patch.object(photos.time, "sleep"), \
+                patch.object(photos.ImageOps, "fit", side_effect=lambda im,*args: im):
+            (Path(tmp) / ".workshop-bay01").write_text("Fleet-Bay01-v1")
+            bridge.return_value.eval.side_effect = evaluate
+            bridge.return_value.screenshot.return_value.png_bytes = frame.getvalue()
+            before = Path(tmp) / "baseline"
+            for period in ("night", "day"):
+                folder = before / "a_gta5" / period / "preview"
+                folder.mkdir(parents=True)
+                for name in photos.VIEWS:
+                    (folder / f"{name}.png").write_bytes(frame.getvalue())
+            (before / "progress.json").write_text(json.dumps({"a_gta5": "saved"}))
+            photos.compare.describe(before, Path(tmp), models, False, both=True)
+            shots = ("straight-rear", "front")
+            photos.compare.check(before, "all", night=True, shots=shots)
+            photos.main(["capture", "all", "257", "--shots", "taillights,HEADLIGHTS,front",
+                         "--before", str(before)])
+            run, = (photos.photo_root(True) / "batches").iterdir()
+            self.assertEqual(json.loads((run / "run.json").read_bytes())["shots"], list(shots))
+            self.assertEqual(actions.count("setup"), 1)
+            self.assertNotIn("open", actions)
+            self.assertEqual(bridge.return_value.screenshot.call_count, 6)  # Three frames per view
+            self.assertEqual(set(photos.compare.read(run)["a_gta5"]["shots"]), {("night", v) for v in shots})
+            self.assertNotIn("quarter.png", (run / "index.html").read_text(encoding="utf-8"))
+            for side in ("before", "after"):
+                images = (run / "review" / side / "a_gta5").rglob("*.png")
+                self.assertEqual({(p.parent.name, p.stem) for p in images if not p.stem.endswith("-card")},
+                                 {("night", v) for v in shots})
+
+    def test_shot_lighting_overrides_and_door_selection(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(photos.fleet, "RUNNER", Path(tmp)), \
+                patch.object(photos, "batch") as batch:
+            (Path(tmp) / ".workshop-bay01").write_text("Fleet-Bay01-v1")
+            for names, flags, night, both in [
+                    ("lights", [], True, False), ("taillights", ["--both"], False, True),
+                    ("headlights", ["--day"], False, False), ("side,interior", [], False, True),
+                    ("open-rear-right", [], True, False)]:
+                photos.main(["capture", "all", "257", "--shots", names, *flags])
+                args = batch.call_args.kwargs
+                self.assertEqual((args["night"], args["both"]), (night, both))
+                if names == "lights":
+                    self.assertEqual(args["shots"], ("straight-rear", "front"))
+            self.assertEqual(photos.shot_list("car", True, args["shots"]), {"rear-right": 141})
+            self.assertFalse(photos.shot_list("car", False, args["shots"]))
+            self.assertFalse(photos.shot_list("bike", True, args["shots"]))
+
+    def test_invalid_shots_fail_before_staging(self):
+        with patch("sys.stderr", new=io.StringIO()), patch.object(photos.fleet, "stage") as stage:
+            for args in (["typo"], ["front,"], ["open-front", "--day"], ["open-side", "--both"], ["mural"]):
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    photos.main(["stage", "all", "vehicles", "--shots", *args])
+            stage.assert_not_called()
+
+    def test_full_fleet_reuses_vehicle_and_resets_clock_between_models(self):
+        events = []
+
+        def evaluate(script, **kwargs):
+            action = script.split('"')[1]
+            if action in ("setup", "spawn", "illuminate"):
+                events.append((action, "local night, fleet = true, true" in script))
+            replies = {"bounds": [[-1, -2, -.5], [1, 2, .8]], "found": "a"*32, "board-ready": "b"*32}
+            return {"ok": True, "result": replies.get(action, True)}
+
+        frame = io.BytesIO()
+        Image.new("RGB", (32, 18)).save(frame, "PNG")
+        models = {"a_gta5": "car", "b_gta5": "bike", "c_gta5": "aircraft"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(photos, "ROOT", Path(tmp)), \
+                patch.object(photos.fleet, "inventory", return_value=models), \
+                patch.dict(os.environ, VISE_DEV_BRIDGE_PORT="1234", VISE_DEV_BRIDGE_TOKEN="test"), \
+                patch.object(photos, "DevBridgeClient") as bridge, patch.object(photos.time, "sleep"), \
+                patch.object(photos.ImageOps, "fit", side_effect=lambda im,*args: im):
+            bridge.return_value.eval.side_effect = evaluate
+            bridge.return_value.screenshot.return_value.png_bytes = frame.getvalue()
+            directory = photos.batch(257, both=True)
+            self.assertEqual([e for e in events if e[0] != "illuminate"],
+                             [("setup", False), ("spawn", False), ("setup", True)] * 3)
+            self.assertEqual([e for e in events if e[0] == "illuminate"], [("illuminate", True)] * 20)
+            page = (directory / "index.html").read_text(encoding="utf-8")
+            self.assertIn('href="a_gta5/index.html"', page)
+            self.assertIn('href="a_gta5/night/preview/open-front.png"', page)
+            self.assertNotIn('day/preview/open-', page)
+            self.assertIn('href="b_gta5/day/preview/side.png"', page)
+            self.assertNotIn("c_gta5/night/preview/interior", page)
+            data = photos.compare.check(directory, "all", both=True)
+            self.assertEqual([len(c["shots"]) for c in data.values()], [21, 10, 10])
+            for car in models:
+                self.assertTrue((directory / car / "index.html").is_file())
 
     def test_night_batch_keeps_day_gallery_separate(self):
         models = {"a_gta5": "car", "b_gta5": "bike", "c_gta5": "aircraft"}
@@ -242,6 +359,12 @@ class PhotoTests(unittest.TestCase):
             self.assertGreater(fov, 11.42)
             positions.add((distance, height))
         self.assertEqual(len(positions), 1)
+
+    def test_short_tall_car_keeps_the_room_visible(self):
+        bounds = [[-.811, -1.82, -.204], [.801, 1.69, 1.626]]
+        front = photos.framing(0, bounds)
+        for angle in photos.VIEWS.values():
+            self.assertEqual(photos.framing(angle, bounds), front)
 
     def test_asymmetric_vehicle_and_aircraft(self):
         bounds = [[-1, -3.02, -0.68], [1, 2.42, 0.7]]

@@ -52,7 +52,7 @@ fn unit(a: Point) -> Option<Point> {
 }
 
 /// The point of a triangle next to `p`.
-fn closest(p: Point, &[a, b, c]: &Face) -> Point {
+pub(crate) fn closest(p: Point, &[a, b, c]: &Face) -> Point {
     let on_edge = |a: Point, b: Point| {
         let side = along(b, a, -1.);
         let t = dot(along(p, a, -1.), side) / dot(side, side).max(f64::MIN_POSITIVE);

@@ -19,5 +19,6 @@ pub mod synth;
 pub mod unique_materials;
 pub mod vertex_requirements;
 pub mod window_collision;
+mod window_glass;
 mod wipers;
 pub mod writer;

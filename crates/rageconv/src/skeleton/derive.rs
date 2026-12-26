@@ -1,16 +1,17 @@
 //! Port of rageconv/skeleton/derive.py: derived GTA VI-only skeleton bones computed from GTA V source data.
-use crate::convert::lamps::{has_light, UNLIT};
-use crate::convert::signals::{DAYTIME, FRONT};
+use crate::convert::lamps::has_light;
+use crate::convert::signals::{is_headlight_joint, is_placed, DAYTIME, FRONT};
 use crate::hashes::{bone_tag, joaat};
 use crate::ir::{Bone, ConversionReport, Drawable, Geometry, Skeleton};
 use crate::npcompat::{pairwise_sum, py_float_repr};
 use crate::pyobj::{field, obj, FromValue, NotByte, ToValue};
 use crate::skeleton::la::{self, M3, M4};
-use crate::skeleton::lamp_light::{hide, hide_in_part};
+use crate::skeleton::lamp_light::{closest, hide, hide_in_part};
 use crate::skeleton::shell::Shell;
 use crate::skeleton::plate_lamp;
 use crate::skeleton::vi_skeleton::{local_affine, m4_of, m4_value, Trs};
 use crate::value::{Dict, NdArray, Obj, Value};
+use std::collections::VecDeque;
 
 const SUB: &str = "skeleton";
 pub const MODES: [&str; 3] = ["native", "keep-hierarchy", "off"];
@@ -848,7 +849,8 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
     let worlds = worlds_any(&rig.bones)?;
     let plate = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("plate_r") || b.name.starts_with("rvc_plate_r_")).map(|i| worlds[i]);
     // Daytime strips that blink replace the front signals.
-    let blinks = rig.bones.iter().any(|b| DAYTIME.contains(&b.name.as_str()));
+    let has_lamp = |joints: [&str; 2]| bounds.iter().any(|(name, ..)| joints.contains(&name.as_str()));
+    let blinks = rig.bones.iter().any(|b| DAYTIME.contains(&b.name.as_str())) && !has_lamp(FRONT);
     for (bone, world) in rig.bones.iter().zip(&worlds) {
         let name = bone.name.to_ascii_lowercase();
         // Lens children select a surface in the drawable, not a new light source.
@@ -858,8 +860,8 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
             continue;
         }
         let mut p = la::trans(world);
-        // A plate lamp has been moved away from its lens on purpose.
-        let placed = name.starts_with("platelight")
+        // A plate lamp has been moved away from its lens on purpose, and lamps away from the high beam can glow with it.
+        let placed = is_placed(&name) || name.starts_with("platelight")
             && plate.is_some_and(|q| plate_lamp::at_plate(p, la::trans(&q)));
         if let Some((_, lo, hi)) = bounds.iter().find(|(n, _, _)| n == &name && !placed) {
             if (0..3).any(|k| p[k] < lo[k] as f64 - 0.05 || p[k] > hi[k] as f64 + 0.05) {
@@ -880,6 +882,9 @@ const LAMP_REACH: f64 = 0.3;
 pub const LAMP_POINT_MOST: usize = 254;
 /// Largest piece of a lamp that counts as one spot (metres).
 const LAMP_PIECE: f64 = 0.004;
+/// How far the light of a headlight starts in front of its lamp (metres). A solid surface right behind the glowing one
+/// would block it. It is much less than the size of a lamp, which hides the start.
+const BULB: f64 = 0.005;
 const SPREAD_LAMPS: [&str; 5] = ["brakelight_", "reversinglight_", "indicator_", "taillight_", "drlight_"];
 /// Lamps whose light stays in their own part. Inside the door it would shine on the driver.
 const MIRROR_LAMPS: [&str; 2] = ["indicator_lm1", "indicator_rm1"];
@@ -891,7 +896,7 @@ struct Piece {
     area: f64,
 }
 
-/// Light points of the lamps.
+/// Light points of the lamps. A light without a lamp of its own is hidden too, or it would be a bright dot on the car.
 pub fn lamp_strips(source: &Drawable, lamps: &Dict) -> Result<Dict, String> {
     let mut strips = Dict::new();
     let Some(skeleton) = &source.skeleton else { return Ok(strips) };
@@ -900,16 +905,113 @@ pub fn lamp_strips(source: &Drawable, lamps: &Dict) -> Result<Dict, String> {
         strips.set(name, Value::List(points.into_iter().map(row).collect()));
     };
     let shell = Shell::new(&solid_faces_near(source, [0.; 3], f64::INFINITY));
-    for (name, faces) in emitter_faces(source, &skeleton.bones) {
-        if lamps.get(&name).is_none() || !SPREAD_LAMPS.iter().any(|p| name.starts_with(p)) { continue; }
-        let pieces = lamp_pieces(&faces);
-        let spots = lamp_spots(&pieces, LAMP_REACH);
-        if spots.is_empty() { continue; }
-        let place = |spot| if MIRROR_LAMPS.contains(&name.as_str()) { hide_in_part(spot, &shell) } else { hide(spot, &shell) };
-        let points = even_out(&pieces, spots).into_iter().map(place).collect();
-        add(name, points);
+    let surfaces = emitter_faces(source, &skeleton.bones);
+    for (name, position) in lamps.iter().filter_map(|(name, p)| Some((name.as_str()?, p))) {
+        let faces = surfaces.iter().find(|(n, _)| n == name).map_or(&[][..], |(_, faces)| faces);
+        if is_headlight_joint(name) {
+            let spots = headlight_spots(faces);
+            if !spots.is_empty() {
+                add(name.into(), spots);
+            }
+        }
+        if !SPREAD_LAMPS.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        let pieces = lamp_pieces(faces);
+        let mut spots = even_out(&pieces, lamp_spots(&pieces, LAMP_REACH));
+        if spots.is_empty() {
+            let p: Vec<f64> = position.as_seq().into_iter().flatten().filter_map(Value::as_f64).collect();
+            spots.extend(<[f64; 3]>::try_from(p));
+        }
+        let place = |spot| if MIRROR_LAMPS.contains(&name) { hide_in_part(spot, &shell) } else { hide(spot, &shell) };
+        if !spots.is_empty() {
+            add(name.into(), spots.into_iter().map(place).collect());
+        }
     }
     Ok(strips)
+}
+
+/// One spot for every lamp of a headlight that shines ahead, as in the stock tables. Between two lamps the start of the
+/// light would be a bright dot. It stays in sight, or the car would block the light on the road.
+fn headlight_spots(faces: &[Face]) -> Vec<[f64; 3]> {
+    let lamps = front_groups(faces);
+    lamps.iter().filter(|lamp| shines_ahead(lamp)).filter_map(|lamp| bulb(lamp)).take(LAMP_POINT_MOST).collect()
+}
+
+/// The place of the bulb: a little in front of the middle of the lamp.
+fn bulb(lamp: &[Face]) -> Option<[f64; 3]> {
+    let (mut middle, mut facing, mut area) = ([0.; 3], [0.; 3], 0.);
+    // Without the back of a lamp that is closed all around.
+    let front: Vec<Face> = lamp.iter().filter(|face| face_normal(face)[1] > 0.).copied().collect();
+    for face in &front {
+        let normal = face_normal(face);
+        let size = length(normal);
+        area += size;
+        for k in 0..3 {
+            middle[k] += size * face.iter().map(|p| p[k]).sum::<f64>() / 3.;
+            facing[k] += normal[k];
+        }
+    }
+    if area <= 0. {
+        return None;
+    }
+    let middle = middle.map(|x| x / area);
+    let off = |p: [f64; 3], normal: [f64; 3]| [0, 1, 2].map(|k| p[k] + BULB * normal[k] / length(normal));
+    let spot = off(middle, facing);
+    let back = facing.map(|x| -x / length(facing));
+    if first_hit(&front, spot, back).is_some() {
+        return Some(spot);
+    }
+    // The middle of a ring is empty, and that of a lens lies inside it. The nearest part of the lamp has the bulb then.
+    let near = front.iter().map(|face| (closest(middle, face), face));
+    near.min_by(|(a, _), (b, _)| gap(*a, middle).total_cmp(&gap(*b, middle)))
+        .map(|(at, face)| off(at, face_normal(face)))
+}
+
+/// Normal of a triangle, twice as long as the triangle is large.
+fn face_normal([a, b, c]: &Face) -> [f64; 3] {
+    cross([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]))
+}
+
+/// The faces by lamp. Parts of one lamp, such as a lens in its ring, overlap when seen from the front.
+fn front_groups(faces: &[Face]) -> Vec<Vec<Face>> {
+    const SEEN: [usize; 2] = [0, 2];
+    type Range = [[f64; 2]; 2];
+    let range = |face: &Face| {
+        SEEN.map(|k| face.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| [lo.min(p[k]), hi.max(p[k])]))
+    };
+    let overlap = |a: &Range, b: &Range| a.iter().zip(b).all(|(a, b)| a[0] <= b[1] && b[0] <= a[1]);
+    let mut groups: Vec<(Range, VecDeque<Face>)> = vec![];
+    for face in faces {
+        let mut group = (range(face), VecDeque::from([*face]));
+        // A group that grows can reach further ones.
+        while let Some(i) = groups.iter().position(|(other, _)| overlap(other, &group.0)) {
+            let (other, mut more) = groups.swap_remove(i);
+            for (a, b) in group.0.iter_mut().zip(other) {
+                *a = [a[0].min(b[0]), a[1].max(b[1])];
+            }
+            // Only the shorter list moves. A lamp can have tens of thousands of faces.
+            if group.1.len() < more.len() {
+                group.1.drain(..).rev().for_each(|face| more.push_front(face));
+                group.1 = more;
+            } else {
+                group.1.extend(more);
+            }
+        }
+        groups.push(group);
+    }
+    groups.into_iter().map(|(_, faces)| faces.into()).collect()
+}
+
+/// Whether a lamp shows more of itself to the front than to the side. A side marker can share the joint of a headlight.
+fn shines_ahead(lamp: &[Face]) -> bool {
+    let [mut ahead, mut aside] = [0.; 2];
+    for face in lamp {
+        let normal = face_normal(face);
+        ahead += normal[1].max(0.);
+        aside += (normal[0] * face[0][0].signum()).max(0.);
+    }
+    ahead > aside
 }
 
 /// Spots on the lamp, further apart when there would be too many.
@@ -989,7 +1091,7 @@ fn lamp_pieces(faces: &[Face]) -> Vec<Piece> {
     pieces
 }
 
-pub(super) fn length(v: [f64; 3]) -> f64 {
+pub(crate) fn length(v: [f64; 3]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
@@ -1073,6 +1175,47 @@ mod strip_tests {
         let pieces = lamp_pieces(&row(0.5, 0.7, 0.5));
         let middle = even_out(&pieces, lamp_spots(&pieces, LAMP_REACH))[0];
         assert!((middle[0] - 0.6).abs() < 0.01, "{middle:?}");
+    }
+
+    #[test]
+    fn every_headlight_lamp_starts_its_own_light() {
+        /// A square lens around `x`, `y` and `z` that faces ahead.
+        fn lens([x, y, z]: [f64; 3], size: f64) -> [Face; 2] {
+            let p = |u: f64, v: f64| [x - u * size, y, z + v * size];
+            [[p(-1., -1.), p(1., -1.), p(1., 1.)], [p(-1., -1.), p(1., 1.), p(-1., 1.)]]
+        }
+        let (outer, inner) = ([-0.8, 2., 0.5], [-0.6, 2.1, 0.5]);
+        let marker = lens([-0.05, 0.9, 0.4], 0.03).map(|f| f.map(|[x, y, z]| [-y, x + 1.9, z]));
+        let faces = [&lens(outer, 0.03)[..], &lens(inner, 0.04), &lens([-0.8, 2.02, 0.5], 0.01), &marker].concat();
+        let spots = headlight_spots(&faces);
+        // The lens within the outer lamp and the side marker get none of their own.
+        assert_eq!(spots.len(), 2, "{spots:?}");
+        for [x, y, z] in [outer, inner] {
+            assert!(spots.iter().any(|s| gap(*s, [x, y + BULB, z]) < 0.003), "{spots:?}");
+        }
+        assert!(headlight_spots(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_ring_has_its_bulb_on_the_ring_and_a_bowl_in_front_of_its_bottom() {
+        const SIDES: usize = 16;
+        // Rings of faces around the y axis, from one radius and depth to the next.
+        let around = |i: usize, [radius, y]: [f64; 2]| {
+            let (sin, cos) = (i as f64 / SIDES as f64 * std::f64::consts::TAU).sin_cos();
+            [radius * cos, y, radius * sin]
+        };
+        let turned = |inner: [f64; 2], outer: [f64; 2]| -> Vec<Face> {
+            let side = |i| [around(i, inner), around(i, outer), around(i + 1, outer), around(i + 1, inner)];
+            (0..SIDES).map(side).flat_map(|[a, b, c, d]| [[a, c, b], [a, d, c]]).collect()
+        };
+        let ring = bulb(&turned([0.04, 2.], [0.05, 2.])).unwrap();
+        assert!((0.038..0.052).contains(&ring[0].hypot(ring[2])), "{ring:?}");
+        assert!((ring[1] - 2. - BULB).abs() < 1e-6, "{ring:?}");
+        let bowl = bulb(&[turned([0., 2.], [0.03, 2.]), turned([0.03, 2.], [0.05, 2.03])].concat()).unwrap();
+        assert!(bowl[0].hypot(bowl[2]) < 1e-6 && bowl[1] > 2. + BULB, "{bowl:?}");
+        // The bulge of a lens doesn't cover its bulb.
+        let lens = bulb(&turned([0., 2.02], [0.03, 2.])).unwrap();
+        assert!(lens[1] > 2.02 - lens[0].hypot(lens[2]) * 0.02 / 0.03, "{lens:?}");
     }
 }
 
@@ -1280,7 +1423,6 @@ pub(crate) fn window_door(bones: &[Bone], pane: usize) -> Option<usize> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HighBeams {
     pub points: [[f32; 3]; 2],
-    pub emitters: [Option<&'static str>; 2],
     pub glass: [bool; 2],
 }
 
@@ -1574,10 +1716,10 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         }
         let em = |n: &str| emitters.iter().find(|(k, _, _)| k == n);
         for side in ["l", "r"] {
-            let tail = format!("taillight_{side}");
+            let joint = format!("taillight_{side}");
             let brake = format!("brakelight_{side}");
-            let tail = [format!("{tail}{UNLIT}"), tail].into_iter().find(|n| em(n).is_some());
-            let Some((tail, joint)) = tail.and_then(|n| Some((lookup(&idx, &n)?, n))) else { continue };
+            if em(&joint).is_none() { continue; }
+            let Some(tail) = lookup(&idx, &joint) else { continue };
             if lookup(&idx, &brake).is_none() && lookup(&idx, "brakelight_m").is_some() {
                 add(&mut plan, &brake, "chassis", worlds[tail], "lamp",
                     "shared tail and stop lamp", vec![joint], "HY shared rear assembly", vec![]);
@@ -1598,8 +1740,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
         for (i, side) in ["l", "r"].into_iter().enumerate() {
             let high = format!("headlight_hi_{side}");
             let low = format!("headlight_{side}");
-            let source = pair.emitters[i].and_then(|n| lookup(&idx, n))
-                .or_else(|| lookup(&idx, &low)).or_else(|| lookup(&idx, &format!("{low}f")));
+            let source = lookup(&idx, &low).or_else(|| lookup(&idx, &format!("{low}f")));
             let frame = if let Some(j) = lookup(&idx, &high) {
                 worlds[j]
             } else {
@@ -1609,7 +1750,7 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                 let parent = source.and_then(|s| bones.get(bones[s].parent as usize))
                     .map(|b| b.name.as_str()).unwrap_or("chassis");
                 if lookup(&idx, parent).is_none() || !add(&mut plan, &high, parent, pose, "lamp",
-                    "high beam at paired inner emitter or shared headlamp", vec![bones[j].name.clone()],
+                    "high beam at shared headlamp", vec![bones[j].name.clone()],
                     "VN high beam tag, HY source mount", vec![]) { continue; }
                 pose
             };
@@ -1828,6 +1969,54 @@ fn repair_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Re
     Ok(Skeleton { bones, extras: src.extras.clone() })
 }
 
+/// Starts of the names of the joints that carry a light.
+const LIGHT_JOINTS: [&str; 11] = [
+    "headlight_", "taillight_", "brakelight_", "reversinglight_", "indicator_", "drlight_", "foglight_", "marker_",
+    "platelight", "interiorlight", "extralight_",
+];
+
+/// Turns the light joints like the body.
+///
+/// The game aims a light along its joint. On its own cars all of them stand straight. GTA V aims its lights by the kind
+/// of lamp, so some authors leave their joints turned, and a headlight would shine at the ground.
+fn straighten_lights(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Result<Skeleton, String> {
+    let mut bones = src.bones.clone();
+    let Some(root) = lookup(&name_index(&bones), "chassis") else { return Ok(src.clone()) };
+    let old = worlds_any(&bones)?;
+    let mut new = old.clone();
+    let mut turned = vec![];
+    for (i, b) in bones.iter().enumerate() {
+        let light = LIGHT_JOINTS.iter().any(|start| b.name.to_ascii_lowercase().starts_with(start));
+        let plain = b.scale.as_f64_vec().iter().all(|s| la::isclose(*s, 1., 1e-5));
+        let straight = (0..3).all(|r| (0..3).all(|c| la::isclose(old[i][r][c], old[root][r][c], 1e-4)));
+        // Below a joint with a scale, a joint can't stand straight.
+        let rigid = |parent: usize| local(&old[parent], &old[root]).is_ok();
+        if light && plain && !straight && usize::try_from(b.parent).is_ok_and(rigid) {
+            for r in 0..3 {
+                new[i][r][..3].copy_from_slice(&old[root][r][..3]);
+            }
+            turned.push(i);
+        }
+    }
+    if turned.is_empty() {
+        return Ok(src.clone());
+    }
+    // What hangs on a turned joint keeps its place.
+    for (i, b) in bones.iter_mut().enumerate() {
+        let Ok(parent) = usize::try_from(b.parent) else { continue };
+        if turned.contains(&i) || turned.contains(&parent) {
+            let (t, q) = local(&new[parent], &pivot_frame(b, new[i])?)?;
+            set_local(b, t, q);
+        }
+        if turned.contains(&i) {
+            b.inverse_bind = Some(m4_nd(&la::try_inv4(&new[i])?));
+        }
+    }
+    let names: Vec<_> = turned.iter().map(|&i| bones[i].name.as_str()).collect();
+    add_report(report, "approximation", format!("light joints turned straight: {}", names.join(", ")));
+    Ok(Skeleton { bones, extras: src.extras.clone() })
+}
+
 /// Moves the joints that the game hangs its brakes on until they sit `inset` metres (front, rear) inside of their wheel.
 /// Joints that are already that far inside stay where they are.
 pub(crate) fn tuck_brakes(rig: &mut Skeleton, inset: [f64; 2], report: &mut ConversionReport) -> Result<(), String> {
@@ -1852,6 +2041,29 @@ pub(crate) fn tuck_brakes(rig: &mut Skeleton, inset: [f64; 2], report: &mut Conv
             }
             report.add("approximation", "skeleton", format!("{part}_{c}: moved {need:.3} m inside of its wheel, behind the rim"));
         }
+    }
+    Ok(())
+}
+
+// In game the W223 mirror shells roll upward by the inverse of their source
+// roll about the vehicle's longitudinal axis. Neutralize that bind rotation
+// and its inverse together, keeping the pivot, mesh and signal in place.
+// Leave compound rotations, folding subtrees and other mounts alone.
+fn align_door_mirrors(bones: &mut [Bone], report: &mut Option<&mut ConversionReport>) -> Result<(), String> {
+    let idx = name_index(bones);
+    for (name, door) in [("mirror_l", "door_dside_f"), ("mirror_r", "door_pside_f")] {
+        let (Some(i), Some(parent)) = (lookup(&idx, name), lookup(&idx, door)) else { continue };
+        let b = &bones[i];
+        let [x, y, z, _] = b.rot();
+        if b.parent != parent as i64 || bones.iter().any(|child| child.parent == i as i64)
+            || b.scl().iter().any(|s| (s - 1.).abs() > 1e-5)
+            || x.abs() > 1e-6 || z.abs() > 1e-6 || y.abs() < 1e-6 {
+            continue;
+        }
+        bones[i].rotation = NdArray::from_f32(vec![4], &[0., 0., 0., 1.]);
+        let world = worlds_any(bones)?[i];
+        bones[i].inverse_bind = Some(m4_nd(&la::try_inv4(&world)?));
+        add_report(report, "approximation", format!("{name}: aligned mirror axes with {door} at the original pivot"));
     }
     Ok(())
 }
@@ -1919,7 +2131,9 @@ pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable
     let mut src = src.clone();
     if mode == "native" {
         src = rigid_source(&src, &mut report);
+        align_door_mirrors(&mut src.bones, &mut report)?;
         src = repair_hubs(&src, &mut report)?;
+        src = straighten_lights(&src, &mut report)?;
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
     let plan = plan_with_lights(&src, mode, drawable, cabin, beams)?;
@@ -1970,8 +2184,7 @@ mod cabin_tests {
         };
         let rig = Skeleton { bones: vec![bone("chassis", -1, 0., 0.), bone("bumper_f", 0, 0., 2.),
             bone("headlight_l", 1, -0.5, 0.), bone("headlight_r", 1, 0.5, 0.)], ..Default::default() };
-        let beams = Some(HighBeams { points: [[-0.5, 2., 0.],[0.5, 2., 0.]], glass: [true; 2],
-            ..Default::default() });
+        let beams = Some(HighBeams { points: [[-0.5, 2., 0.],[0.5, 2., 0.]], glass: [true; 2] });
         let (out, _) = derive_with_lights(&rig, "native", None, None, None, beams).unwrap();
         assert_eq!(out.bones.len(), 8);
         let world = worlds_any(&out.bones).unwrap();
@@ -1983,6 +2196,41 @@ mod cabin_tests {
         }
         assert!(plan_with_lights(&out, "native", None, None, beams).unwrap().bones.is_empty());
         assert!(plan_with_lights(&rig, "off", None, None, beams).unwrap().bones.is_empty());
+    }
+
+    #[test]
+    fn light_joints_stand_straight_and_keep_their_place() {
+        let bone = |name: &str, parent, at: [f32; 3], turn: [f32; 4]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &at),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &turn),
+            ..Default::default()
+        };
+        let (straight, half) = ([0., 0., 0., 1.], 0.5f32.sqrt());
+        let down = [half, 0., 0., half];
+        let rig = Skeleton { bones: vec![
+            bone("chassis", -1, [0.; 3], straight), bone("boot", 0, [0., -1., 0.], down),
+            bone("Headlight_l", 0, [-0.7, 2., 0.1], down), bone("taillight_l", 1, [-0.5, 0.2, 0.3], straight),
+            bone("lens", 2, [0., 0.1, 0.2], straight), bone("indicator_lf", 0, [-0.7, 2., 0.2], straight),
+        ], ..Default::default() };
+        let (old, out) = (worlds_any(&rig.bones).unwrap(), straighten_lights(&rig, &mut None).unwrap());
+        let new = worlds_any(&out.bones).unwrap();
+        for (i, turned) in [(0, false), (1, false), (2, true), (3, true), (4, false), (5, false)] {
+            for r in 0..3 {
+                assert!((old[i][r][3] - new[i][r][3]).abs() < 1e-6, "{i} moved");
+                for c in 0..3 {
+                    let expected = if turned { old[0][r][c] } else { old[i][r][c] };
+                    assert!((new[i][r][c] - expected).abs() < 1e-6, "{i}");
+                }
+            }
+        }
+        assert!(out.bones[2].inverse_bind.is_some() && out.bones[4].inverse_bind.is_none());
+        assert!(straighten_lights(&out, &mut None).unwrap().bones[2].inverse_bind.is_some());
+        // Nothing can stand straight below a joint with a scale.
+        let mut rig = rig;
+        rig.bones[1].scale = NdArray::from_f32(vec![3], &[1., 2., 1.]);
+        let out = straighten_lights(&rig, &mut None).unwrap();
+        assert!(out.bones[2].inverse_bind.is_some() && out.bones[3].inverse_bind.is_none());
     }
 
     #[test]
@@ -2263,6 +2511,45 @@ mod axle_tests {
             assert_eq!(repair(0.94, -0.94), None);
             assert_eq!(repair(0.62, -0.79), None);
             assert_eq!(mirrored_hub_x(p(0.94), p(0.78), p(-0.79), p(-0.6)), None);
+        }
+    }
+
+    #[test]
+    fn door_mirrors_keep_pivots_and_leave_the_signal_in_place() {
+        use crate::skeleton::vi_skeleton::m4_of_nd;
+        for (side, door, signal, sign) in [("mirror_l", "door_dside_f", "indicator_lm1", -1.),
+                                           ("mirror_r", "door_pside_f", "indicator_rm1", 1.)] {
+            let bone = |name: &str, parent, x| Bone {
+                name: name.into(), parent, translation: NdArray::from_f32(vec![3], &[x, 0.1, 0.2]),
+                scale: NdArray::from_f32(vec![3], &[1.; 3]),
+                rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+                ..Default::default()
+            };
+            let mut rig = Skeleton { bones: vec![bone("chassis", -1, 0.), bone(door, 0, sign * 0.8),
+                bone(side, 1, sign * 0.09), bone(signal, 1, sign * 0.17)], ..Default::default() };
+            rig.bones[1].rotation = NdArray::from_f32(vec![4], &[0., 0., 0.38268343, 0.9238795]);
+            rig.bones[2].rotation = NdArray::from_f32(vec![4], &[0., sign * 0.17364818, 0., 0.98480775]);
+            let before = worlds_any(&rig.bones).unwrap();
+            rig.bones[2].inverse_bind = Some(m4_nd(&la::try_inv4(&before[2]).unwrap()));
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            let after = worlds_any(&out.bones).unwrap();
+            assert_eq!(la::trans(&after[2]), la::trans(&before[2]));
+            assert_eq!(la::rot3(&after[2]), la::rot3(&after[1]));
+            assert_eq!(after[3], before[3]);
+            let (off, _) = derive_skeleton(&rig, "off", None, None).unwrap();
+            assert_eq!(off.bones[2].rotation, rig.bones[2].rotation);
+            let skin = la::matmul4(&after[2], &m4_of_nd(out.bones[2].inverse_bind.as_ref().unwrap()));
+            for (a, b) in skin.iter().flatten().zip(la::EYE4.iter().flatten()) {
+                assert!((a - b).abs() < 1e-6);
+            }
+            // A joint with its own children needs a different treatment.
+            rig.bones.push(bone("child", 2, 0.1));
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            assert_eq!(out.bones[2].rotation, rig.bones[2].rotation);
+            rig.bones.pop();
+            rig.bones[2].rotation = rig.bones[1].rotation.clone();
+            align_door_mirrors(&mut rig.bones, &mut None).unwrap();
+            assert_eq!(rig.bones[2].rotation, rig.bones[1].rotation);
         }
     }
 

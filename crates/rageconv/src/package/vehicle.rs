@@ -1,5 +1,5 @@
 use super::*;
-use rageconv::{container::rsc8::Rsc8, gta6::window_collision::WindowMover, hashes::bone_tag};
+use rageconv::{container::rsc8::Rsc8, convert::signals::Beams, gta6::window_collision::WindowMover, hashes::bone_tag};
 type Bones = HashMap<String, (u32, String)>;
 pub(super) fn native(bytes: &[u8]) -> Result<Bones> {
     Ok(native_rig(bytes)?.0)
@@ -129,7 +129,7 @@ fn rear_lamp(bone: &str) -> bool {
 
 #[test]
 fn only_paired_tail_and_brake_lamps_need_a_donor_with_rear_lamps() {
-    assert!(["taillight_l_strip", "brakelight_l"].iter().all(|n| rear_lamp(n)));
+    assert!(["taillight_l", "taillight_l_spare", "brakelight_l"].iter().all(|n| rear_lamp(n)));
     assert!(!["brakelight_m", "indicator_lr", "headlight_l", "reversinglight_l"].iter().any(|n| rear_lamp(n)));
 }
 
@@ -513,6 +513,12 @@ pub fn build(
             .filter(|p| p.pilot_right || p.swap_panels);
     }
     options.high_beams = lights::high_beams(&front, |name| rig.contains_key(name));
+    options.beams = match options.high_beams {
+        // Some stock planes have the joint, but none of these has a light for it.
+        _ if plane || !rig.contains_key("headlight_l") => Beams::None,
+        Some(_) => Beams::LowAndHigh,
+        None => Beams::Low,
+    };
     if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
         options.cabin_light = cabin;
     }

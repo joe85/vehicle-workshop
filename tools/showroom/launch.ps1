@@ -6,8 +6,15 @@ param(
     [switch]$Direct,
     [ValidatePattern('^(all|[a-zA-Z0-9_-]{1,128}_gta5)$')]
     [string]$PhotoModel,
+    [ValidateNotNullOrEmpty()]
+    [string[]]$Shots,
+    [switch]$Day,
     [switch]$Night,
     [switch]$Both,
+    [ValidateNotNullOrEmpty()]
+    [string]$Before,
+    [string]$BeforeLabel,
+    [string]$AfterLabel,
     [ValidateSet('Race', 'Vice')]
     [string]$Mural,
     [string]$OpenRageCli = 'D:\Downloads\openrage-0.2.0-windows-x64\openrage-cli.exe'
@@ -16,10 +23,23 @@ $ErrorActionPreference = 'Stop'
 if ($Mural -and (!$PhotoModel -or $PhotoModel -eq 'all')) { throw 'Choose one installed car for the mural preview.' }
 $wallOptions = @()
 if ($Mural) { $wallOptions = @('--mural', (Get-Culture).TextInfo.ToTitleCase($Mural.ToLowerInvariant())) }
-if ($Both -and ($Night -or !$PhotoModel -or $PhotoModel -eq 'all')) {
-    throw 'Use -Both with one installed -PhotoModel and omit -Night.'
+if (($Day -and $Night) -or ($Both -and ($Day -or $Night))) {
+    throw 'Choose only one of -Day, -Night or -Both.'
 }
-if ($Night -and !$PhotoModel) { $PhotoModel = 'all' }
+if (($Day -or $Night -or $Both -or $Shots) -and !$PhotoModel) { $PhotoModel = 'all' }
+$photoOptions = @()
+if ($Shots) { $photoOptions += @('--shots', ($Shots -join ',')) }
+if ($Day) { $photoOptions += '--day' }
+if ($Night) { $photoOptions += '--night' }
+if ($Both) { $photoOptions += '--both' }
+if ($Before) {
+    if (!$PhotoModel -or $PrepareOnly) { throw 'Use -Before with a photo run. Choose -PhotoModel all or one installed model.' }
+    $photoOptions += @('--before', (Get-Item -LiteralPath $Before).FullName)
+    if ($BeforeLabel) { $photoOptions += @('--before-label', $BeforeLabel) }
+    if ($AfterLabel) { $photoOptions += @('--after-label', $AfterLabel) }
+} elseif ($BeforeLabel -or $AfterLabel) {
+    throw 'Use -Before when labeling a comparison.'
+}
 if ($Direct -and !$PSBoundParameters.ContainsKey('Instance')) { $Instance = 'direct-bay' }
 if ($PhotoModel) {
     if (!$Direct -or $PSBoundParameters.ContainsKey('Instance')) { throw 'Photos require -Direct and a dedicated runner.' }
@@ -98,7 +118,7 @@ foreach ($item in 'vodka.exe',"scripts\$entry",'mods\stream\tw10_06_11.zbn','mod
 }
 if ($PhotoModel) {
     $vehicleRoot = Join-Path (Split-Path -Parent $config.paths.larpExe) 'mods\stream\vehicles'
-    python -B "$PSScriptRoot\photos.py" stage $PhotoModel "$vehicleRoot"
+    python -B "$PSScriptRoot\photos.py" stage $PhotoModel "$vehicleRoot" @photoOptions @wallOptions
     if ($LASTEXITCODE -ne 0) { throw 'Vehicle staging failed.' }
     python -B "$PSScriptRoot\photos.py" scenery $PhotoModel $config.paths.gameDir @wallOptions
     if ($LASTEXITCODE -ne 0) { throw 'Photo scenery build failed.' }
@@ -150,10 +170,7 @@ try {
                 $line = Get-Content -LiteralPath "$root\vise.log" -Tail 60 | Where-Object { $_ -match '\[direct\] (ready|stopped)' } | Select-Object -Last 1
                 if ($line -match '\[direct\] stopped') { throw $line }
                 if ($line -match '\[direct\] ready, ground 36\.000, camera (\d+)') {
-                    $options = @()
-                    if ($Night) { $options = @('--night') }
-                    if ($Both) { $options = @('--both') }
-                    python -B "$PSScriptRoot\photos.py" capture $PhotoModel $Matches[1] @options @wallOptions
+                    python -B "$PSScriptRoot\photos.py" capture $PhotoModel $Matches[1] @photoOptions @wallOptions
                     if ($LASTEXITCODE -ne 0) { throw 'Photo session failed.' }
                     return
                 }
