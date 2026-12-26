@@ -524,11 +524,17 @@ pub fn build(
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, scale))
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures))
         .flatten();
+    if let Some(own) = &assembly {
+        options.brake_inset = own.brake_inset;
+    }
     if car {
-        let widths = assembly.as_ref().map(|a| a.tyre_widths);
-        options.tyres = Some(rageconv::convert::wheels::TyreFit { widths, scale });
+        // The car's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
+        options.tyres = Some(match &assembly {
+            Some(own) => rageconv::convert::wheels::TyreFit { widths: Some(own.tyre_widths), scale: wheels::width_scale() },
+            None => rageconv::convert::wheels::TyreFit { widths: None, scale },
+        });
     }
     let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;

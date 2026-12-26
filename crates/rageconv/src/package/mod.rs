@@ -227,3 +227,4 @@ mod tests {
 }
 mod assemblies;
 mod rim_paint;
+mod whole_wheel;

@@ -296,6 +296,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             format!("rim_{name}"),
             format!("tyre_{name}"),
             format!("rim_{name}_rear"),
+            format!("tyre_{name}_rear"),
         ] {
             for suffix in ["", "_mid", "_hi"] {
                 let file = rel.join("addon").join(format!("{stem}{suffix}.zdr"));
@@ -541,7 +542,7 @@ mod tests {
             ini.push_str(&format!("demo{suffix}={sum}\n"));
         }
         fs::write(model.join("rvr-package.ini"), ini).unwrap();
-        let wheels = ["rim_demo", "tyre_demo", "rim_demo_rear"]
+        let wheels = ["rim_demo", "tyre_demo", "rim_demo_rear", "tyre_demo_rear"]
             .into_iter()
             .flat_map(|stem| ["", "_mid", "_hi"].map(|suffix| format!("addon/{stem}{suffix}.zdr")));
         for file in wheels.clone() {
