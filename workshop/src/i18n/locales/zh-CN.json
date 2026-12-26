@@ -719,5 +719,19 @@
     "galleryRetry": "重新生成预览图",
     "galleryError": "预览图渲染失败。{{error}}",
     "galleryUpdated": "载具已更新，但预览图渲染失败。{{error}}"
+  },
+  "bulk": {
+    "select": "选择载具 · {{list}}",
+    "exit": "退出选择（Esc）",
+    "selectAll": "全选",
+    "count": "已选择 {{count}} 项",
+    "install": "安装（{{count}}）",
+    "delete": "删除（{{count}}）",
+    "limit": "可用车辆槽位不足。可用槽位：{{free}}。请减少选择的车辆。",
+    "deleteTitle": "删除所选车辆（{{count}}）？",
+    "deleteRisk": "这些车辆中是否有在游戏内注册过的？删除已注册的车辆可能损坏存档并导致无法读取。如果注册过或不确定，请选择取消。",
+    "deleteDescription": "已安装的车辆会先卸载。导入的文件、预览、转换后的包和保存的名称将被永久删除。原始压缩包不会被改动。",
+    "progress": "正在删除 {{current}}/{{total}}：{{title}}",
+    "failed": "有 {{count}} 辆车删除失败。{{details}}"
   }
 }

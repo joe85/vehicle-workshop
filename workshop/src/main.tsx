@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, RotateCcw, Search, Settings, Trash2, Upload, Wrench, X } from "lucide-react"
-import { SlidersHorizontal } from "lucide-react"
+import { Check, Download, ListChecks, SlidersHorizontal } from "lucide-react"
 import { PreviewRevision } from "./previewRevision"
 import { VehicleQueue, type VehicleJob } from "./vehicleQueue"
 import { TuneCar, type Changes } from "./TuneCar"
@@ -22,6 +22,7 @@ type Vehicle = {name:string; imported_at:number; installed_at?:number; files:str
 type PluginState = "missing"|"installed"|"different"
 type Dashboard = {vehicle_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
+type VehicleList = "imports"|"installed"|"all"
 type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
 const nameKey = (car:Vehicle) => "workshop.name."+(car.source?"import."+car.source:"package."+car.name)
@@ -351,6 +352,10 @@ function Workshop(){
   const rebuildDialog=useRef<HTMLDialogElement>(null)
   const replaceGallery=useRef<HTMLDialogElement>(null)
   const [deleting,setDeleting]=useState(false)
+  const [picking,setPicking]=useState<VehicleList>()
+  const [picked,setPicked]=useState<Set<string>>(()=>new Set())
+  const [bulkProgress,setBulkProgress]=useState("")
+  const bulkDialog=useRef<HTMLDialogElement>(null)
   const [changing,setChanging]=useState("")
   const [stages,setStages]=useState<Record<string,string>>({})
   const [prepErrors,setPrepErrors]=useState<Record<string,string>>({})
@@ -445,7 +450,7 @@ function Workshop(){
   const pending=useRef(new Map<string,Promise<void>>())
   const [rendering,setRendering]=useState("")
   const [previewErrors,setPreviewErrors]=useState<Record<string,string>>({})
-  const matches=(c:Vehicle)=>(title(c)+" "+c.name).toLowerCase().includes(query.trim().toLowerCase())
+  const matches=(c:Vehicle,text:string)=>(title(c)+" "+c.name).toLowerCase().includes(text.trim().toLowerCase())
   const scanRevision=useRef(0)
   async function refresh():Promise<Dashboard>{
     const request=++scanRevision.current
@@ -502,7 +507,16 @@ function Workshop(){
     lock.current=true;setBusy(label);report("")
     try{await action()}catch(e){report(String(e))}finally{lock.current=false;setBusy("")}
   }
-  function navigate(p:Page){setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
+  function stopPicking(){setPicking(undefined);setPicked(new Set())}
+  useEffect(()=>{
+    if(!picking)return
+    function exit(e:KeyboardEvent){
+      if(e.key==="Escape"&&!e.defaultPrevented&&!document.querySelector("dialog[open]"))stopPicking()
+    }
+    window.addEventListener("keydown",exit)
+    return ()=>window.removeEventListener("keydown",exit)
+  },[picking])
+  function navigate(p:Page){stopPicking();setPage(p);setQuery("");select(undefined);setError("");document.querySelector("main")?.scrollTo(0,0)}
   function enqueueVehicle(car:Vehicle,changes?:Changes){
     if(!data||lock.current)return
     const {root,vehicle_limit,limit_warning}=data
@@ -581,10 +595,9 @@ function Workshop(){
       else setVehicleError({name:car.name,message})
     })
   }
-  function deleteVehicle(car:Vehicle){
+  // Callers hold the run() lock, so only one vehicle is removed at a time.
+  async function removeVehicle(car:Vehicle){
     if(!data)return
-    void run(t("vehicle.busy.deleting"),async()=>{
-      setDeleting(true)
       cancelling.current=car.name
       let resume!:()=>void
       deletionGate.current=new Promise<void>(resolve=>{resume=resolve})
@@ -611,15 +624,62 @@ function Workshop(){
         setStages(prev=>{const next={...prev};delete next[car.name];return next})
         setPrepErrors(prev=>{const next={...prev};delete next[car.name];return next})
         setPreviewErrors(prev=>{const next={...prev};if(car.source)delete next[car.source];return next})
-        await refresh()
       }finally{
         cancelling.current=null
         deletionGate.current=null
         resume()
-        setDeleting(false)
-        deleteDialog.current?.close()
       }
+  }
+  function deleteVehicle(car:Vehicle){
+    void run(t("vehicle.busy.deleting"),async()=>{
+      setDeleting(true)
+      try{await removeVehicle(car);await refresh()}
+      finally{setDeleting(false);deleteDialog.current?.close()}
     },message=>setVehicleError({name:car.name,message}))
+  }
+  // The Import page has two independent lists. Only displayed cards in the
+  // active list can be selected, even after a rescan or a search change.
+  const imports=page==="Import vehicle"?cars.filter(c=>c.source&&!c.installed):[]
+  const dateKey=page==="All Vehicles"?"imported_at":"installed_at"
+  const visible=(page==="All Vehicles"?cars:installed).filter(c=>matches(c,query))
+  visible.sort((a,b)=>(b[dateKey]??0)-(a[dateKey]??0)||a.name.localeCompare(b.name))
+  const shown=page==="Import vehicle"?visible.slice(0,3):visible
+  const chosen=(picking==="imports"?imports:shown).filter(c=>picked.has(c.name))
+  function searchVehicles(text:string){
+    if(picking&&picking!=="imports")setPicked(new Set(chosen.filter(c=>matches(c,text)).map(c=>c.name)))
+    setQuery(text)
+  }
+  const installable=chosen.filter(c=>!c.installed&&!c.missing.length&&!!data?.packaging&&!!data.online&&
+    !packages.items.some(j=>j.name===c.name&&j.kind==="Install"))
+  const deleteBlocked=chosen.some(c=>!!c.package&&(!data?.online||!data?.packaging))
+  function togglePicked(name:string){
+    setPicked(prev=>{const next=new Set(prev);if(!next.delete(name))next.add(name);return next})
+  }
+  function installPicked(){
+    if(!data||lock.current)return
+    const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name)).length
+    const free=Math.max(0,data.vehicle_limit-installed.length-reserved)
+    if(installable.length>free){setError(t("bulk.limit",{free}));return}
+    navigate("Queue")
+    installable.forEach(car=>enqueueVehicle(car))
+  }
+  function deletePicked(){
+    const list=chosen
+    void run(t("vehicle.busy.deleting"),async()=>{
+      setDeleting(true)
+      const failures:string[]=[]
+      try{
+        for(const [i,car] of list.entries()){
+          setBulkProgress(t("bulk.progress",{current:i+1,total:list.length,title:title(car)}))
+          try{await removeVehicle(car)}catch(e){failures.push(title(car)+": "+String(e))}
+        }
+        // Keep the confirmed list stable and scan the library once per batch.
+        await refresh()
+      }finally{
+        setDeleting(false);setBulkProgress("");stopPicking();bulkDialog.current?.close()
+      }
+      if(failures.length)setError(t("bulk.failed",{count:failures.length,details:failures.join(" · ")}))
+    })
   }
   function load(paths?:string[]){
     void run(t("import.openingArchive"),async()=>{
@@ -686,7 +746,6 @@ function Workshop(){
     ["Stock Vehicles",t("nav.stockVehicles"),Library],
     ["Settings",t("nav.settings"),Settings],
   ] as const
-  const visible=(page==="All Vehicles"?cars:installed).filter(matches)
   const installJob=packages.items.find(j=>j.name===selection&&j.kind==="Install")
   const editJob=packages.items.find(j=>j.name===selection&&j.kind!=="Install")
   function jobStatus(name:string){
@@ -718,8 +777,6 @@ function Workshop(){
       })}
     </section>
   }
-  const dateKey=page==="All Vehicles"?"imported_at":"installed_at"
-  visible.sort((a,b)=>(b[dateKey]??0)-(a[dateKey]??0)||a.name.localeCompare(b.name))
   function thumbnail(c:Vehicle){
     if(c.image&&(!c.source||!pending.current.has(c.source)))return <img src={c.image} alt=""/>
     if(!data?.previews||!c.source||c.missing.length)return <div className="placeholder"><CarFront size={60} strokeWidth={1.1}/></div>
@@ -730,15 +787,55 @@ function Workshop(){
       {active?t("vehicle.previewCard.rendering"):queued?t("vehicle.previewCard.queued"):previewErrors[c.source]?t("vehicle.previewCard.failed"):t("vehicle.previewCard.openToRender")}
     </span>
   }
-  const cards=(list:Vehicle[])=><div className="grid">{list.map(c=>
-    <button className="card" key={c.folder} onClick={e=>{
-      origin.current=e.currentTarget.querySelector("img")
-      select(c.name)
-    }}>
-      {thumbnail(c)}
-      <span className="info"><strong>{title(c)}</strong><ChevronRight size={18}/>
-        <small><i className={c.missing.length||prepErrors[c.name]||jobErrors[c.name]?"warn":c.installed?"green":"gold"}/>{jobStatus(c.name)||stages[c.name]||(jobErrors[c.name]?t("queue.failed"):changing===c.name?busy:c.missing.length?t("vehicle.status.missingFiles"):c.installed?t("vehicle.status.installed"):c.package?t("vehicle.status.notInstalled"):t("vehicle.status.imported"))}<em/>{c.name}</small></span>
-    </button>)}</div>
+  function vehicleList(group:VehicleList,list:Vehicle[],heading:string){
+    const selecting=picking===group
+    const all=list.length>0&&chosen.length===list.length
+    const toggleLabel=selecting?t("bulk.exit"):t("bulk.select",{list:heading})
+    return <section className="vehicleList" aria-label={heading}>
+      <div className={"bar vehicleBar"+(selecting?" selecting":"")}>
+        {selecting?<div className="selectionActions">
+          <h2 aria-live="polite">{t("bulk.count",{count:chosen.length})}</h2>
+          <button className="pickAll" disabled={!list.length} onClick={()=>setPicked(new Set(all?[]:list.map(c=>c.name)))}>
+            {all?t("import.clearAll"):t("bulk.selectAll")}
+          </button>
+          {group!=="installed"&&<button className="installPicked" disabled={!!busy||!installable.length} onClick={installPicked}>
+            <Download size={16}/>{t("bulk.install",{count:installable.length})}
+          </button>}
+          <button className="deletePicked" disabled={exclusive||!chosen.length||deleteBlocked} onClick={()=>bulkDialog.current?.showModal()}>
+            <Trash2 size={16}/>{t("bulk.delete",{count:chosen.length})}
+          </button>
+        </div>:<h2>{heading}{page==="Installed vehicles"&&data&&<small className="fleetCount">{installed.length} / {data.vehicle_limit}</small>}</h2>}
+        {group!=="imports"&&<label>
+          <Search size={18}/><input aria-label={group==="all"?t("vehicle.searchAll"):t("vehicle.searchInstalled")}
+            placeholder={t("vehicle.searchPlaceholder")} value={query} onChange={e=>searchVehicles(e.target.value)}/>
+        </label>}
+        <button className="pickToggle" title={toggleLabel} aria-label={toggleLabel} aria-pressed={selecting}
+          disabled={!selecting&&!list.length} onClick={()=>{setPicked(new Set());setPicking(selecting?undefined:group)}}>
+          <ListChecks size={20}/>
+        </button>
+        {group!=="imports"&&<button className="refresh" title={t("vehicle.refreshFromDisk")} aria-label={t("vehicle.refreshFromDisk")}
+          onClick={()=>run(t("vehicle.refreshing"),async()=>{await refresh()})}><RefreshCw size={17}/></button>}
+        {page==="Import vehicle"&&group==="installed"&&<button className="outline" onClick={()=>navigate("Installed vehicles")}>{t("vehicle.viewAll")} <ChevronRight size={16}/></button>}
+      </div>
+      {group!=="imports"&&data&&!data.packaging&&<p>{t("vehicle.needGameFolder")}</p>}
+      {group!=="imports"&&data?.packaging&&!data.online&&<p>{t("vehicle.needViseFolder")}</p>}
+      {list.length?<div className="grid">
+        {list.map(c=>
+          <button className={"card"+(selecting&&picked.has(c.name)?" picked":"")} key={c.folder}
+            aria-pressed={selecting?picked.has(c.name):undefined} disabled={selecting&&deleting} onClick={e=>{
+            if(selecting){togglePicked(c.name);return}
+            origin.current=e.currentTarget.querySelector("img")
+            select(c.name)
+          }}>
+            {thumbnail(c)}
+            <span className="info"><strong>{title(c)}</strong>
+              {selecting?<span aria-hidden="true" className="cardCheck">{picked.has(c.name)&&<Check size={14} strokeWidth={3}/>}</span>:<ChevronRight size={18}/>}
+              <small><i className={c.missing.length||prepErrors[c.name]||jobErrors[c.name]?"warn":c.installed?"green":"gold"}/>{jobStatus(c.name)||stages[c.name]||(jobErrors[c.name]?t("queue.failed"):changing===c.name?busy:c.missing.length?t("vehicle.status.missingFiles"):c.installed?t("vehicle.status.installed"):c.package?t("vehicle.status.notInstalled"):t("vehicle.status.imported"))}<em/>{c.name}</small></span>
+          </button>
+        )}
+      </div>:<p>{data?t("vehicle.noMatching"):t("vehicle.readingPackages")}</p>}
+    </section>
+  }
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label={t("common.dismiss")}><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
   const labOpen=tuning==="open"
@@ -868,19 +965,31 @@ function Workshop(){
         <div className="caption"><strong>{t("import.readyToImport")}</strong><span>{t("import.heroCaption")}</span></div>
       </div>
     </section>}
-    {page==="Import vehicle"&&cars.some(c=>c.source&&!c.installed)&&<>
-      <div className="bar"><h2>{t("import.importsHeading")}</h2></div>{cards(cars.filter(c=>c.source&&!c.installed))}
-    </>}
-    <div className="bar"><h2>{page==="All Vehicles"?t("vehicle.allHeading"):t("vehicle.installedHeading")}{page==="Installed vehicles"&&data&&<small className="fleetCount">{installed.length} / {data.vehicle_limit}</small>}</h2>
-      <label><Search size={18}/><input aria-label={page==="All Vehicles"?t("vehicle.searchAll"):t("vehicle.searchInstalled")} placeholder={t("vehicle.searchPlaceholder")} value={query} onChange={e=>setQuery(e.target.value)}/></label>
-      <button className="refresh" title={t("vehicle.refreshFromDisk")} aria-label={t("vehicle.refreshFromDisk")} onClick={()=>run(t("vehicle.refreshing"),async()=>{await refresh()})}><RefreshCw size={17}/></button>
-      {page==="Import vehicle"&&<button className="outline" onClick={()=>{setPage("Installed vehicles");document.querySelector("main")?.scrollTo(0,0)}}>{t("vehicle.viewAll")} <ChevronRight size={16}/></button>}
-    </div>
-    {data&&!data.packaging&&<p>{t("vehicle.needGameFolder")}</p>}
-    {data?.packaging&&!data.online&&<p>{t("vehicle.needViseFolder")}</p>}
-    {visible.length?cards(visible.slice(0,page==="Import vehicle"?3:undefined)):<p>{data?t("vehicle.noMatching"):t("vehicle.readingPackages")}</p>}
+    {imports.length>0&&vehicleList("imports",imports,t("import.importsHeading"))}
+    {page==="All Vehicles"?vehicleList("all",shown,t("vehicle.allHeading")):vehicleList("installed",shown,t("vehicle.installedHeading"))}
     </>}
   </main>
+  <dialog className="deleteDialog" ref={bulkDialog} aria-labelledby="bulkDeleteTitle" aria-describedby="bulkDeleteRisk"
+    onCancel={e=>{if(deleting)e.preventDefault()}}>
+    <article>
+      <h2 id="bulkDeleteTitle">{t("bulk.deleteTitle",{count:chosen.length})}</h2>
+      <p id="bulkDeleteRisk" className="saveRisk">{t("bulk.deleteRisk")}</p>
+      <ul className="bulkList">{chosen.map(c=><li key={c.name}>
+        {c.image&&<img src={c.image} alt=""/>}
+        <div><strong>{title(c)}</strong><small>{c.name}</small></div>
+        <span>{c.installed?t("vehicle.status.installed"):t("vehicle.status.notInstalled")}</span>
+      </li>)}</ul>
+      <p>{t("bulk.deleteDescription")}</p>
+      {deleting&&<p role="status">{bulkProgress}</p>}
+      <div className="choiceActions">
+        <button disabled={deleting} onClick={()=>bulkDialog.current?.close()}>{t("common.cancel")}</button>
+        <button disabled={deleting||exclusive||!chosen.length} onClick={deletePicked}>
+          {deleting?<LoaderCircle className="spin" size={17}/>:<Trash2 size={17}/>}
+          {deleting?t("vehicle.busy.deleting"):t("vehicle.deleteDialog.confirm")}
+        </button>
+      </div>
+    </article>
+  </dialog>
   {choice&&<ImportChooser {...choice}/>}
   {data&&limitReason&&<VehicleLimit data={data} reason={limitReason} dismiss={()=>setLimitReason(undefined)}/>}
   <dialog className={"details vehicleDetails"+(canTune?" hasTabs":"")} ref={dialog} aria-label={selected?title(selected):undefined}

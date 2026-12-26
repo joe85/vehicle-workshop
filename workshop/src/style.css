@@ -324,3 +324,45 @@ body.motion{
 .aboutContact a:hover{color:#ffcf8c}
 .aboutContact svg{color:#f6f6f7}
 .aboutDialog [role=alert]{margin:12px 0 0}
+.vehicleBar{padding:18px 0;white-space:nowrap}
+.vehicleBar h2{line-height:40px}
+.vehicleBar label{height:40px;min-width:112px}
+.vehicleBar input{min-width:0}
+.vehicleBar label svg{flex:none}
+.vehicleBar .refresh,.pickToggle{flex:none;width:40px;height:40px;padding:0;color:#bbb;background:#121214;border:1px solid #505053}
+.vehicleBar .refresh:hover,.pickToggle:hover:not(:disabled){color:var(--amber);border-color:var(--amber)}
+.pickToggle[aria-pressed=true],.pickToggle[aria-pressed=true]:hover{color:#191409;background:var(--amber);border-color:var(--amber)}
+.vehicleBar.selecting{position:sticky;top:0;background:#19191c;z-index:2}
+.selectionActions{display:flex;align-items:center;gap:10px;margin-right:auto}
+.selectionActions h2{font-size:20px;letter-spacing:-.35px;margin:0 6px 0 0;font-variant-numeric:tabular-nums}
+.selectionActions button{height:36px;padding:0 13px;gap:7px;font-size:14px;font-weight:600;border:1px solid #505053}
+.selectionActions .pickAll{background:#242427;color:#eee}
+.selectionActions .pickAll:hover{background:#333337}
+.selectionActions .installPicked{background:var(--amber);color:#191409;border-color:var(--amber)}
+.selectionActions .installPicked:hover:not(:disabled){background:#ffd18f}
+.selectionActions .deletePicked{color:#ff9a90;border-color:#84413f;background:#301e21}
+.selectionActions .deletePicked:hover:not(:disabled){background:#502629}
+.vehicleBar button:disabled{opacity:.45;cursor:default}
+.card.picked{border-color:var(--amber);box-shadow:0 0 0 1px var(--amber)}
+.cardCheck{display:grid;place-items:center;width:18px;height:18px;border:1.5px solid #88888e;border-radius:5px;color:#191409}
+.picked .cardCheck{background:var(--amber);border-color:var(--amber)}
+.cardCheck svg{color:inherit}
+.bulkList{columns:1;max-height:30vh;overflow:auto;padding:0;color:#eee}
+.bulkList li{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}
+.bulkList img{width:80px;flex:none;border-radius:5px}
+.bulkList small{display:block;font-size:12px;margin-top:3px}
+.bulkList span{margin-left:auto;white-space:nowrap;color:#bbbabe;font-size:13px}
+@media(max-width:1150px){
+  .vehicleBar,.selectionActions{gap:7px}
+  .selectionActions h2{font-size:17px;padding-left:12px;margin:0}
+  .selectionActions button{padding-inline:9px;gap:5px}
+  .vehicleBar label{padding-inline:9px;gap:6px}
+  .vehicleBar h2{font-size:20px}
+  .vehicleBar .outline{gap:4px}
+}
+@media(max-width:1020px){
+  .selectionActions button svg{display:none}
+  .selectionActions button{padding-inline:7px;font-size:13px}
+  .selectionActions h2{font-size:16px}
+  .vehicleBar .outline svg{display:none}
+}
