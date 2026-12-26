@@ -336,8 +336,10 @@ fn stage_donor_wheels(
 ) -> Result<()> {
     let mut files = vec![package.join("rvr-wheels.txt")];
     for kind in ["rim", "tyre"] {
-        for suffix in ["", "_mid", "_hi"] {
-            files.push(package.join("addon").join(format!("{kind}_{name}{suffix}.zdr")));
+        for axle in ["", "_rear"] {
+            for suffix in ["", "_mid", "_hi"] {
+                files.push(package.join("addon").join(format!("{kind}_{name}{axle}{suffix}.zdr")));
+            }
         }
     }
     for file in files {
@@ -463,6 +465,18 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Res
     }
     if wheels::choice(src)? == wheels::Wheels::Stock {
         hash.update(wheels::CHOICE.as_bytes());
+    }
+    if src.join(wheels::OWN_SIZE).is_file() {
+        hash.update(wheels::OWN_SIZE.as_bytes());
+    }
+    if src.join(wheels::NATIVE_RIM_WIDTH).is_file() {
+        hash.update(wheels::NATIVE_RIM_WIDTH.as_bytes());
+    }
+    if src.join(wheels::LOW_PROFILE_TYRE).is_file() {
+        hash.update(wheels::LOW_PROFILE_TYRE.as_bytes());
+    }
+    if src.join(wheels::WHOLE).is_file() {
+        hash.update(wheels::WHOLE.as_bytes());
     }
     Ok(digest(&hash.finalize()))
 }

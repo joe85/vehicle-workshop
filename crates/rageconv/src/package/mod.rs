@@ -203,5 +203,6 @@ mod tests {
         Ok(())
     }
 }
-mod assemblies;
+pub(crate) mod assemblies;
 mod rim_paint;
+pub(crate) mod whole_wheel;

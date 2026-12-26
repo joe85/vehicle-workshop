@@ -704,7 +704,7 @@ pub fn build(
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
     {
-        assemblies::write(vi, source, name, &textures, &folder)?
+        assemblies::write(vi, source, name, &textures, &folder, axles)?
     }
     Ok(folder)
 }

@@ -137,7 +137,7 @@ impl<'a> Graph<'a> {
                         };
                         // Wheel resources can be private or deliberately use the
                         // shared wheel catalog. A stock body is never a wheel.
-                        if matches!(u(r, 12), 0x5fbd8e4d | 0x85be39be)
+                        if wheels::SLOTS.contains(&u(r, 12))
                             && u(c, 12) == 0
                             && q(c, 32) != h(template)
                         {

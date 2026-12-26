@@ -1770,6 +1770,11 @@ pub fn materials_and_geometry(
         {
             extras.set("missing_generic_glass", true);
         }
+        if mat.schema.name.as_deref() == Some("standard_vehicle_glass")
+            && plan.actions.iter().any(|a| a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex"))
+        {
+            extras.set("game_glass", true);
+        }
         let chrome_base = plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
             a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
@@ -2108,6 +2113,39 @@ fn grouping_keeps_equal_bucket_order() {
     assert_eq!(geos.map(|g| g.shader_index), [2, 5, 0, 4, 3, 1]);
 }
 
+/// A see-through spot of GTA VI's own glass texture (F42BEB6F610978AF, 64 x 512). Only its top quarter has clear parts;
+/// everything below is solid near-black.
+const CLEAR_GLASS: [f32; 2] = [0.234, 0.042];
+
+/// Glass that names GTA V's shared window texture gets the game's own, which is laid out differently. The source's
+/// coordinates then land on its black part and the pane turns into a black sheet, so every vertex goes to a clear spot.
+fn clear_glass_uv(v: &mut VertexData) -> usize {
+    let n = v.count();
+    let uv = Some(NdArray::from_f32(vec![n, 2], &CLEAR_GLASS.repeat(n)));
+    match v.uvs.first_mut() {
+        Some(first) => *first = uv,
+        None => v.uvs.push(uv),
+    }
+    n
+}
+
+#[test]
+fn panes_with_the_games_glass_texture_are_see_through() {
+    // Side windows of a car that uses GTA V's shared texture: the bottom of the game's, which is black.
+    let mut v = VertexData {
+        positions: NdArray::from_f32(vec![3, 3], &[0.; 9]),
+        uvs: vec![Some(NdArray::from_f32(vec![3, 2], &[0.255, 0.848, 0.48, 0.99, 0.3, 0.9])), None],
+        ..Default::default()
+    };
+    assert_eq!(clear_glass_uv(&mut v), 3);
+    let uv = v.uvs[0].as_ref().unwrap().to_f32();
+    assert!(uv.chunks_exact(2).all(|p| p == CLEAR_GLASS) && uv[1] < 0.25);
+    assert!(v.uvs[1].is_none());
+    let mut bare = VertexData { positions: NdArray::from_f32(vec![1, 3], &[0.; 3]), ..Default::default() };
+    clear_glass_uv(&mut bare);
+    assert_eq!(bare.uvs.len(), 1);
+}
+
 // Pane and lamp vertices can share a shader and even a draw. Restore
 // missing coverage only on rigid panes, leaving the texture's tint intact.
 fn restore_pane_alpha(g: &mut Geometry, bones: &[crate::ir::Bone]) -> usize {
@@ -2233,6 +2271,11 @@ fn geometry_body(
                         format!("{where_}: restored alpha on {count} window vertices"));
                 }
             }
+        }
+        if shaders[si as usize].extras.get("game_glass").is_some() {
+            let count = clear_glass_uv(&mut g.vertices);
+            report.add("approximation", "materials",
+                format!("{where_}: {count} glass vertices moved to the clear part of the game's glass texture"));
         }
         if primary_panels.contains(&si) {
             g.vertices = primary_panel_colors(&g.vertices);

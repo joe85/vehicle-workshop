@@ -17,7 +17,7 @@ const TREAD_SHARE: f32 = 0.97;
 /// A rim that reaches further out than this share of the wheel's radius leaves no tyre around it.
 const RIM_LIMIT: f32 = 0.96;
 /// Tyres stay outside this share of the wheel's radius. Whatever reaches further in is rim or hub.
-const HUB_SHARE: f32 = 0.4;
+pub(super) const HUB_SHARE: f32 = 0.4;
 /// A tyre whose tread pieces all stay above this share of the wheel's radius has its sidewall in another piece.
 const TREAD_ONLY_SHARE: f32 = 0.9;
 /// Largest difference in metres between the radii of wheels that count as the same model.
@@ -27,7 +27,7 @@ const UV_LIMIT: f64 = i16::MAX as f64 / 8192.;
 /// Shared GTA V sidewall texture. Sources do not ship it, and the native tyre is drawn anyway.
 const SHARED_SIDEWALL: &str = "vehicle_generic_tyrewallblack";
 /// Shared GTA V specular map that some rims use as their colour. It is nearly white, so white stands in for it.
-const SHARED_SPECULAR: &str = "vehicle_generic_smallspecmap";
+pub(super) const SHARED_SPECULAR: &str = "vehicle_generic_smallspecmap";
 /// Base-game textures that some sources reference without shipping, as solid colours.
 const SOLID_TEXTURES: [(&str, [u8; 3]); 4] = [
     ("black", [0, 0, 0]),
@@ -36,7 +36,7 @@ const SOLID_TEXTURES: [(&str, [u8; 3]); 4] = [
     ("gray", [128, 128, 128]),
 ];
 /// Slots of the finish maps: metallic, roughness and brightness of the paint.
-const FINISH_SLOTS: &[i64] = &[3, 18];
+pub(super) const FINISH_SLOTS: &[i64] = &[3, 18];
 /// The game's own neutral textures for this shader family (slots, key, name hash), as used on converted
 /// body panels: plain surface detail, native panel finish and flat normal.
 const NEUTRAL_TEXTURES: [(&[i64], u64, i64); 3] = [
@@ -129,7 +129,7 @@ fn split(l: &Lod) -> Result<Split> {
 }
 /// Which pieces of a wheel belong to its tyre, from the [smallest, largest] radius of each piece: those that reach
 /// the tread, and a separate sidewall that ends at a tread-only piece.
-fn tyre_parts(spans: &[(f32, f32)], outer: f32) -> Vec<bool> {
+pub(super) fn tyre_parts(spans: &[(f32, f32)], outer: f32) -> Vec<bool> {
     let mut tyre: Vec<_> = spans
         .iter()
         .map(|&(_, max)| max >= TREAD_SHARE * outer)
@@ -179,7 +179,7 @@ fn lip_radius(parts: &[Vec<Geometry>; 2]) -> f32 {
         .fold(0., |m, &(_, r)| m.max(r))
 }
 /// Repeat an array's most common row `n` times.
-fn most_common_row(a: &NdArray, n: usize) -> NdArray {
+pub(super) fn most_common_row(a: &NdArray, n: usize) -> NdArray {
     let stride = a.data.len() / a.len();
     let mut counts = BTreeMap::new();
     for row in a.data.chunks_exact(stride) {
@@ -242,13 +242,13 @@ fn parts(f: &Fragment) -> Result<Vec<Split>> {
     }
     Ok(front)
 }
-struct Reference {
-    sk: Skeleton,
-    sh: Shader,
-    mesh: VertexData,
-    formats: V,
+pub(super) struct Reference {
+    pub sk: Skeleton,
+    pub sh: Shader,
+    pub mesh: VertexData,
+    pub formats: V,
 }
-fn reference(vi: &Path, stem: &str, k: usize) -> Result<Reference> {
+pub(super) fn reference(vi: &Path, stem: &str, k: usize) -> Result<Reference> {
     let bytes = fs::read(vi.join(format!("wheels/hash_{:016x}.zdr", h(&format!("{stem}_hi")))))?;
     let (cpu, gpu) = bytes.split_at([0x26e0, 0x26d0][k]);
     let ptr = |o| (q(cpu, o) - 0x50000000) as usize;
@@ -371,17 +371,58 @@ fn texref(key: Option<u64>, hash: Option<i64>) -> V {
     }
     V::Dict(r)
 }
-fn vertices(g: &Geometry, r: f32, refs: &Reference, rim: bool) -> Result<VertexData> {
+/// Metres per mesh unit along the axle (x) and across the wheel (y and z).
+///
+/// The game draws a wheel part at twice the axle's tyre width along the axle, and at its radius over half the
+/// part's height across it. So a native rim is 1 across whatever its radius, and x is in units of 2 x width: a rim
+/// as wide as its tyre spans +-0.25. Both units used to be 2 x radius, which only agrees with that where the
+/// tyre is about as wide as the rim's radius. A large rim on a narrow tyre came out too narrow and sank in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Units {
+    along: f32,
+    across: f32,
+}
+impl Units {
+    /// `width` is the full tyre width of the axle that the game scales the part by.
+    fn new(radius: f32, width: Option<f64>) -> Self {
+        let across = 2. * radius;
+        Self {
+            along: width.map_or(across, |w| 2. * w as f32),
+            across,
+        }
+    }
+}
+/// Full width of the rim on the front and rear axle of the source, in metres.
+fn rim_widths(f: &Fragment) -> Option<[f32; 2]> {
+    let bones = &f.drawable.skeleton.as_ref()?.bones;
+    let width = |bone: &str| {
+        let c = f.children.iter().find(|c| {
+            c.drawable.is_some()
+                && bones
+                    .iter()
+                    .any(|b| b.tag == c.bone_tag && b.name.eq_ignore_ascii_case(bone))
+        })?;
+        let lods = &c.drawable.as_ref()?.lods;
+        let first = lods.iter().flatten().find(|l| !l.models.is_empty())?;
+        let (lo, hi) = split(first).ok()?.parts[0]
+            .iter()
+            .flat_map(|g| g.vertices.positions.as_f64_vec().into_iter().step_by(3))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        (hi > lo).then_some((hi - lo) as f32)
+    };
+    let front = width("wheel_lf")?;
+    // Without a wheel of its own the rear axle repeats the front one.
+    Some([front, width("wheel_lr").unwrap_or(front)])
+}
+/// The streams of a wheel part that don't come from a native one: `p` as positions, the source's UVs in every
+/// set, normals and tangents.
+pub(super) fn prepare(g: &Geometry, p: Vec<f32>) -> Result<VertexData> {
     let mut v = g.vertices.clone();
     let n = v.count();
     let uv = fit_uv_range(v.uvs.first().and_then(Option::as_ref).ok_or("Wheel UVs")?);
     v.uvs = vec![Some(uv.clone()); 4];
-    let p: Vec<_> = v
-        .positions
-        .as_f64_vec()
-        .iter()
-        .map(|&x| x as f32 / (2. * r))
-        .collect();
     v.positions = NdArray::from_f32(vec![n, 3], &p);
     let normals = v.normals.as_ref().ok_or("Wheel normals")?;
     let tan = v.tangents.get_or_insert_with(|| {
@@ -393,6 +434,19 @@ fn vertices(g: &Geometry, r: f32, refs: &Reference, rim: bool) -> Result<VertexD
     }
     v.extra_tangents.0 = vec![("slot11".into(), NdArray::from_f32(vec![n, 4], &extra))];
     v.extra_streams.0.clear();
+    Ok(v)
+}
+fn vertices(g: &Geometry, units: Units, refs: &Reference, rim: bool) -> Result<VertexData> {
+    let p: Vec<_> = g
+        .vertices
+        .positions
+        .as_f64_vec()
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| x as f32 / if i % 3 == 0 { units.along } else { units.across })
+        .collect();
+    let mut v = prepare(g, p.clone())?;
+    let n = v.count();
     let mesh = &refs.mesh;
     let points = mesh.positions.to_f32();
     let nearest: Vec<_> = p
@@ -438,12 +492,20 @@ fn vertices(g: &Geometry, r: f32, refs: &Reference, rim: bool) -> Result<VertexD
     };
     Ok(v)
 }
-fn bind_texture(shader: &mut Shader, slots: &[i64], key: Option<u64>, hash: Option<i64>) {
+pub(super) fn bind_texture(shader: &mut Shader, slots: &[i64], key: Option<u64>, hash: Option<i64>) {
     for target in &mut shader.params {
         if target.kind == "texture" && target.slot.is_some_and(|slot| slots.contains(&slot)) {
             target.value = texref(key, hash);
         }
     }
+}
+/// A native wheel material without the native wheel's own maps, which would print its spokes on the car's rim.
+pub(super) fn neutral(reference: &Shader) -> Shader {
+    let mut sh = reference.clone();
+    for (slots, key, hash) in NEUTRAL_TEXTURES {
+        bind_texture(&mut sh, slots, Some(key), Some(hash));
+    }
+    sh
 }
 fn shader(
     model: &str,
@@ -452,11 +514,7 @@ fn shader(
     textures: &BTreeMap<String, Texture>,
     used: &mut BTreeMap<String, Texture>,
 ) -> Result<Shader> {
-    let mut sh = reference.clone();
-    // The native rim's own maps would print its spokes on the car's rim.
-    for (slots, key, hash) in NEUTRAL_TEXTURES {
-        bind_texture(&mut sh, slots, Some(key), Some(hash));
-    }
+    let mut sh = neutral(reference);
     let paint = RimPaint::of(src);
     let mut diffuse = false;
     for p in &src.params {
@@ -504,30 +562,48 @@ fn generate(
     source: &Path,
     name: &str,
     paths: &[PathBuf],
+    axles: Option<wheels::Axles>,
 ) -> Result<(BTreeMap<String, Vec<u8>>, Value)> {
     let base = name.strip_suffix("_gta5").unwrap();
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
     let f = rageconv::gta5::read_yft(if hi.is_file() { &hi } else { &path })?.fragment;
-    let high = parts(&f)?;
     let other = if hi.is_file() && path.is_file() {
         Some(rageconv::gta5::read_yft(path)?.fragment)
     } else {
         None
     };
     let low = other.as_ref().unwrap_or(&f);
-    let lower = parts(low)?;
     let mut textures: BTreeMap<_, _> =
         rageconv::textures::embedded::prepare_textures(paths, Some(name), None)?
             .into_iter()
             .filter_map(|t| Some((t.name.as_ref()?.to_lowercase(), t)))
             .collect();
-    for (texture, rgb) in SOLID_TEXTURES {
-        textures
-            .entry(texture.to_string())
-            .or_insert_with(|| solid_texture(name, texture, rgb));
+    add_solids(name, &mut textures);
+    if source.join(wheels::WHOLE).is_file() {
+        return whole_wheel::generate(vi, name, (&f, low), &textures, axles);
     }
+    let high = parts(&f)?;
+    let lower = parts(low)?;
     let mut report = json!({"resources":{},"hashes":{}});
+    if source.join(wheels::OWN_SIZE).is_file() {
+        report["own_wheel_size"] = json!(true);
+    }
+    // One rim model serves both axles, so it is fitted to the front one. The report shows what that makes of
+    // the rear rim, whose axle can be wider.
+    let rim_width = if source.join(wheels::NATIVE_RIM_WIDTH).is_file() {
+        let axles = axles.ok_or("The rim's own width needs measured axles")?;
+        let source = rim_widths(&f).ok_or("No rim width")?;
+        let front = axles[0][1];
+        report["native_rim_width"] = json!({
+            "axle_width": [front, axles[1][1]],
+            "source_rim_width": source,
+            "drawn_rim_width": axles.map(|[_, w]| f64::from(source[0]) * w / front),
+        });
+        Some(front)
+    } else {
+        None
+    };
     let mut files = BTreeMap::new();
     let first = &high[0];
     let mut lo = f32::INFINITY;
@@ -553,6 +629,9 @@ fn generate(
         // or hidden inside the rim. The fit still comes from the measured source wheel.
         if k == TYRE {
             report["resources"][&stem][REFERENCE_DRAWABLE] = json!(true);
+            if source.join(wheels::LOW_PROFILE_TYRE).is_file() {
+                report["resources"][&stem][wheels::DRAWABLE] = json!(wheels::LOW_PROFILE_DRAWABLE);
+            }
         }
         if k == 0 {
             let width = f64::from(hi - lo) * wheels::width_scale();
@@ -592,7 +671,9 @@ fn generate(
                         d.shaders
                             .push(shader(name, material, &reference.sh, &textures, &mut used)?)
                     }
-                    let mut v = vertices(g, sample.radius, &reference, k != TYRE)?;
+                    let units =
+                        Units::new(sample.radius, rim_width.filter(|_| k != TYRE));
+                    let mut v = vertices(g, units, &reference, k != TYRE)?;
                     if k != TYRE {
                         RimPaint::of(material).apply(&mut v);
                     }
@@ -660,8 +741,15 @@ fn generate(
     }
     Ok((files, report))
 }
-pub fn write(vi: &Path, src: &Path, name: &str, paths: &[PathBuf], folder: &Path) -> Result<()> {
-    let (files, manifest) = match generate(vi, src, name, paths) {
+pub fn write(
+    vi: &Path,
+    src: &Path,
+    name: &str,
+    paths: &[PathBuf],
+    folder: &Path,
+    axles: Option<wheels::Axles>,
+) -> Result<()> {
+    let (files, manifest) = match generate(vi, src, name, paths, axles) {
         Ok(pair) => pair,
         Err(e) => {
             println!("workshop:Keeping native wheels ({e})");
@@ -681,7 +769,7 @@ pub fn write(vi: &Path, src: &Path, name: &str, paths: &[PathBuf], folder: &Path
 /// Reference wheel texture slots filled by a GTA V texture parameter. The colour texture becomes the finish map
 /// instead (see `rim_paint`). The specular map is not used: its channels mean something else in GTA VI.
 /// Legacy exports name the parameters `*Sampler`, Enhanced exports `*Tex`.
-fn texture_slots(param: &str) -> Option<&'static [i64]> {
+pub(super) fn texture_slots(param: &str) -> Option<&'static [i64]> {
     Some(match param {
         "BumpSampler" | "BumpTex" => &[13, 23],
         "DirtSampler" | "DirtTex" => &[10],
@@ -690,7 +778,15 @@ fn texture_slots(param: &str) -> Option<&'static [i64]> {
 }
 
 /// A 4x4 single-colour sRGB texture in the add-on's texture namespace.
-fn solid_texture(model: &str, texture: &str, [r, g, b]: [u8; 3]) -> Texture {
+/// Plain base-game textures a car may name without shipping them.
+pub(crate) fn add_solids(name: &str, textures: &mut BTreeMap<String, Texture>) {
+    for (texture, rgb) in SOLID_TEXTURES {
+        textures
+            .entry(texture.to_string())
+            .or_insert_with(|| solid_texture(name, texture, rgb));
+    }
+}
+pub(super) fn solid_texture(model: &str, texture: &str, [r, g, b]: [u8; 3]) -> Texture {
     const BC1_SRGB: i64 = 72;
     let quantize = |v: u8, max: u16| (u16::from(v) * max + 127) / 255;
     let colour = quantize(r, 31) << 11 | quantize(g, 63) << 5 | quantize(b, 31);
@@ -904,4 +1000,26 @@ fn solid_textures_are_one_bc1_block() {
     let white = solid_texture("car_gta5", "white", [255, 255, 255]);
     assert_eq!(&white.mips[0][..2], &0xFFFFu16.to_le_bytes());
     assert_eq!(white.key64, Some(h("car_gta5/white")));
+}
+
+#[test]
+fn a_rim_is_drawn_at_its_own_width_on_any_tyre() {
+    // [rim radius, rim width, tyre width]: a normal car, a donk, a wide rear wheel and a narrow classic.
+    for [radius, rim, tyre] in [
+        [0.26f32, 0.28, 0.29],
+        [0.435, 0.323, 0.314],
+        [0.30, 0.36, 0.38],
+        [0.38, 0.15, 0.16],
+    ] {
+        let drawn = |u: Units| rim / u.along * 2. * tyre;
+        let across = |u: Units| radius / u.across * radius / 0.5;
+        let (old, new) = (
+            Units::new(radius, None),
+            Units::new(radius, Some(f64::from(tyre))),
+        );
+        assert!((drawn(new) - rim).abs() < 1e-5);
+        assert!((drawn(old) - rim * tyre / radius).abs() < 1e-5, "the old units");
+        assert!((across(new) - radius).abs() < 1e-5 && across(new) == across(old), "same diameter");
+        assert!((tyre / new.along - 0.5).abs() < 1e-6, "as wide as the tyre is +-0.25");
+    }
 }

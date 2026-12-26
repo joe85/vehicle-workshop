@@ -67,11 +67,30 @@ impl RimPaint {
     }
     /// The finish map that shows the brightness of a GTA V colour texture on this paint.
     pub fn finish_map(self, model: &str, colour: &Texture) -> Result<Texture> {
-        let source = colour.name.as_deref().unwrap_or_default();
-        let name = format!("{source}_{self:?}").to_lowercase();
         let brightness: Vec<u8> = (0..=u8::MAX)
             .map(|v| ((linear(v) * self.gain()).clamp(BLACK, 1.) * 255.).round() as u8)
             .collect();
+        finish_map(
+            model,
+            colour,
+            &format!("{self:?}"),
+            [METALLIC, ROUGHNESS],
+            &brightness,
+        )
+    }
+}
+
+/// A finish map named after `label`: constant [metallic, roughness], and the brightness each grey level gets.
+fn finish_map(
+    model: &str,
+    colour: &Texture,
+    label: &str,
+    [metallic, roughness]: [u8; 2],
+    brightness: &[u8],
+) -> Result<Texture> {
+    {
+        let source = colour.name.as_deref().unwrap_or_default();
+        let name = format!("{source}_{label}").to_lowercase();
         let mut mips = vec![];
         for (level, mip) in colour.mips.iter().enumerate() {
             let (w, h) = mip_dims(colour.width, colour.height, level as u32);
@@ -86,7 +105,10 @@ impl RimPaint {
             let mut blocks = Vec::with_capacity(w.div_ceil(4) * h.div_ceil(4) * 16);
             for y in (0..h).step_by(4) {
                 for x in (0..w).step_by(4) {
-                    blocks.extend(bc7_block(std::array::from_fn(|i| at(x + i % 4, y + i / 4))));
+                    blocks.extend(bc7_block(
+                        std::array::from_fn(|i| at(x + i % 4, y + i / 4)),
+                        [metallic, roughness],
+                    ));
                 }
             }
             mips.push(blocks);
@@ -122,7 +144,7 @@ fn linear(srgb: u8) -> f32 {
 }
 
 /// One BC7 mode 6 block with the given blue values. BC1 has only 32 steps of blue, too coarse for dark rims.
-fn bc7_block(blue: [u8; 16]) -> [u8; 16] {
+fn bc7_block(blue: [u8; 16], [metallic, roughness]: [u8; 2]) -> [u8; 16] {
     const WEIGHTS: [i32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
     // Seven bits per endpoint. The eighth, shared by its channels, is set to keep metallic and alpha at 255.
     let full = |v: u8| i32::from(v >> 1) * 2 + 1;
@@ -146,10 +168,10 @@ fn bc7_block(blue: [u8; 16]) -> [u8; 16] {
         used += count;
     };
     for v in [
-        METALLIC,
-        METALLIC,
-        ROUGHNESS,
-        ROUGHNESS,
+        metallic,
+        metallic,
+        roughness,
+        roughness,
         from,
         to,
         u8::MAX,
@@ -169,7 +191,7 @@ fn bc7_blocks_decode_to_the_brightness_that_went_in() {
     let dark: [u8; 16] = std::array::from_fn(|i| 3 + (i % 4) as u8);
     // The sixteen steps of a block are not even, so only a full ramp is off by more than the last bit.
     for (blue, tolerance) in [(ramp, 4), (dark, 1), ([0; 16], 1), ([255; 16], 0)] {
-        let pixels = decode_rgba(&bc7_block(blue), 4, 4, BC7_UNORM).unwrap().data;
+        let pixels = decode_rgba(&bc7_block(blue, [METALLIC, ROUGHNESS]), 4, 4, BC7_UNORM).unwrap().data;
         for (pixel, expected) in pixels.chunks_exact(4).zip(blue) {
             assert_eq!([pixel[0], pixel[3]], [METALLIC, u8::MAX]);
             assert!(pixel[1].abs_diff(ROUGHNESS) <= 1);
@@ -223,4 +245,151 @@ fn apply_only_changes_the_paint_number() {
     RimPaint::Chrome.apply(&mut v);
     let colours: Vec<_> = v.colors.iter().flatten().map(NdArray::to_u8).collect();
     assert_eq!(colours, [vec![1, 2, 3, 11, 5, 6, 7, 11], vec![9; 8]]);
+}
+
+/// What a wheel part is made of, from its GTA V material. Only used for wheels converted whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Surface {
+    Rubber,
+    Chrome,
+    Polished,
+    Brushed,
+    Matte,
+    /// Near-black colour without a metal name: black paint, glossy or not as its specular map says.
+    Black,
+    /// Any other rim colour.
+    Metal,
+}
+
+/// Linear brightness below which a colour counts as black paint.
+const DARK: f32 = 0.05;
+/// GTA V specular exponent at a full green channel. Only sets how gloss maps become roughness.
+const FULL_GLOSS: f32 = 512.;
+
+impl Surface {
+    /// `name` is the colour texture, `mean` its average linear brightness.
+    pub fn of(name: &str, mean: f32, tyre: bool) -> Self {
+        let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        if tyre || has(&["tyre", "tire", "rubber", "tread"]) {
+            Self::Rubber
+        } else if has(&["chrome", "crome", "mirror"]) {
+            Self::Chrome
+        } else if has(&["brush", "rotor", "rotory", "disc", "disk", "brake"]) {
+            Self::Brushed
+        } else if has(&["matte", "satin"]) {
+            Self::Matte
+        } else if mean < DARK {
+            Self::Black
+        } else if has(&["polish", "alum", "alloy", "steel", "silver"]) {
+            Self::Polished
+        } else {
+            Self::Metal
+        }
+    }
+    /// Metallic and roughness. `gloss` is the average green of the specular map, if the car ships it.
+    fn finish(self, gloss: Option<f32>) -> [u8; 2] {
+        // Blinn-Phong exponent to perceptual roughness.
+        let mapped = |without: u8| {
+            gloss.map_or(without, |g| {
+                let r = (2. / (g * FULL_GLOSS + 2.)).powf(0.25);
+                (r.clamp(0.2, 0.7) * 255.).round() as u8
+            })
+        };
+        match self {
+            Self::Rubber => [0, 217],
+            Self::Chrome => [METALLIC, 26],
+            Self::Polished => [METALLIC, 51],
+            Self::Brushed => [METALLIC, 115],
+            Self::Matte => [METALLIC, 150],
+            Self::Black => [0, mapped(ROUGHNESS)],
+            Self::Metal => [METALLIC, mapped(ROUGHNESS)],
+        }
+    }
+    fn brightness(self, paint: RimPaint, brightest: f32) -> Vec<u8> {
+        (0..=u8::MAX)
+            .map(|v| {
+                let x = linear(v);
+                let b = match self {
+                    // Not metal, so the brightness is the colour itself. It needs no gain and can be dark.
+                    Self::Rubber | Self::Black => x.clamp(0.012, 1.),
+                    // A GTA V chrome texture is a painted reflection, mostly dark grey. The game reflects the real
+                    // surroundings, so the metal itself is bright and the painted streaks stay as a faint tone.
+                    Self::Chrome => 0.75 + 0.25 * (x / brightest.max(1e-3)).min(1.),
+                    _ => (x * paint.gain()).clamp(BLACK, 1.),
+                };
+                (b * 255.).round() as u8
+            })
+            .collect()
+    }
+    pub fn finish_map(
+        self,
+        model: &str,
+        colour: &Texture,
+        paint: RimPaint,
+        gloss: Option<f32>,
+    ) -> Result<Texture> {
+        let [metallic, roughness] = self.finish(gloss);
+        finish_map(
+            model,
+            colour,
+            &format!("{paint:?}_{self:?}_{roughness}"),
+            [metallic, roughness],
+            &self.brightness(paint, tones(colour)?.1),
+        )
+    }
+}
+
+fn pixels(t: &Texture) -> Result<Vec<u8>> {
+    let mip = t.mips.first().ok_or("Empty wheel texture")?;
+    Ok(
+        decode_rgba(mip, t.width as usize, t.height as usize, t.dxgi_format)
+            .map_err(|e| format!("Wheel texture: {e}"))?
+            .data,
+    )
+}
+/// Average and largest linear brightness of a colour texture.
+pub(super) fn tones(t: &Texture) -> Result<(f32, f32)> {
+    let data = pixels(t)?;
+    let (sum, max) = data.chunks_exact(4).fold((0f64, 0f32), |(sum, max), p| {
+        let x = linear(luma([p[0], p[1], p[2]]));
+        (sum + f64::from(x), max.max(x))
+    });
+    Ok(((sum / (data.len() / 4).max(1) as f64) as f32, max))
+}
+/// Average green (gloss) of a specular map, from 0 to 1.
+pub(super) fn gloss(t: &Texture) -> Result<f32> {
+    let data = pixels(t)?;
+    let sum: f64 = data.chunks_exact(4).map(|p| f64::from(p[1])).sum();
+    Ok((sum / (data.len() / 4).max(1) as f64 / 255.) as f32)
+}
+
+#[test]
+fn surfaces_come_from_the_texture_and_only_chrome_is_a_mirror() {
+    for (name, mean, tyre, expected) in [
+        ("chrome", 0.15, false, Surface::Chrome),
+        ("chrome", 0.15, true, Surface::Rubber),
+        ("vehicle_generic_tyrewallblack", 0.01, false, Surface::Rubber),
+        ("wheel", 0.0, false, Surface::Black),
+        ("rotory", 0.01, false, Surface::Brushed),
+        ("brushed aluminum", 0.5, false, Surface::Brushed),
+        ("polished_lip", 0.5, false, Surface::Polished),
+        ("vehicle_generic_smallspecmap", 1.0, false, Surface::Metal),
+    ] {
+        assert_eq!(Surface::of(name, mean, tyre), expected, "{name}");
+    }
+    // Rubber and black paint are not metal, and only chrome is close to a mirror.
+    assert_eq!(Surface::Rubber.finish(Some(1.))[0], 0);
+    assert_eq!(Surface::Black.finish(None), [0, ROUGHNESS]);
+    assert_eq!(Surface::Metal.finish(None), [METALLIC, ROUGHNESS]);
+    let shiny = Surface::Metal.finish(Some(0.8))[1];
+    assert!(Surface::Chrome.finish(None)[1] < shiny && shiny < Surface::Metal.finish(Some(0.1))[1]);
+    let chrome = Surface::Chrome.brightness(RimPaint::Chrome, linear(255));
+    assert!(chrome[0] >= 190 && chrome[107] > 190 && chrome[255] == 255);
+    // Paint that is not chrome keeps the brightness its texture had before.
+    let metal = Surface::Metal.brightness(RimPaint::Wheel, 1.);
+    assert_eq!(metal[128], 55);
+    let rubber = Surface::Rubber.brightness(RimPaint::Chrome, 1.);
+    assert!(rubber[24] < 10 && rubber[255] == 255, "lettering stays white");
+    let black = Surface::Black.brightness(RimPaint::Chrome, 0.);
+    assert!(black[0] < 5, "black paint is not grey");
 }
