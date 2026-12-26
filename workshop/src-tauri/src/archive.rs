@@ -1,4 +1,6 @@
 //! Read loose assets and open GTA V RPF7 archives. No external unpacker.
+#[path = "../../../shared/body_kit.rs"]
+mod body_kit;
 use super::{err, safe, Result, LIMIT};
 use flate2::read::DeflateDecoder;
 use sevenz_rust2::{ArchiveReader, Password};
@@ -10,15 +12,38 @@ use std::{
 };
 
 const MAX_FILES: usize = 4096;
+const MAX_ENGINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_NESTED_ENTRIES: usize = 65_536;
 
+// Keep the original recordings and both GTA V routing tables together. These
+// are import sources only. They cannot be mounted as GTA VI sound records.
+const AUDIO_SUFFIXES: [&str; 4] = [".awc", "_npc.awc", "_game.dat151.rel", "_sounds.dat54.rel"];
+
+fn audio_source(name: &str) -> bool {
+    AUDIO_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
+fn audio_key(model: &str, meta: Option<&&[u8]>) -> String {
+    let Some(doc) = meta.and_then(|data| std::str::from_utf8(data).ok())
+        .and_then(|text| roxmltree::Document::parse(text).ok()) else {
+        return model.to_ascii_lowercase();
+    };
+    let Some(row) = doc.descendants().find(|n| n.has_tag_name("Item") && n.children()
+        .any(|c| c.has_tag_name("modelName") && c.text().is_some_and(|s| s.trim().eq_ignore_ascii_case(model)))) else {
+        return model.to_ascii_lowercase();
+    };
+    row.children().find(|n| n.has_tag_name("audioNameHash"))
+        .and_then(|n| n.text())
+        .map(str::trim).filter(|s| safe(s) && !s.eq_ignore_ascii_case("null")).unwrap_or(model).to_ascii_lowercase()
+}
+
 fn asset(name: &str) -> bool {
-    [".yft", ".ytd", ".meta"].iter().any(|s| name.ends_with(s))
+    [".yft", ".ytd", ".meta", ".gxt2"].iter().any(|s| name.ends_with(s))
+        || audio_source(name)
 }
 
 fn wanted(name: &str) -> bool {
-    // Tuning archives contain part YFTs that would be mistaken for vehicles.
-    asset(name) || (name.ends_with(".rpf") && !name.ends_with("_mods.rpf"))
+    asset(name) || name.ends_with(".rpf")
 }
 
 fn base(raw: &str) -> Result<String> {
@@ -51,18 +76,80 @@ fn read_exact_size(reader: &mut dyn Read, size: u64) -> Result<Vec<u8>> {
 struct Assets {
     branch: Option<String>,
     files: BTreeMap<String, Vec<u8>>,
+    attachments: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    // Names only. A nested archive can fail after publishing several entries.
+    inserted: Vec<(Option<String>, String)>,
     size: u64,
 }
 impl Assets {
+    // Language archives commonly all contain a file named global.gxt2.
+    // Preserve their precedence without trusting the archive as a path.
+    fn add_asset(&mut self, container: &str, name: String, data: Vec<u8>) -> Result<()> {
+        if audio_source(&name) {
+            let header: &[u8] = if name.ends_with(".awc") {
+                b"ADAT"
+            } else if name.ends_with(".dat151.rel") {
+                &[151, 0, 0, 0]
+            } else {
+                &[54, 0, 0, 0]
+            };
+            if !safe(&name) || !data.starts_with(header) || data.len() > MAX_ENGINE_BYTES
+                || self.files.contains_key(&name) {
+                return Ok(());
+            }
+        }
+        if name.ends_with(".gxt2") {
+            let lower = container.to_ascii_lowercase();
+            let rank = if lower.contains("american") || lower.contains("english") {
+                0
+            } else if lower.contains("lang/") || lower.ends_with("dlc.rpf") { 2 } else { 1 };
+            let file = format!("labels-{rank}-{:04}.gxt2", self.files.len());
+            return self.add(file, data);
+        }
+        self.add(name, data)
+    }
+
+    fn rollback(&mut self, checkpoint: usize) {
+        for (owner, name) in self.inserted.drain(checkpoint..) {
+            let files = match owner {
+                Some(key) => self.attachments.get_mut(&key).unwrap(),
+                None => &mut self.files,
+            };
+            if let Some(data) = files.remove(&name) {
+                self.size -= data.len() as u64;
+            }
+        }
+    }
+
     fn add(&mut self, name: String, data: Vec<u8>) -> Result<()> {
         self.size += data.len() as u64;
-        if self.size > LIMIT || self.files.len() >= MAX_FILES {
+        if self.size > LIMIT || self.inserted.len() >= MAX_FILES {
             return Err("Too many extracted assets.".into());
         }
         if !safe(&name) || self.files.contains_key(&name) {
             return Err(format!("Unsafe or duplicate asset name — {name}"));
         }
+        self.inserted.push((None, name.clone()));
         self.files.insert(name, data);
+        Ok(())
+    }
+
+    fn add_attachment(&mut self, base: &str, name: String, data: Vec<u8>) -> Result<()> {
+        self.size += data.len() as u64;
+        let count = self.inserted.len();
+        if self.size > LIMIT || count >= MAX_FILES {
+            return Err("Too many extracted assets.".into());
+        }
+        let parts = self.attachments.entry(base.to_owned()).or_default();
+        if !safe(base)
+            || !safe(&name)
+            || self.files.contains_key(&name)
+            || parts.contains_key(&name)
+        {
+            return Err(format!("Unsafe or duplicate asset name — {name}"));
+        }
+        self.inserted.push((Some(base.to_owned()), name.clone()));
+        parts.insert(name, data);
         Ok(())
     }
 }
@@ -74,6 +161,13 @@ fn model(file: &str) -> Option<&str> {
             .or_else(|| stem.strip_suffix("_mid"))
             .unwrap_or(stem),
     )
+}
+
+// Inside a `<base>_mods.rpf` walk only that model's part YFTs belong to the vehicle.
+fn part(name: &str, base: &str) -> bool {
+    name.strip_suffix(".yft")
+        .and_then(|stem| stem.strip_prefix(base))
+        .is_some_and(|rest| rest.starts_with('_') && !matches!(rest, "_hi" | "_mid" | "_lo"))
 }
 
 // Scope identical metadata names to their source folder or top-level DLC.
@@ -136,6 +230,7 @@ impl Catalog {
     fn files(&self, name: &str) -> Result<BTreeMap<&str, &[u8]>> {
         let scope = self.models.get(name).ok_or("Unknown vehicle selection.")?;
         let mut files = BTreeMap::new();
+        let mut attachments = Vec::new();
         for (folder, group) in &self.groups {
             // Include shared data folders, but never take a sibling vehicle's metadata.
             if folder != scope && group.files.keys().any(|f| model(f).is_some()) {
@@ -150,6 +245,7 @@ impl Catalog {
                     continue;
                 }
             }
+            attachments.extend(&group.attachments);
             for (file, bytes) in &group.files {
                 if model(file).is_some_and(|owner| owner != name) {
                     continue;
@@ -163,8 +259,33 @@ impl Catalog {
                 if folder != scope && self.groups[scope].files.contains_key(file) {
                     continue;
                 }
+                if (file.ends_with(".gxt2") || audio_source(file)) && files.contains_key(file.as_str()) {
+                    continue;
+                }
                 if files.insert(file.as_str(), bytes.as_slice()).is_some() {
                     return Err(format!("Ambiguous shared asset: {file}"));
+                }
+            }
+        }
+        if files.keys().any(|file| audio_source(file)) {
+            let key = audio_key(name, files.get("vehicles.meta"));
+            files.retain(|file, _| !audio_source(file) ||
+                file.strip_prefix(&key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
+        }
+        if !attachments.is_empty() {
+            let declared = body_kit::body_parts(
+                name,
+                files.get("carvariations.meta").copied().unwrap_or_default(),
+                files.get("carcols.meta").copied().unwrap_or_default(),
+            );
+            for (owner, parts) in attachments {
+                for (file, bytes) in parts {
+                    if owner != name && !declared.contains(file) {
+                        continue;
+                    }
+                    if files.insert(file.as_str(), bytes.as_slice()).is_some() {
+                        return Err(format!("Ambiguous shared asset: {file}"));
+                    }
                 }
             }
         }
@@ -256,7 +377,7 @@ impl Import {
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
-        if !wanted(&name) {
+        if !wanted(&name) || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
             return Ok(None);
         }
         if size > LIMIT - self.outer_bytes {
@@ -278,7 +399,7 @@ impl Import {
         if name.ends_with(".rpf") {
             // Discard partial results from a failed DLC without refunding its
             // entries or expanded bytes against the archive-wide limits.
-            let result = self.rpf(&data, 0);
+            let result = self.rpf_named(&data, 0, &name);
             let packed = std::mem::take(&mut self.packed);
             match result {
                 Ok(()) => {}
@@ -303,11 +424,16 @@ impl Import {
                 .groups
                 .entry(folder.replace('\\', "/").to_ascii_lowercase())
                 .or_default()
-                .add(name, data)
+                .add_asset(raw, name, data)
         }
     }
 
+    #[cfg(test)]
     fn rpf(&mut self, data: &[u8], depth: usize) -> std::result::Result<(), RpfError> {
+        self.rpf_named(data, depth, "")
+    }
+
+    fn rpf_named(&mut self, data: &[u8], depth: usize, container: &str) -> std::result::Result<(), RpfError> {
         use RpfError::{Fatal, Unreadable};
         if depth > 6 {
             return Err(Fatal("Too many nested RPF archives.".into()));
@@ -326,6 +452,8 @@ impl Import {
         let end = 16 + 16 * count;
         let names_end = end + word(data, 8) as usize;
         let names = data.get(end..names_end).ok_or("Truncated RPF directory.")?;
+        let start = self.packed.inserted.len();
+        let mut skipped = None;
         for row in data[16..end].chunks_exact(16) {
             let flags = word(row, 4);
             if flags == 0x7fffff00 {
@@ -340,74 +468,126 @@ impl Import {
                 .ok_or("Invalid RPF name.")?;
             let name = base(&String::from_utf8_lossy(&tail[..len])).map_err(Fatal)?;
             self.has_map |= name.ends_with(".ymap");
+            if container.strip_suffix("_mods.rpf").is_some_and(|owner| !part(&name, owner)) {
+                continue;
+            }
             if !wanted(&name) {
                 continue;
             }
-            let resource = flags & 0x80000000 != 0;
-            let offset = ((flags >> 8) & 0x7fffff) as usize * 512;
-            if offset < names_end {
-                return Err("RPF entry overlaps its directory.".into());
-            }
-            let stored = (word(row, 0) >> 16 | (flags & 255) << 16) as usize;
-            let mut size = stored;
-            let sys = word(row, 8);
-            let gfx = word(row, 12);
-            if !resource {
-                if gfx != 0 {
-                    return Err(Unreadable(format!(
-                        "Encrypted RPF entry {name} is unsupported."
-                    )));
+            let checkpoint = self.packed.inserted.len();
+            let had_map = self.has_map;
+            match self.rpf_entry(data, row, names_end, depth, container, &name) {
+                Ok(()) => {}
+                Err(Unreadable(reason)) if name.ends_with(".rpf") => {
+                    // Keep the sibling archives, never a partial child. The import-wide
+                    // record, expansion and payload budgets remain charged.
+                    self.packed.rollback(checkpoint);
+                    self.has_map = had_map;
+                    skipped.get_or_insert_with(|| format!("{name} — {reason}"));
                 }
-                if stored == 0 {
-                    size = sys as usize
+                Err(Fatal(reason)) if name.ends_with(".rpf") => {
+                    return Err(Fatal(format!("{name} — {reason}")));
                 }
-            } else if stored == 0xffffff {
-                // Large resources repurpose four RSC7 header bytes for the true length.
-                let h = data
-                    .get(offset..offset + 16)
-                    .ok_or("Missing large resource header.")?;
-                size = u32::from_le_bytes([h[7], h[14], h[5], h[2]]) as usize;
+                Err(error) => return Err(error),
             }
-            let raw = data
-                .get(offset..offset + size)
-                .ok_or_else(|| Unreadable(format!("Truncated RPF entry {name}")))?;
-            if raw.is_empty() {
-                return Err(Unreadable(format!("Empty RPF entry {name}")));
+        }
+        if let Some(reason) = skipped {
+            if self.packed.inserted.len() == start {
+                return Err(Unreadable(reason));
             }
-            let decoded;
-            let bytes = if !resource && stored != 0 {
-                if u64::from(sys) > LIMIT - self.expanded {
-                    return Err(Fatal("RPF expansion exceeds 1 GiB.".into()));
-                }
-                self.expanded += u64::from(sys);
-                decoded = read_exact_size(&mut DeflateDecoder::new(raw), sys.into())
-                    .map_err(Unreadable)?;
-                &decoded[..]
-            } else {
-                raw
+            // Surface the failure if no usable model was found anywhere.
+            self.skip(container, reason);
+        }
+        Ok(())
+    }
+
+    fn rpf_entry(
+        &mut self,
+        data: &[u8],
+        row: &[u8],
+        names_end: usize,
+        depth: usize,
+        container: &str,
+        name: &str,
+    ) -> std::result::Result<(), RpfError> {
+        use RpfError::{Fatal, Unreadable};
+        let flags = word(row, 4);
+        let resource = flags & 0x80000000 != 0;
+        let offset = ((flags >> 8) & 0x7fffff) as usize * 512;
+        if offset < names_end {
+            return Err("RPF entry overlaps its directory.".into());
+        }
+        let stored = (word(row, 0) >> 16 | (flags & 255) << 16) as usize;
+        let mut size = stored;
+        let sys = word(row, 8);
+        let gfx = word(row, 12);
+        // A DLC may mix usable models with unsupported optional sound banks.
+        let audio = audio_source(name);
+        if audio && (resource || gfx != 0 || sys == 0 || sys as usize > MAX_ENGINE_BYTES) {
+            return Ok(());
+        }
+        if !resource {
+            if gfx != 0 {
+                return Err(Unreadable(format!(
+                    "Encrypted RPF entry {name} is unsupported."
+                )));
+            }
+            if stored == 0 {
+                size = sys as usize
+            }
+        } else if stored == 0xffffff {
+            // Large resources repurpose four RSC7 header bytes for the true length.
+            let h = data
+                .get(offset..offset + 16)
+                .ok_or("Missing large resource header.")?;
+            size = u32::from_le_bytes([h[7], h[14], h[5], h[2]]) as usize;
+        }
+        if audio && data.get(offset..offset + size).is_none() {
+            return Ok(());
+        }
+        let raw = data
+            .get(offset..offset + size)
+            .ok_or_else(|| Unreadable(format!("Truncated RPF entry {name}")))?;
+        if raw.is_empty() {
+            return Err(Unreadable(format!("Empty RPF entry {name}")));
+        }
+        let decoded;
+        let bytes = if !resource && stored != 0 {
+            if u64::from(sys) > LIMIT - self.expanded {
+                return Err(Fatal("RPF expansion exceeds 1 GiB.".into()));
+            }
+            self.expanded += u64::from(sys);
+            decoded = match read_exact_size(&mut DeflateDecoder::new(raw), sys.into()) {
+                Ok(bytes) => bytes,
+                Err(_) if audio => return Ok(()),
+                Err(e) => return Err(Unreadable(e)),
             };
-            if name.ends_with(".rpf") {
-                self.rpf(bytes, depth + 1).map_err(|e| match e {
-                    Unreadable(reason) => Unreadable(format!("{name} — {reason}")),
-                    Fatal(reason) => Fatal(format!("{name} — {reason}")),
-                })?;
+            &decoded[..]
+        } else {
+            raw
+        };
+        if name.ends_with(".rpf") {
+            self.rpf_named(bytes, depth + 1, name)?;
+        } else {
+            if bytes.len() as u64 > LIMIT - self.packed_bytes {
+                return Err(Fatal("RPF output exceeds 1 GiB.".into()));
+            }
+            self.packed_bytes += bytes.len() as u64;
+            let mut payload = bytes.to_vec();
+            if resource {
+                if size < 16 {
+                    return Err(Unreadable(format!("Truncated resource {name}")));
+                }
+                let version = ((sys >> 28) << 4) | (gfx >> 28);
+                payload[..4].copy_from_slice(b"RSC7");
+                payload[4..8].copy_from_slice(&version.to_le_bytes());
+                payload[8..12].copy_from_slice(&sys.to_le_bytes());
+                payload[12..16].copy_from_slice(&gfx.to_le_bytes());
+            }
+            if let Some(owner) = container.strip_suffix("_mods.rpf") {
+                self.packed.add_attachment(owner, name.to_owned(), payload).map_err(Fatal)?;
             } else {
-                if bytes.len() as u64 > LIMIT - self.packed_bytes {
-                    return Err(Fatal("RPF output exceeds 1 GiB.".into()));
-                }
-                self.packed_bytes += bytes.len() as u64;
-                let mut payload = bytes.to_vec();
-                if resource {
-                    if size < 16 {
-                        return Err(Unreadable(format!("Truncated resource {name}")));
-                    }
-                    let version = ((sys >> 28) << 4) | (gfx >> 28);
-                    payload[..4].copy_from_slice(b"RSC7");
-                    payload[4..8].copy_from_slice(&version.to_le_bytes());
-                    payload[8..12].copy_from_slice(&sys.to_le_bytes());
-                    payload[12..16].copy_from_slice(&gfx.to_le_bytes());
-                }
-                self.packed.add(name, payload).map_err(Fatal)?;
+                self.packed.add_asset(container, name.to_owned(), payload).map_err(Fatal)?;
             }
         }
         Ok(())
@@ -417,6 +597,15 @@ impl Import {
         self.addons.index()?;
         if !self.addons.models.is_empty() {
             return Ok(self.addons);
+        }
+        // A loose base still owns the shell kept in a top-level `<base>_mods.rpf`.
+        for (folder, assets) in std::mem::take(&mut self.addons.groups) {
+            let group = self.loose.groups.entry(folder).or_default();
+            for (base, parts) in assets.attachments {
+                for (name, data) in parts {
+                    group.add_attachment(&base, name, data)?;
+                }
+            }
         }
         self.loose.index()?;
         if self.loose.models.is_empty() {
@@ -659,6 +848,38 @@ mod tests {
     }
 
     #[test]
+    fn keep_only_the_selected_models_engine_sources() {
+        let dir = pack(&[
+            ("demo.yft", b"body"),
+            ("vehicles.meta", b"<root><Item><modelName>other</modelName><audioNameHash>v6</audioNameHash></Item><Item><modelName>DEMO</modelName><audioNameHash> V8 </audioNameHash></Item></root>"),
+            ("v8.awc", b"ADATdata"), ("v8_npc.awc", b"ADATnpc"),
+            ("v8_game.dat151.rel", &[151, 0, 0, 0]),
+            ("v8_sounds.dat54.rel", &[54, 0, 0, 0]),
+            ("v6.awc", b"ADATother"), ("v8_bad.awc", b"ADATother"),
+            ("extra.luau", b"script"),
+        ]);
+        let lib = tempfile::tempdir().unwrap();
+        extract(&dir.path().join("vehicles.zip"), lib.path()).unwrap();
+        let car = lib.path().join("demo");
+        for suffix in AUDIO_SUFFIXES {
+            assert!(car.join(format!("v8{suffix}")).exists());
+        }
+        for ignored in ["extra.luau", "v6.awc", "v8_bad.awc"] {
+            assert!(!car.join(ignored).exists());
+        }
+    }
+
+    #[test]
+    fn language_packs_do_not_collide() {
+        let mut group = Assets::default();
+        for lang in ["frenchdlc.rpf", "americandlc.rpf"] {
+            group.add_asset(lang, "global.gxt2".into(), lang.as_bytes().to_vec()).unwrap();
+        }
+        assert_eq!(group.files.len(), 2);
+        assert_eq!(group.files.values().next().unwrap(), b"americandlc.rpf");
+    }
+
+    #[test]
     fn add_accepts_plus_but_rejects_duplicates() {
         let mut assets = Assets::default();
         assets.add("blista2+hi.ytd".into(), b"tex".to_vec()).unwrap();
@@ -773,6 +994,76 @@ mod tests {
         data
     }
 
+    // Standard binary entries, one sector per payload (or more for nested archives).
+    fn nested(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut data = b"7FPR".to_vec();
+        let mut names = Vec::new();
+        let mut rows = Vec::new();
+        let mut payload = Vec::new();
+        for (name, bytes) in entries {
+            let sector = 1 + payload.len() as u32 / 512;
+            rows.extend([names.len() as u32, sector << 8, bytes.len() as u32, 0]);
+            names.extend(name.as_bytes());
+            names.push(0);
+            payload.extend_from_slice(bytes);
+            payload.resize(payload.len().div_ceil(512) * 512, 0);
+        }
+        for word in [entries.len() as u32, names.len() as u32, 0x4e45504f].into_iter().chain(rows) {
+            data.extend(word.to_le_bytes());
+        }
+        data.extend(names);
+        assert!(data.len() <= 512);
+        data.resize(512, 0);
+        data.extend(payload);
+        data
+    }
+
+    #[test]
+    fn unreadable_nested_archives_do_not_discard_siblings() {
+        let cars = nested(&[("car.yft", b"body"), ("car.ytd", b"paint")]);
+        let labels = nested(&[("global.gxt2", b"labels")]);
+        let good = ("vehicles.rpf", cars.as_slice());
+        let bad = ("americandlc.rpf", b"not an archive".as_slice());
+        let other = ("frenchdlc.rpf", labels.as_slice());
+        for entries in [[bad, good, other], [good, other, bad]] {
+            let dir = pack(&[("dlc.rpf", &nested(&entries))]);
+            let path = dir.path().join("vehicles.zip");
+            let catalog = inspect(&path).unwrap();
+            assert_eq!(catalog.names(), ["car"]);
+            let files = catalog.files("car").unwrap();
+            assert_eq!(files["car.yft"], b"body");
+            assert_eq!(files["car.ytd"], b"paint");
+            assert!(files.values().any(|&v| v == b"labels"));
+        }
+        let dir = pack(&[("dlc.rpf", &nested(&[bad, other]))]);
+        let reason = inspect(&dir.path().join("vehicles.zip")).err().unwrap();
+        assert!(reason.contains("americandlc.rpf") && reason.contains("RPF7"));
+    }
+
+    #[test]
+    fn failed_nested_archive_rolls_back_only_its_assets_and_keeps_budgets() {
+        let mut broken = nested(&[("ghost.yft", b"partial"), ("bad.ytd", b"x")]);
+        broken[32..34].fill(255); // Invalid second name offset.
+        let data = nested(&[("car.yft", b"a"), ("optional.rpf", &broken), ("car.ytd", b"b")]);
+        let mut job = Import::default();
+        job.rpf(&data, 0).unwrap();
+        assert!(!job.packed.files.contains_key("ghost.yft"));
+        assert_eq!(job.packed.files.len(), 2);
+        assert_eq!(job.packed.size, 2);
+        assert_eq!(job.packed_bytes, 9);
+        assert_eq!(job.records, 5);
+    }
+
+    #[test]
+    fn nested_path_duplicate_and_budget_errors_are_still_fatal() {
+        let mut huge = nested(&[("other.yft", b"x")]);
+        huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        for bad in [huge, nested(&[("../bad.yft", b"x")]), nested(&[("car.yft", b"x")])] {
+            let data = nested(&[("car.yft", b"body"), ("unsafe.rpf", &bad)]);
+            assert!(matches!(Import::default().rpf(&data, 0), Err(RpfError::Fatal(_))));
+        }
+    }
+
     #[test]
     fn corrupt_zip_member_does_not_block_the_next_vehicle() {
         let dir = pack(&[("bad.yft", b"bad"), ("good.yft", b"ok")]);
@@ -783,6 +1074,93 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         assert_eq!(extract(&path, dir.path()).unwrap(), "good");
         assert_eq!(fs::read(dir.path().join("good/good.yft")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn mods_rpf_shell_is_imported_with_the_vehicle() {
+        let vehicles = nested(&[("voyage.yft", b"base"), ("voyage.ytd", b"tex")]);
+        let mods = nested(&[
+            ("voyage_roof.yft", b"shell"),
+            ("voyage_rollcage.yft", b"cage"),
+        ]);
+        let dlc = nested(&[("vehicles.rpf", &vehicles), ("voyage_mods.rpf", &mods)]);
+        let dir = pack(&[("addon/dlc.rpf", &dlc)]);
+        let library = dir.path().join("imports");
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["voyage"]);
+        catalog.publish(&library, vec!["voyage".into()]).unwrap();
+        let folder = library.join("voyage");
+        assert!(folder.join("voyage.yft").is_file());
+        assert!(folder.join("voyage_roof.yft").is_file());
+        assert!(folder.join("voyage_rollcage.yft").is_file());
+    }
+
+    #[test]
+    fn top_level_mods_rpf_is_imported_with_the_vehicle() {
+        let vehicles = nested(&[("voyage.yft", b"base")]);
+        let mods = nested(&[("voyage_roof.yft", b"shell")]);
+        let dir = pack(&[("vehicles.rpf", &vehicles), ("voyage_mods.rpf", &mods)]);
+        let library = dir.path().join("imports");
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["voyage"]);
+        catalog.publish(&library, vec!["voyage".into()]).unwrap();
+        assert!(library.join("voyage/voyage.yft").is_file());
+        assert!(library.join("voyage/voyage_roof.yft").is_file());
+    }
+
+    #[test]
+    fn loose_vehicle_keeps_a_top_level_mods_rpf_shell() {
+        let mods = nested(&[("voyage_roof.yft", b"shell")]);
+        let dir = pack(&[
+            ("voyage.yft", b"base"),
+            ("voyage.ytd", b"tex"),
+            ("voyage_mods.rpf", &mods),
+        ]);
+        let library = dir.path().join("imports");
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["voyage"]);
+        catalog.publish(&library, vec!["voyage".into()]).unwrap();
+        let folder = library.join("voyage");
+        for file in ["voyage.yft", "voyage.ytd", "voyage_roof.yft"] {
+            assert!(folder.join(file).is_file(), "{file}");
+        }
+    }
+
+    #[test]
+    fn unreadable_mod_archive_rolls_back_partial_attachments() {
+        let mut broken = nested(&[("car_roof.yft", b"partial"), ("car_skirt.yft", b"bad")]);
+        broken[32..34].fill(255);
+        let dlc = nested(&[("car.yft", b"body"), ("car_mods.rpf", &broken), ("car.ytd", b"paint")]);
+        let dir = pack(&[("dlc.rpf", &dlc)]);
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["car"]);
+        let files = catalog.files("car").unwrap();
+        assert_eq!(files["car.ytd"], b"paint");
+        assert!(!files.contains_key("car_roof.yft"));
+    }
+
+    #[test]
+    fn kit_alias_is_scoped_and_skips_alternatives() {
+        let cars = nested(&[("car.yft", b"base"), ("other.yft", b"other")]);
+        let parts = nested(&[("kit_roof_1.yft", b"fenders"), ("kit_skirt_1.yft", b"bumper"),
+            ("kit_b1.yft", b"a"), ("kit_b2.yft", b"b")]);
+        let variations = b"<root><Item><modelName>CAR</modelName><kits><Item>123_Kit</Item></kits></Item></root>";
+        let cols = b"<root><Item><kitName>123_kit</kitName><visibleMods>
+            <Item><modelName>KIT_roof_1</modelName><bone>chassis</bone><type>VMT_ROOF</type></Item>
+            <Item><modelName>kit_skirt_1</modelName><bone>chassis</bone><type>VMT_SKIRT</type></Item>
+            <Item><modelName>kit_b1</modelName><bone>chassis</bone><type>VMT_BUMPER_F</type></Item>
+            <Item><modelName>kit_b2</modelName><bone>chassis</bone><type>VMT_BUMPER_F</type></Item>
+        </visibleMods></Item></root>";
+        let dlc = nested(&[("kit_mods.rpf", &parts), ("vehicles.rpf", &cars),
+            ("carvariations.meta", variations), ("carcols.meta", cols)]);
+        let dir = pack(&[("dlc.rpf", &dlc)]);
+        let catalog = inspect(&dir.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.names(), ["car", "other"]);
+        let files = catalog.files("car").unwrap();
+        assert_eq!(files["kit_roof_1.yft"], b"fenders");
+        assert_eq!(files["kit_skirt_1.yft"], b"bumper");
+        assert!(!files.contains_key("kit_b1.yft"));
+        assert!(!catalog.files("other").unwrap().contains_key("kit_roof_1.yft"));
     }
 
     #[test]
@@ -851,6 +1229,15 @@ mod tests {
         for bad in [huge, unsafe_path] {
             let dir = pack(&[("good.yft", b"body"), ("bad.rpf", &bad)]);
             assert!(inspect(&dir.path().join("vehicles.zip")).is_err());
+        }
+    }
+
+    #[test]
+    fn optional_engine_errors_do_not_discard_the_dlc() {
+        for row in [[0, 256, 4, 1], [0, 256, 8, 0], [4 << 16, 256, 16, 0],
+                    [0, 256, MAX_ENGINE_BYTES as u32 + 1, 0]] {
+            let bank = container("optional.awc", row, b"ADAT");
+            Import::default().rpf(&bank, 0).unwrap();
         }
     }
 

@@ -52,9 +52,24 @@
 .plateRetry{display:flex;align-items:center;gap:12px;color:#ffa58a;padding:8px 16px}
 .plateRetry button{flex:none;padding:8px}
 
-.tuneSections .noPlate{font-size:12px;font-weight:500;color:#d2d2d6;border:1px solid #535358;border-radius:5px;padding:2px 7px}
 .plateAvailability{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:24px;min-height:0;overflow:auto}
 .plateAvailability>svg{color:var(--amber)}
 .plateAvailability h3{font-size:21px;margin:0}
 .tune .plateAvailability p{margin:0;max-width:430px;font-size:15px;overflow-wrap:anywhere}
 .plateAvailability button{margin-top:8px}
+
+.identifierPanel{flex:1;margin:12px}
+.identifierStudio{align-items:center;justify-content:center;gap:clamp(14px,3vh,32px);padding:18px;overflow:auto}
+.identifierCard{width:min(94%,780px);background:linear-gradient(120deg,#24252e,#383539 75%,#453933);border:1px solid #ffffff24;border-radius:12px;box-shadow:0 14px 32px #0005;overflow:hidden;flex:none}
+.identifierCard label{display:grid;align-items:center;grid-template-columns:88px minmax(0,1fr) 88px;gap:8px;padding:clamp(10px,2vh,20px) 20px;cursor:text;color:#c4c4ce}
+.identifierCard label+label{border-top:1px solid #ffffff12;background:#10101522;color:white}
+.identifierCard label span{font-size:14px;color:#c4c4ce}
+.identifierCard label svg{justify-self:end;color:#bdbdc4}
+.identifierCard label:hover,.identifierCard label:focus-within{background:#ffffff08}
+.identifierCard label:focus-within svg,.identifierCard label:hover svg{color:var(--amber)}
+.identifierCard input{width:100%;padding:6px;border-radius:6px;font:700 clamp(23px,3.6cqw,38px)/1.3 Antonio,sans-serif;text-align:center;text-transform:uppercase;text-overflow:ellipsis}
+.identifierCard input:focus{text-transform:none;text-overflow:clip;outline:2px solid var(--amber);background:#12121666}
+.identifierCard input::placeholder{color:#aaaab3;font-size:.75em}
+.tune .identifierStudio p{margin:0;text-align:center;font-size:14px;color:#c4c4ce}
+.tuneReview .identifierSummary small{display:block;text-align:right;font-size:14px}
+@container (max-width:680px){.identifierCard label{grid-template-columns:65px minmax(0,1fr) 26px;padding:10px}}

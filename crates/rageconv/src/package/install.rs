@@ -4,6 +4,7 @@ use super::*;
 use handling::tuning::{self, Settings};
 use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
+use identifier::Identifier;
 #[path = "../../../../shared/vehicle_limit.rs"]
 mod vehicle_limit;
 
@@ -22,7 +23,7 @@ pub(super) fn plain(p: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn dir(p: &Path) -> Result<()> {
+pub(super) fn dir(p: &Path) -> Result<()> {
     if !p.try_exists()? {
         fs::create_dir(p)?
     }
@@ -173,6 +174,7 @@ fn generate(
     let mut rhd = std::collections::BTreeSet::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
+    let mut labels = vehicle_labels::Labels::new();
     let mut hashes = json!({"ground":{},"profiles":{}});
     for (n, t) in models {
         let p = &dirs[n];
@@ -228,6 +230,9 @@ fn generate(
             private_family || flight_family,
             &lamps,
         )?;
+        if let Some(id) = Identifier::load(&p.join(identifier::PACKAGE))? {
+            id.register(&mut d, n, &mut labels)?;
+        }
         report["records"][n] = json!({"template":t});
         if flight_family {
             report["records"][n]["family_handling"] = json!("flight");
@@ -304,6 +309,7 @@ fn generate(
     }
     // Each flush relocates growing tables and leaves their old space in
     // the image. Serialize once, after every vehicle has updated the blocks.
+    native_audio::generate(vi, stage, &mut d, models, dirs, &mut report)?;
     d.flush();
     if !models.is_empty() {
         let serialized = Doc::new(std::mem::take(&mut d.data), 68, 0)?;
@@ -318,6 +324,10 @@ fn generate(
             family::verify_private(&serialized, template, name)?;
         }
         d.data = serialized.data;
+    }
+    if !labels.is_empty() {
+        fs::write(stage.join(vehicle_labels::SCRIPT), vehicle_labels::script(&labels)?)?;
+        report["vehicle_labels"] = json!(labels);
     }
     let master = loose(3, d.data, &[]);
     report["sha256"] = json!(digest(&master));
@@ -335,11 +345,9 @@ fn stage_donor_wheels(
     moves: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<()> {
     let mut files = vec![package.join("rvr-wheels.txt")];
-    for kind in ["rim", "tyre"] {
-        for axle in ["", "_rear"] {
-            for suffix in ["", "_mid", "_hi"] {
-                files.push(package.join("addon").join(format!("{kind}_{name}{axle}{suffix}.zdr")));
-            }
+    for stem in wheels::stems(name) {
+        for suffix in ["", "_mid", "_hi"] {
+            files.push(package.join("addon").join(format!("{stem}{suffix}.zdr")));
         }
     }
     for file in files {
@@ -427,16 +435,16 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
-    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref())
+    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref(), &Identifier::current(src)?)
 }
 
-fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Result<String> {
+fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &Identifier) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
         if matches!(
             p.extension().and_then(|s| s.to_str()),
-            Some("yft" | "ytd" | "meta")
+            Some("yft" | "ytd" | "meta" | "awc" | "rel")
         ) {
             plain(&p)?;
             files.push(p)
@@ -444,6 +452,9 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Res
     }
     files.sort();
     let mut hash = Sha256::new();
+    if native_audio::enabled() && files.iter().any(|p| p.extension().is_some_and(|s| s == "awc")) {
+        hash.update(b"native-engine-v2");
+    }
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -458,6 +469,10 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Res
         hash.update(plate::FILE.as_bytes());
         hash.update(serde_json::to_vec(design)?);
     }
+    if *id != Identifier::default() {
+        hash.update(identifier::FILE.as_bytes());
+        hash.update(serde_json::to_vec(id)?);
+    }
     let width_scale = wheels::width_scale();
     if (width_scale - 1.0).abs() > f64::EPSILON {
         hash.update(b"wheel_width_scale");
@@ -465,18 +480,6 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>) -> Res
     }
     if wheels::choice(src)? == wheels::Wheels::Stock {
         hash.update(wheels::CHOICE.as_bytes());
-    }
-    if src.join(wheels::OWN_SIZE).is_file() {
-        hash.update(wheels::OWN_SIZE.as_bytes());
-    }
-    if src.join(wheels::NATIVE_RIM_WIDTH).is_file() {
-        hash.update(wheels::NATIVE_RIM_WIDTH.as_bytes());
-    }
-    if src.join(wheels::LOW_PROFILE_TYRE).is_file() {
-        hash.update(wheels::LOW_PROFILE_TYRE.as_bytes());
-    }
-    if src.join(wheels::WHOLE).is_file() {
-        hash.update(wheels::WHOLE.as_bytes());
     }
     Ok(digest(&hash.finalize()))
 }
@@ -509,6 +512,46 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
     Ok(())
 }
 
+// Include the script in the same rollback as the vehicle registration.
+// Refuse to overwrite a foreign script even if it has the same filename.
+fn stage_labels(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let next = stage.join(vehicle_labels::SCRIPT);
+    let previous = before.get("vehicle_labels");
+    if previous.is_none() && !next.exists() {
+        return Ok(());
+    }
+    let scripts = mods.parent().ok_or("Missing VISE folder")?.join("scripts");
+    dir(&scripts)?;
+    let live = scripts.join(vehicle_labels::SCRIPT);
+    if live.try_exists()? {
+        plain(&live)?;
+        let data = previous.ok_or("Another script owns the Workshop vehicle identifier path")?;
+        let labels = serde_json::from_value(data.clone())?;
+        if fs::read_to_string(&live)? != vehicle_labels::script(&labels)? {
+            return Err("Vehicle identifier script changed outside Workshop".into());
+        }
+        moves.push((live.clone(), stage.join("previous-identifiers")));
+    }
+    if next.exists() {
+        moves.push((next, live));
+    }
+    Ok(())
+}
+
+fn stage_identifier(src: &Path, temp: &Path, id: &Identifier, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(identifier::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-identifier")));
+    }
+    if *id != Identifier::original(src) {
+        let staged = temp.join("new-identifier");
+        fs::write(&staged, serde_json::to_vec(id)?)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -518,13 +561,16 @@ fn prepare(
     force: bool,
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
+    identifier: Option<&Identifier>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
     let tune = edits.unwrap_or(&saved);
     let saved_plate = plate::load(&src.join(plate::FILE))?;
     let active = design.map_or(saved_plate.as_ref(), plate::Change::design);
-    let key = stamp_with(src, tune, active)?;
+    let saved_id = Identifier::current(src)?;
+    let id = identifier.unwrap_or(&saved_id);
+    let key = stamp_with(src, tune, active, id)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -535,7 +581,12 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active)?;
-    if stamp_with(src, tune, active)? != key || tuning::load(src)? != saved
+    native_audio::prepare(src, &folder)?;
+    if *id != Identifier::default() {
+        fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
+    }
+    if stamp_with(src, tune, active, id)? != key || tuning::load(src)? != saved
+        || Identifier::current(src)? != saved_id
         || plate::load(&src.join(plate::FILE))? != saved_plate {
         return Err("Source changed during conversion".into());
     }
@@ -578,6 +629,7 @@ pub fn change(
     layouts: &BTreeMap<String, Layout>,
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
+    identifier: Option<&Identifier>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -611,8 +663,9 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        prepare(vi, &src, name, &cache, layouts, edits.is_some() || design.is_some(), edits, design)?;
-        if edits.is_some() || design.is_some() {
+        let changed = edits.is_some() || design.is_some() || identifier.is_some();
+        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier)?;
+        if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
             if let Some(tune) = edits {
@@ -620,6 +673,9 @@ pub fn change(
             }
             if let Some(plate) = design {
                 stage_plate(&src, temp.path(), plate.design(), &mut moves)?;
+            }
+            if let Some(id) = identifier {
+                stage_identifier(&src, temp.path(), id, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -736,12 +792,15 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
             if let Some(plate) = design {
                 stage_plate(&src, trash.path(), plate.design(), &mut moves)?;
+            }
+            if let Some(id) = identifier {
+                stage_identifier(&src, trash.path(), id, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
@@ -816,6 +875,8 @@ pub fn change(
             moves.push((next, path));
         }
     }
+    native_audio::stage(mods, stage, &before.1, &mut moves)?;
+    stage_labels(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
@@ -865,7 +926,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first))?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default())?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -921,7 +982,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None)?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default())?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));
@@ -987,17 +1048,23 @@ mod tests {
         fs::create_dir_all(parked.join("addon"))?;
         fs::create_dir(&stage)?;
         fs::write(parked.join("rvr-wheels.txt"), b"legacy")?;
-        for file in ["rim_demo.zdr", "tyre_demo_hi.zdr", "rim_other.zdr", "demo.zft"] {
+        for file in [
+            "rim_demo.zdr",
+            "rim_demo_rear_mid.zdr",
+            "tyre_demo_hi.zdr",
+            "rim_other.zdr",
+            "demo.zft",
+        ] {
             fs::write(parked.join("addon").join(file), b"test")?;
         }
         let mut moves = Vec::new();
         stage_donor_wheels(&parked, "demo", &stage, &mut moves)?;
-        assert_eq!(moves.len(), 3);
+        assert_eq!(moves.len(), 4);
         moves.push((parked.clone(), active.clone()));
         moves.push((tmp.path().join("missing"), tmp.path().join("unused")));
         assert!(publish(&moves).is_err());
         assert!(parked.join("rvr-wheels.txt").is_file());
-        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 4);
+        assert_eq!(fs::read_dir(parked.join("addon"))?.count(), 5);
         moves.pop();
         publish(&moves)?;
         assert!(!active.join("rvr-wheels.txt").exists());

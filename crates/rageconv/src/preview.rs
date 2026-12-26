@@ -1,5 +1,4 @@
 //! Native gallery worker. Prefer the bundled Cycles engine.
-mod converted;
 mod cycles;
 pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use rageconv::{ir::*, preview_style as style, textures::decode::decode_rgba};
@@ -588,7 +587,7 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
     out.finish()?;
     Ok(())
 }
-fn preview_fragment(source: &Path) -> Result<Fragment> {
+fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
         eprintln!("LOD {level}: removed isolated triangle far outside the vehicle");
@@ -607,6 +606,8 @@ fn preview_fragment(source: &Path) -> Result<Fragment> {
         eprintln!("Omitted script extra below both tires: {extra}");
     }
     let mut report = ConversionReport::default();
+    let shells = rageconv::convert::shell::find_shells(folder, model);
+    rageconv::convert::shell::attach_shells(&mut fragment, &shells, source, &mut report);
     let drawable = &mut fragment.drawable;
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
         .flat_map(|m| &mut m.geometries)
@@ -630,8 +631,10 @@ fn preview_filters_grounded_bike_extras_before_rendering() {
     let hidden = rageconv::convert::extras::omit_grounded_extras(&mut expected, &path).unwrap();
     assert_eq!(hidden, ["extra_7"]);
     assert!(triangles(&expected) < original);
+    let folder = path.parent().unwrap_or(&path);
+    let model = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     assert_eq!(
-        triangles(&preview_fragment(&path).unwrap()),
+        triangles(&preview_fragment(&path, folder, model.trim_end_matches("_hi")).unwrap()),
         triangles(&expected)
     );
 }
@@ -648,7 +651,7 @@ pub fn run(folder: &Path) -> Result<()> {
         folder.join(format!("{model}.yft"))
     };
     let saved = crate::package::plate::load(&folder.join(crate::package::plate::FILE))?;
-    let mut f = preview_fragment(&source)?;
+    let mut f = preview_fragment(&source, folder, model)?;
     let d = &mut f.drawable;
     let bones = &d.skeleton.as_ref().ok_or("Missing skeleton")?.bones;
     let names: Vec<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
@@ -698,12 +701,13 @@ pub fn run(folder: &Path) -> Result<()> {
             rageconv::convert::plates::select(d, &[slot])?;
         }
     }
+    let bones = &d.skeleton.as_ref().unwrap().bones;
     let local = style::local_finish(folder, model, d, &assets);
     let paints = style::paints(folder, model, None, &names);
     let pearl = style::car_pearl(folder, model);
     let secondary = style::fixed_car_paints(folder, model)[1];
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
-    let mut mats: Vec<_> = d
+    let mats: Vec<_> = d
         .shaders
         .iter()
         .enumerate()
@@ -757,19 +761,7 @@ pub fn run(folder: &Path) -> Result<()> {
         .map(|g| geometry(g, [0.; 3], false))
         .collect();
     preview_panels(&mut draws, &d.shaders);
-    let d = &f.drawable;
-    let bones = &d.skeleton.as_ref().unwrap().bones;
     let worlds = rageconv::skeleton::derive::worlds_any(bones)?;
-    // `RAGECONV_CONVERTED` names a converted package: its exported wheels replace the source's.
-    let mut exported = None;
-    if let Some(package) = std::env::var_os("RAGECONV_CONVERTED") {
-        let at: Vec<_> = names.iter().cloned().zip(&worlds)
-            .filter(|(n, _)| ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"].contains(&n.as_str()))
-            .map(|(n, w)| (n, [w[0][3] as f32, w[1][3] as f32, w[2][3] as f32])).collect();
-        exported = converted::wheels(Path::new(&package), &f, &assets, &at, &mut mats)?;
-    }
-    let converted = exported.is_some();
-    draws.extend(exported.into_iter().flatten());
     let mut wheels = vec![];
     for ch in &f.children {
         let Some(draw) = &ch.drawable else { continue };
@@ -785,7 +777,7 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     for (n, w) in names.iter().zip(worlds) {
-        if converted || !(n.starts_with("wheel_l") || n.starts_with("wheel_r")) || n.len() < 8 {
+        if !(n.starts_with("wheel_l") || n.starts_with("wheel_r")) || n.len() < 8 {
             continue;
         }
         if let Some((key, draw)) = wheels.iter().min_by_key(|(key, _)| {
@@ -837,7 +829,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let engine = std::env::current_exe()?
         .with_file_name("cycles")
         .join("cycles.exe");
-    if !converted && engine.is_file() && std::env::var("RAGECONV_RENDERER").as_deref() != Ok("rust") {
+    if engine.is_file() && std::env::var("RAGECONV_RENDERER").as_deref() != Ok("rust") {
         cycles::gallery(
             &engine,
             tmp.path(),

@@ -198,7 +198,7 @@ fn imported(folder: PathBuf) -> Option<Vehicle> {
         .ok()?
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".meta"))
+        .filter(|s| s.ends_with(".yft") || s.ends_with(".ytd") || s.ends_with(".meta") || s.ends_with(".awc") || s.ends_with(".rel"))
         .collect();
     files.sort();
     if !files.iter().any(|f| f.ends_with(".yft")) {
@@ -314,6 +314,60 @@ fn command_json<T: serde::de::DeserializeOwned>(mut cmd: std::process::Command) 
     serde_json::from_slice(&output.stdout).map_err(err)
 }
 
+fn audio_command(dir:&Path, name:&str) -> Result<std::process::Command> {
+    let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+    let source = converter::source(&dir.join("imports"), base)?;
+    let mut cmd = std::process::Command::new(converter::binary());
+    cmd.current_dir(project()).args(["workshop","audio"]).arg(source);
+    Ok(cmd)
+}
+
+#[tauri::command]
+async fn engine_audio(app:tauri::AppHandle, name:String) -> Result<serde_json::Value> {
+    let dir=data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result:serde_json::Value = command_json(audio_command(&dir,&name)?)?;
+        if !result.is_null(){
+            result["registered"] = serde_json::json!(converter::audio_available(&dir));
+        }
+        Ok(result)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
+async fn engine_clip(app:tauri::AppHandle, name:String, clip:String) -> Result<tauri::ipc::Response> {
+    let dir=data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if clip.is_empty() || clip.len()>32 || !clip.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'){
+            return Err("Invalid engine clip".into());
+        }
+        let mut cmd=audio_command(&dir,&name)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out=cmd.arg(clip).output().map_err(err)?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        }
+        if !out.stdout.starts_with(b"RIFF") {return Err("Invalid audio preview".into());}
+        Ok(tauri::ipc::Response::new(out.stdout))
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
+async fn car_identifier(app: tauri::AppHandle, name: String) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        cmd.current_dir(project()).args(["workshop", "identifier"]).arg(source);
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
 #[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
@@ -358,6 +412,7 @@ async fn change_package(
     action: String,
     plate: Option<serde_json::Value>,
     restore_plates: Option<bool>,
+    identifier: Option<serde_json::Value>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -396,6 +451,12 @@ async fn change_package(
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action, tune.as_ref())?;
+        if let Some(id) = identifier {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected car identifier for this operation".into());
+            }
+            cmd.arg("--identifier").arg(serde_json::to_string(&id).map_err(err)?);
+        }
         if restore_plates == Some(true) {
             if plate.is_some() || !matches!(action.as_str(), "prepare" | "rebuild") {
                 return Err("Unexpected plate removal for this operation".into());
@@ -671,6 +732,9 @@ fn main() {
             inspect_archive,
             import_selected,
             car_tuning,
+            car_identifier,
+            engine_audio,
+            engine_clip,
             car_plate,
             car_plate_support,
             change_package,

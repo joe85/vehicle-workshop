@@ -83,10 +83,7 @@ export function usePlateEditor(vehicle:string,busy:boolean,queued?:Design|null){
       {restore?t("plate.undo"):t("plate.restore")}
     </button>}
   </>
-  const editorView=<div className="labView customize">
-    <div className="tuneNav" role="group" aria-label={t("plate.categories")}>
-      <button aria-pressed="true"><RectangleEllipsis size={18}/>{t("plate.title")}</button>
-    </div>
+  const editorView=<>
     {error&&support==="available"&&<div role="alert" className="tuneError">{error}</div>}
     {restore?<div className="plateRestore">{t("plate.restoreNote")}</div>:
     support!=="available"?<div className="plateAvailability" role={support==="error"?"alert":"status"}>
@@ -145,6 +142,6 @@ export function usePlateEditor(vehicle:string,busy:boolean,queued?:Design|null){
         </div>
       </div>
     </div>}
-  </div>
-  return {editorView,actions,pending,dirty,support,change:dirty?(restore?null:draft):undefined}
+  </>
+  return {editorView,actions,pending,dirty,change:dirty?(restore?null:draft):undefined}
 }

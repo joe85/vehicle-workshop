@@ -310,6 +310,41 @@ mod tests {
     }
 
     #[test]
+    fn only_wheel_slots_accept_a_wheel_model() {
+        let check = |slot: u32| {
+            let mut d = doc();
+            let mut group = vec![0; 208];
+            set(&mut group, 24, h("import"));
+            list(&mut d, &mut group, 40, 2, pack([50, 51]));
+            publish(&mut d, FAMILY, 1, group);
+            let mut profile = vec![0; 144];
+            put(&mut profile, 16, 1);
+            publish(&mut d, PROFILE, 2, profile);
+            for (part_id, slot, component_id, model) in
+                [(50, 0, 21, "import"), (51, slot, 22, "rim_import")]
+            {
+                let mut part = vec![0; 72];
+                put(&mut part, 12, slot);
+                list(&mut d, &mut part, 32, 1, pack([component_id]));
+                publish(&mut d, PART, part_id, part);
+                let mut component = vec![0; 48];
+                set(&mut component, 32, h(model));
+                publish(&mut d, COMPONENT, component_id, component);
+            }
+            let mut config = vec![0; 240];
+            put(&mut config, 12, 1);
+            set(&mut config, 24, h("import"));
+            publish(&mut d, VARIANT, 52, config);
+            Graph::new(&d).unwrap().check("import", "donor")
+        };
+        for slot in wheels::SLOTS {
+            assert_eq!(check(slot).unwrap()["wheel_links"], 1);
+        }
+        let err = check(j("bonnet")).unwrap_err().to_string();
+        assert!(err.contains("foreign components"), "{err}");
+    }
+
+    #[test]
     #[ignore = "read-only audit of WORKSHOP_TEST_REGISTRATION"]
     fn published_fleet() -> Result<()> {
         let dir = PathBuf::from(std::env::var_os("WORKSHOP_TEST_REGISTRATION").unwrap());

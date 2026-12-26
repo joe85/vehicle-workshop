@@ -157,6 +157,10 @@ fn bfs_order(parents: &[i64]) -> Result<Vec<usize>, String> {
 }
 
 fn valid_layout(parents: &[i64]) -> bool {
+    // The game expects the groups without a parent before all others.
+    if !parents.is_sorted_by_key(|&p| p >= 0) {
+        return false;
+    }
     for (i, &p) in parents.iter().enumerate() {
         if p >= i as i64 {
             return false;
@@ -677,5 +681,18 @@ pub fn root_cg(ph: &ViPhysics, worlds: &[M4], child_cgs: &[[f64; 3]]) -> [f32; 3
         tot.map(|t| (t / m) as f32)
     } else {
         [0.0; 3]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_without_a_parent_come_first() {
+        assert!(valid_layout(&[-1, 0, 0, 1]));
+        assert!(valid_layout(&[-1, -1, 0]));
+        assert!(!valid_layout(&[-1, 0, -1]));
+        assert_eq!(bfs_order(&[-1, 0, -1]).unwrap(), [0, 2, 1]);
     }
 }

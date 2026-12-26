@@ -55,25 +55,6 @@ fn a_car_can_keep_the_stock_wheels() -> Result<()> {
     Ok(())
 }
 
-/// Marker file beside the import: this car's wheels keep their own measured size.
-/// Absent for every other car, whose recipes then stay byte for byte as they were.
-pub(super) const OWN_SIZE: &str = "own-wheel-size";
-
-/// Marker file beside the import: write the rim's width the way the game's own rims have it.
-/// Absent for every other car, whose rims then stay byte for byte as they were.
-pub(super) const NATIVE_RIM_WIDTH: &str = "native-rim-width";
-
-/// Marker file beside the import: draw the game's own low-profile tyre instead of the track tyre.
-/// It is narrower for the same axle, so a deep rim's lip stands at its face instead of behind it.
-/// Only the drawable changes. Absent for every other car.
-pub(super) const LOW_PROFILE_TYRE: &str = "low-profile-tyre";
-pub(super) const LOW_PROFILE_DRAWABLE: &str = "tyre_lowpro_002";
-/// Marker file beside the import: draw the car's own rim and tyre as one part (see `whole_wheel`), with a rear
-/// wheel of its own where the axles differ. Includes `OWN_SIZE`. Absent for every other car.
-pub(super) const WHOLE: &str = "original-wheels";
-/// A native part's drawable when it isn't its template's.
-pub(super) const DRAWABLE: &str = "drawable";
-
 // A recipe can list a size step from the mod shop. A rim step replaces the car's own rim radius
 // with a share of the tyre (step 0 is 0.70), and the others resize the tyre. A clone inherits the
 // donor's steps, which were chosen for the donor's wheels. Spacing, camber, rim offset and
@@ -92,8 +73,8 @@ fn size_steps() -> HashSet<u32> {
     ids
 }
 
-/// The mod shop's rim step for a rim of 0.75 of the tyre. A whole wheel registers that share and carries this step in
-/// every recipe, so the game never has to fall back on another.
+/// The mod shop's rim step for a rim of 0.75 of the tyre (`whole_wheel::RIM_SHARE`). A car's own wheels register that
+/// share and carry this step in every recipe, so the game never has to fall back on another.
 const RIM_STEP: &str = "cmn_statmod_rim_size_increase_05";
 
 #[derive(serde::Deserialize)]
@@ -116,10 +97,30 @@ impl Graph {
         self.roots.iter().map(|v| base + v).collect()
     }
 }
-// Catalogue part slots: rims, tyres, and the game's separate rims_rear and tyres_rear.
+/// Slots of a car's own wheel parts, in the order of `stems`: "rims", "tyres", "rims_rear" and "tyres_rear".
 pub(super) const SLOTS: [u32; 4] = [0x5fbd8e4d, 0x85be39be, 0xcd3c05e8, 0xcdad26d9];
-/// Stems of the parts in slot order.
-const AXLES: [&str; 2] = ["", "_rear"];
+/// Index of the rear rim in `SLOTS`. The game mounts a rim on all wheels, and a rear rim replaces it on the rear ones.
+const REAR_RIM: usize = 2;
+/// Index of the rear tyre in `SLOTS`.
+const REAR_TYRE: usize = 3;
+/// The other slots for the wheels of one axle: "rims_front" and "tyres_front".
+const AXLE_SLOTS: [u32; 2] = [0xbb36e0ee, 0xa5fd0d42];
+
+/// Names of a car's own wheel parts. Only cars with a second wheel design have the last two, for the rear wheels.
+pub(super) fn stems(name: &str) -> [String; 4] {
+    [
+        format!("rim_{name}"),
+        format!("tyre_{name}"),
+        format!("rim_{name}_rear"),
+        format!("tyre_{name}_rear"),
+    ]
+}
+
+#[test]
+fn slots_are_the_games_own_names() {
+    assert_eq!(SLOTS, ["rims", "tyres", "rims_rear", "tyres_rear"].map(j));
+    assert_eq!(AXLE_SLOTS, ["rims_front", "tyres_front"].map(j));
+}
 
 // Diagnostic control. Keep both private archetypes, part IDs, choices and fit
 // identical while switching only the drawables requested at spawn.
@@ -157,6 +158,18 @@ fn valid_axles(axles: Axles) -> bool {
         .all(|&[r, w]| (0.15..=1.).contains(&r) && (0.06..=r * 1.6).contains(&w))
 }
 
+/// Width of the game's own rim model. The game scales its wheel models so that this width becomes the width of the
+/// wheel.
+const RIM_MODEL_WIDTH: f64 = 0.5;
+/// Width of the game's tyre model for cars. Its sidewalls bulge out past the rim, so a tyre is drawn wider than its
+/// wheel. Stock cars allow for it: their wheels have the nominal width of the tyre.
+const TYRE_MODEL_WIDTH: f64 = 0.5444;
+
+/// Wheel width that makes the game draw a tyre one metre wide, times the user's own scale.
+pub(super) fn nominal_scale() -> f64 {
+    width_scale() * RIM_MODEL_WIDTH / TYRE_MODEL_WIDTH
+}
+
 pub(super) fn width_scale() -> f64 {
     let pct = std::env::var("RAGECONV_WHEEL_WIDTH_PCT")
         .ok()
@@ -166,11 +179,8 @@ pub(super) fn width_scale() -> f64 {
     pct / 100.0
 }
 
-pub(super) fn dimensions(report: &Value) -> Option<Axles> {
-    dimensions_scaled(report, width_scale())
-}
-
-pub(super) fn dimensions_scaled(report: &Value, width_scale: f64) -> Option<Axles> {
+/// The wheel sizes of the source car, with the widths times `width_scale`.
+pub(super) fn dimensions(report: &Value, width_scale: f64) -> Option<Axles> {
     let wheels = report["wheels"].as_array()?;
     if wheels.len() != 4 {
         return None;
@@ -223,10 +233,10 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
         })
     });
     let mut report = json!({"wheels": rows});
-    let axles = dimensions(&report).unwrap();
+    let axles = dimensions(&report, 1.).unwrap();
     assert_eq!(axles, [[0.312, 0.21], [0.312, 0.24]]);
     assert_eq!(
-        dimensions_scaled(&report, 0.85).unwrap(),
+        dimensions(&report, 0.85).unwrap(),
         [[0.312, 0.21 * 0.85], [0.312, 0.24 * 0.85]]
     );
     assert_eq!(
@@ -236,7 +246,7 @@ fn axle_sizes_require_two_consistent_pairs() -> Result<()> {
     assert_eq!(from_manifest("format = 1")?, None);
     assert!(from_manifest("wheel_axles = [[0,0],[1,1]]").is_err());
     report["wheels"][0]["width"] = json!(0.4);
-    assert!(dimensions(&report).is_none());
+    assert!(dimensions(&report, 1.).is_none());
     Ok(())
 }
 
@@ -275,6 +285,32 @@ fn native_fit_round_trips() -> Result<()> {
                 sizes[axle].map(|v| v as f32)
             );
         }
+        // The car's own wheels: a size per axle, and the single size of older packages.
+        for (manifest, expected) in [
+            (
+                json!([[0.27, 0.33, 0.28, 0.26], [0.26, 0.32, 0.31, 0.3]]),
+                [[0.26f32, 0.33, 0.28, 0.27], [0.3, 0.32, 0.31, 0.26]],
+            ),
+            (json!([0.27, 0.33, 0.28]), [[0.28, 0.33, 0.28, 0.27]; 2]),
+        ] {
+            fit(&mut shared, &name, measurements(&manifest, &Value::Null)?)?;
+            shared.flush();
+            let (_, r) = shared
+                .rows(0x6b510a2, 56)
+                .find(|(_, r)| q(r, 8) == h(&name))
+                .unwrap();
+            for r in shared.array(r, 16, 28).chunks_exact(28) {
+                let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
+                assert_eq!(
+                    [4, 8, 12, 16].map(|k| f32::from_bits(u(r, k))),
+                    expected[axle]
+                );
+            }
+            let (i, r) = shared.model(&name).unwrap();
+            let off = r.as_ptr() as usize - shared.blocks[i].1.as_ptr() as usize;
+            let rims = [392, 396].map(|k| f32::from_bits(u(&shared.blocks[i].1, off + k)));
+            assert_eq!(rims, expected.map(|size| size[3]));
+        }
         assert_eq!(shared.model(&t).unwrap().1, donor);
         checked += 1;
     }
@@ -284,22 +320,62 @@ fn native_fit_round_trips() -> Result<()> {
     Ok(())
 }
 
-/// `front` and `rear` are [rim radius, tyre radius, width].
-fn fit(d: &mut Doc, name: &str, front: [f64; 3], rear: [f64; 3]) -> Result<()> {
-    for [rim, outer, width] in [front, rear] {
-        if !(0. < rim && rim < outer && outer < 5. && 0. < width && width < outer * 2.) {
+#[test]
+fn measurements_hold_one_size_per_axle() -> Result<()> {
+    let axles = [[0.27, 0.33, 0.28, 0.26], [0.26, 0.32, 0.31, 0.3]];
+    assert_eq!(measurements(&json!(axles), &Value::Null)?, axles);
+    let old = json!([0.27, 0.33, 0.28]);
+    assert_eq!(measurements(&old, &Value::Null)?, [[0.27, 0.33, 0.28, 0.28]; 2]);
+    assert_eq!(
+        measurements(&old, &json!([0.26, 0.32, 0.31]))?,
+        [[0.27, 0.33, 0.28, 0.28], [0.26, 0.32, 0.31, 0.31]]
+    );
+    for broken in [json!([0.27, 0.33]), json!([axles[0]]), json!(null)] {
+        assert!(measurements(&broken, &Value::Null).is_err());
+    }
+    Ok(())
+}
+
+/// The car's own rim. Its width sets how deep the rim sits in the tyre.
+#[derive(Clone, Copy)]
+pub(super) struct Rim {
+    radius: f64,
+    width: f64,
+}
+
+/// Rim radius, tyre radius, rim width and tyre width of the front and of the rear wheels.
+pub(super) type Measurements = [[f64; 4]; 2];
+
+/// Reads the sizes from the front rim's entry. Older packages hold three numbers there, with one width for both the rim
+/// and the tyre, and three more in the entry of a rear rim.
+fn measurements(front: &Value, rear: &Value) -> Result<Measurements> {
+    let old = |v: &Value| -> Result<[f64; 4]> {
+        let [radius, outer, width]: [f64; 3] = serde_json::from_value(v.clone())?;
+        Ok([radius, outer, width, width])
+    };
+    if let Ok(axle) = old(front) {
+        return Ok([axle, if rear.is_null() { axle } else { old(rear)? }]);
+    }
+    Ok(serde_json::from_value(front.clone())?)
+}
+
+fn fit(d: &mut Doc, name: &str, axles: Measurements) -> Result<()> {
+    for [radius, outer, width, tyre] in axles {
+        let valid = |width: f64| 0. < width && width < outer * 2.;
+        if !(0. < radius && radius < outer && outer < 5. && valid(width) && valid(tyre)) {
             return Err("Invalid wheel dimensions".into());
         }
     }
-    let axles = [front, rear].map(|[_, outer, width]| [outer, width]);
-    fit_axles(d, name, axles, Some([front[0], rear[0]]))
+    let rims = axles.map(|[radius, _, width, _]| Rim { radius, width });
+    let tyres = axles.map(|[_, outer, _, tyre]| [outer, tyre]);
+    fit_axles(d, name, tyres, Some(rims))
 }
 
 pub(super) fn fit_axles(
     d: &mut Doc,
     name: &str,
     axles: Axles,
-    custom_rim: Option<[f64; 2]>,
+    custom_rims: Option<[Rim; 2]>,
 ) -> Result<()> {
     let (_, row) = d
         .rows(0x6b510a2, 56)
@@ -329,12 +405,18 @@ pub(super) fn fit_axles(
         let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
         let [outer, width] = axles[axle];
         ratios[axle] = outer / rad;
-        let rim = custom_rim.map_or_else(|| f(16) * ratios[axle], |r| r[axle]);
+        let rim = custom_rims.map_or_else(
+            || Rim {
+                radius: f(16) * ratios[axle],
+                width: width * f(12) / w,
+            },
+            |rims| rims[axle],
+        );
         for (k, v) in [
             width,
             outer,
-            width * f(12) / w,
-            rim,
+            rim.width,
+            rim.radius,
             f(20) * width / w,
             f(24) * outer / rad,
         ]
@@ -346,24 +428,29 @@ pub(super) fn fit_axles(
     }
     // Only the shared vehicleinfo has the model with wheelScale fields.
     let Some((i, r)) = d.model(name) else {
-        return if custom_rim.is_none() {
+        return if custom_rims.is_none() {
             Ok(())
         } else {
             Err("No model record".into())
         };
     };
     let off = r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize;
-    for (axle, (k, ratio)) in [392, 396].into_iter().zip(ratios).enumerate() {
+    for (axle, k) in [392, 396].into_iter().enumerate() {
         let b = &mut d.blocks[i].1;
-        let scale = custom_rim
-            .map_or_else(|| f32::from_bits(u(b, off + k)) as f64 * ratio, |r| r[axle]);
+        let scale = custom_rims.map_or_else(
+            || f32::from_bits(u(b, off + k)) as f64 * ratios[axle],
+            |rims| rims[axle].radius,
+        );
         put(b, off + k, (scale as f32).to_bits())
     }
-    // FIX: a whole wheel registers a rim of 0.75 of the tyre. The clone kept the donor share, and the rear axle drew that smaller share.
-    if custom_rim.is_some() {
-        let b = &mut d.blocks[i].1;
-        put(b, off + 408, 0.75f32.to_bits());
-    }
+    Ok(())
+}
+
+/// Registers the rim share of `RIM_STEP`. The rear axle would draw the donor's share, which a new model starts with.
+fn set_rim_share(d: &mut Doc, name: &str) -> Result<()> {
+    let (i, r) = d.model(name).ok_or("No model record")?;
+    let off = r.as_ptr() as usize - d.blocks[i].1.as_ptr() as usize;
+    put(&mut d.blocks[i].1, off + 408, (whole_wheel::RIM_SHARE as f32).to_bits());
     Ok(())
 }
 pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
@@ -385,18 +472,17 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         }
         let pos = (q(&cat, at + 8) - 0x50000000) as usize;
         for r in cat[pos..pos + u(&cat, at + 4) as usize].chunks_exact(72) {
-            if let Some(k) = SLOTS.iter().position(|&s| s == u(r, 12)) {
-                slots.insert(u(r, 8), k);
+            let slot = u(r, 12);
+            if SLOTS.contains(&slot) || AXLE_SLOTS.contains(&slot) {
+                slots.insert(u(r, 8), slot);
             }
         }
     }
-    let measures = manifest["resources"][format!("rim_{name}")].get("measurements");
-    // A car with one wheel for both axles keeps to the first two slots.
-    let whole = !manifest["whole_wheel"].is_null();
-    let independent = !manifest["resources"][format!("rim_{name}_rear")].is_null();
-    let count_parts = if independent { 4 } else { 2 };
+    let stems = stems(name);
+    let measures = manifest["resources"][&stems[0]].get("measurements");
+    let rear_measures = &manifest["resources"][&stems[REAR_RIM]]["measurements"];
     let mut refs = vec![];
-    let mut assigned = vec![0; count_parts];
+    let mut assigned = [None; SLOTS.len()];
     let taken: Vec<u8> = d
         .blocks
         .iter()
@@ -404,14 +490,21 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         .collect();
     let mut used = HashSet::new();
     let mut reference_parts = vec![];
-    for k in 0..count_parts {
-        let kind = ["rim", "tyre"][k % 2];
-        let stem = format!("{kind}_{name}{}", AXLES[k / 2]);
-        let template = manifest["resources"][&stem]["reference"]
-            .as_str()
-            .ok_or("No wheel reference")?;
+    for (k, stem) in stems.iter().enumerate() {
+        let resource = &manifest["resources"][stem];
+        if k >= REAR_RIM && resource.is_null() {
+            continue;
+        }
+        let template = resource["reference"].as_str().ok_or("No wheel reference")?;
+        // A rear rim without a tyre of its own comes from the game's rear layout.
+        let rear_layout = k == REAR_RIM && manifest["resources"][&stems[REAR_TYRE]].is_null();
+        let part_name = if rear_layout {
+            format!("{template}_rear")
+        } else {
+            template.to_string()
+        };
         let [a, b] = layouts
-            .get(template)
+            .get(&part_name)
             .ok_or("Unrecognized wheel reference")?;
         let arch = a.copy(d, &reg)[0];
         let lod = loc(q(&d.blocks[arch].1, 24)).0;
@@ -435,7 +528,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             set(&mut d.blocks[hashes].1, i * 8, h(&id));
         }
         let row = &mut d.blocks[arch].1;
-        set(row, 8, h(&stem));
+        set(row, 8, h(stem));
         for (axis, v) in bounds.into_iter().enumerate() {
             put(
                 row,
@@ -445,7 +538,9 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         }
         let roots = b.copy(d, &cat);
         let (part, comp) = (roots[0], roots[1]);
-        if u(&d.blocks[part].1, 12) != SLOTS[k % 2] {
+        // The rear parts are copies of the front ones, moved to the rear slot.
+        let slot = if rear_layout { SLOTS[k] } else { SLOTS[k % 2] };
+        if u(&d.blocks[part].1, 12) != slot {
             return Err("Mismatched wheel slots".into());
         }
         put(&mut d.blocks[part].1, 12, SLOTS[k]);
@@ -467,9 +562,9 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
                 .ok_or("Wheel ID conflict".into())
         };
         let private = fresh(u(&d.blocks[comp].1, 8))?;
-        let pid = fresh(j(template).wrapping_add(k as u32 / 2))?;
-        assigned[k] = if measures.is_some() {
-            let key = j(&stem);
+        let pid = fresh(j(&part_name).wrapping_add(k as u32 / 2))?;
+        let id = if measures.is_some() {
+            let key = j(stem);
             if slots.contains_key(&key)
                 || !used.insert(key)
                 || memchr::memmem::find(&taken, &key.to_le_bytes()).is_some()
@@ -480,20 +575,21 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         } else {
             pid
         };
+        assigned[k] = Some(id);
         let ids = loc(q(&d.blocks[part].1, 40)).0;
-        put(&mut d.blocks[part].1, 8, assigned[k]);
+        put(&mut d.blocks[part].1, 8, id);
         put(&mut d.blocks[ids].1, 0, private);
         put(&mut d.blocks[comp].1, 8, private);
-        let reference = native || reference_drawable(&manifest["resources"][&stem])?;
+        let reference = native || reference_drawable(resource)?;
         if reference && !native {
             reference_parts.push(stem.clone());
         }
-        bind_drawable(&mut d.blocks[comp].1, template, &stem, reference)?;
-        if let Some(other) = other_drawable(&manifest["resources"][&stem], k % 2 == 1 && reference)? {
-            set(&mut d.blocks[comp].1, 32, h(other));
-        }
+        bind_drawable(&mut d.blocks[comp].1, template, stem, reference)?;
         refs.extend([arch as u64, comp as u64, part as u64])
     }
+    let [Some(rim), Some(tyre), rear @ ..] = assigned else {
+        return Err("Missing wheel part".into());
+    };
     let (gb, g) = d
         .rows(0x78814510, 208)
         .find(|(_, r)| q(r, 24) == h(name))
@@ -506,6 +602,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         return Err("Own wheel sizes need measured wheels".into());
     }
     let steps = if own_size { size_steps() } else { HashSet::new() };
+    let rim_step = manifest["rim_step"] == true;
     let mut dropped = 0;
     let mut count = 0;
     for (t, size, offset) in [(0x51019114, 144, 16), (0xfc1c7000, 240, 12)] {
@@ -525,35 +622,28 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
                 let mut ids = d.ids(&row, 32);
                 let listed = ids.len();
                 ids.retain(|id| !steps.contains(id));
-                dropped += listed - ids.len();
-                let mut seen = vec![0; count_parts];
-                // Without a rear wheel of its own, a car keeps the donor's rear entries. A whole wheel would
-                // then roll on one stock axle, so they go.
-                ids.retain(|id| !whole || slots.get(id).is_none_or(|&k| k < count_parts));
-                for id in &mut ids {
-                    if let Some(&k) = slots.get(id).filter(|&&k| k < count_parts) {
-                        *id = assigned[k];
-                        seen[k] += 1
+                let removed = listed - ids.len();
+                dropped += removed;
+                match own_wheels(&ids, &slots, [rim, tyre], rear, measures.is_some())? {
+                    Some(own) => {
+                        ids = own;
+                        ids.extend(rim_step.then(|| j(RIM_STEP)));
+                        count += 1;
                     }
-                }
-                let paired = complete_set(&mut ids, &seen, &assigned, measures.is_some())?;
-                if (whole || manifest["rim_step"] == true) && paired {
-                    ids.push(j(RIM_STEP));
-                }
-                if !paired && ids.len() == listed {
-                    continue;
+                    None if removed == 0 => continue,
+                    None => {}
                 }
                 d.replace(&mut row, 32, 0x4a, 4, 4, &pack(ids));
-                count += usize::from(paired);
             } else if measures.is_some() {
                 let mut groups: Vec<u8> = d
                     .array(&row, 48, 64)
                     .chunks_exact(64)
-                    .filter(|g| !SLOTS[..if whole { 4 } else { 2 }].contains(&u(g, 0)))
+                    .filter(|g| !SLOTS.contains(&u(g, 0)) && !AXLE_SLOTS.contains(&u(g, 0)))
                     .flatten()
                     .copied()
                     .collect();
-                for (slot, id) in SLOTS.into_iter().zip(assigned.iter().copied()) {
+                for (slot, id) in SLOTS.into_iter().zip(assigned) {
+                    let Some(id) = id else { continue };
                     let mut choice = [0; 64];
                     put(&mut choice, 0, slot);
                     d.replace(
@@ -573,31 +663,26 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             }
             d.blocks[bi].1[pos..pos + size].copy_from_slice(&row)
         }
-        if size == 144 && measures.is_some() {
+        if let (144, Some(measures)) = (size, measures) {
             let mut ids = d.ids(&group, 40);
-            ids.extend(assigned.iter().copied());
+            ids.extend(assigned.into_iter().flatten());
             d.replace(&mut group, 40, 0x4a, 4, 4, &pack(ids));
             d.blocks[gb].1[go..go + 208].copy_from_slice(&group);
-            let front = serde_json::from_value(measures.unwrap().clone())?;
-            let rear = match manifest["resources"][format!("rim_{name}_rear")].get("measurements") {
-                Some(m) => serde_json::from_value(m.clone())?,
-                None => front,
-            };
-            fit(d, name, front, rear)?
+            fit(d, name, measurements(measures, rear_measures)?)?;
+            if rim_step {
+                set_rim_share(d, name)?
+            }
         }
     }
     if count == 0 {
         return Err("Missing wheel profiles".into());
     }
     d.root(&refs);
-    let mut report =
-        json!({"parts":{"rim":assigned[0],"tyre":assigned[1]},"refs":refs,"measurements":measures});
-    if independent {
-        report["parts"]["rim_rear"] = json!(assigned[2]);
-        report["parts"]["tyre_rear"] = json!(assigned[3]);
-    }
-    if whole {
-        report["whole_wheel"] = json!(true);
+    let mut report = json!({"parts":{"rim":rim,"tyre":tyre},"refs":refs,"measurements":measures});
+    for (key, id) in ["rear_rim", "rear_tyre"].into_iter().zip(rear) {
+        if let Some(id) = id {
+            report["parts"][key] = json!(id);
+        }
     }
     if native {
         report["use_reference_drawables"] = json!(true);
@@ -609,24 +694,6 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         report["reference_drawable_parts"] = json!(reference_parts);
     }
     Ok(report)
-}
-
-/// The native tyre to draw instead of the template's, if the manifest names one.
-fn other_drawable(resource: &Value, native_tyre: bool) -> Result<Option<&str>> {
-    match resource.get(DRAWABLE) {
-        None => Ok(None),
-        Some(name) if native_tyre && name == LOW_PROFILE_DRAWABLE => Ok(Some(LOW_PROFILE_DRAWABLE)),
-        Some(_) => Err("Unrecognized wheel drawable".into()),
-    }
-}
-
-#[test]
-fn only_a_native_tyre_can_be_the_low_profile_one() {
-    let named = json!({ DRAWABLE: LOW_PROFILE_DRAWABLE });
-    assert_eq!(other_drawable(&named, true).unwrap(), Some(LOW_PROFILE_DRAWABLE));
-    assert_eq!(other_drawable(&json!({}), true).unwrap(), None);
-    assert!(other_drawable(&named, false).is_err());
-    assert!(other_drawable(&json!({ DRAWABLE: "tyre_unknown" }), true).is_err());
 }
 
 /// A part's `use_reference_drawable` switch (absent means the generated drawable).
@@ -644,22 +711,72 @@ fn reference_drawable_is_opt_in_per_part() {
     assert!(reference_drawable(&json!({"use_reference_drawable": "yes"})).is_err());
 }
 
-// Measured wheels replace the group choices. Some native profiles list
-// only some of the slots even when the group supplies all of them.
-fn complete_set(
+// Measured pairs replace both group choices. Some native profiles list
+// only one slot even when the group supplies both.
+/// Puts the car's own wheels in place of the stock ones in a list of parts. The donor's parts for a single axle go too,
+/// because the game would draw them instead. `None` leaves a list without wheels alone.
+fn own_wheels(
+    ids: &[u32],
+    slots: &HashMap<u32, u32>,
+    pair: [u32; 2],
+    rear: [Option<u32>; 2],
+    measured: bool,
+) -> Result<Option<Vec<u32>>> {
+    let mut seen = [0; 2];
+    let mut out = vec![];
+    for &id in ids {
+        match slots.get(&id) {
+            None => out.push(id),
+            Some(slot) => {
+                if let Some(k) = SLOTS[..pair.len()].iter().position(|s| s == slot) {
+                    out.push(pair[k]);
+                    seen[k] += 1;
+                }
+            }
+        }
+    }
+    if !complete_pair(&mut out, seen, pair, measured)? {
+        return Ok(None);
+    }
+    out.extend(rear.into_iter().flatten());
+    Ok(Some(out))
+}
+
+#[test]
+fn own_wheels_replace_every_stock_wheel() -> Result<()> {
+    // Stock parts: rim 1, tyre 2, rear rim 3, rear tyre 4 and front rim 5. Part 9 is not a wheel.
+    let slots = [
+        (1, SLOTS[0]),
+        (2, SLOTS[1]),
+        (3, SLOTS[2]),
+        (4, SLOTS[3]),
+        (5, AXLE_SLOTS[0]),
+    ]
+    .into();
+    let own = |ids: &[u32], rear| own_wheels(ids, &slots, [11, 12], rear, true);
+    let (none, rim, both) = ([None; 2], [Some(13), None], [Some(13), Some(14)]);
+    assert_eq!(own(&[1, 9, 2], none)?, Some(vec![11, 9, 12]));
+    assert_eq!(own(&[3, 1, 9, 2, 4, 5], none)?, Some(vec![11, 9, 12]));
+    assert_eq!(own(&[3, 1, 9, 2, 4], rim)?, Some(vec![11, 9, 12, 13]));
+    assert_eq!(own(&[3, 1, 9, 2, 4], both)?, Some(vec![11, 9, 12, 13, 14]));
+    assert_eq!(own(&[2, 9], rim)?, Some(vec![12, 9, 11, 13]));
+    assert_eq!(own(&[9], both)?, None);
+    Ok(())
+}
+
+fn complete_pair(
     ids: &mut Vec<u32>,
-    seen: &[usize],
-    assigned: &[u32],
+    seen: [usize; 2],
+    assigned: [u32; 2],
     measured: bool,
 ) -> Result<bool> {
-    if seen.iter().all(|&n| n == 0) {
-        return Ok(false);
+    match seen {
+        [0, 0] => return Ok(false),
+        [1, 1] => {}
+        [1, 0] if measured => ids.push(assigned[1]),
+        [0, 1] if measured => ids.push(assigned[0]),
+        _ => return Err("Ambiguous wheel pair".into()),
     }
-    if seen.iter().any(|&n| n > 1) || (!measured && seen.contains(&0)) {
-        return Err("Ambiguous wheel pair".into());
-    }
-    let missing = seen.iter().zip(assigned).filter(|(&n, _)| n == 0);
-    ids.extend(missing.map(|(_, &id)| id));
     Ok(true)
 }
 
@@ -684,14 +801,10 @@ fn size_steps_cover_rim_tyre_and_width_but_not_stance() {
 fn measured_wheels_complete_only_partial_profiles() {
     for (seen, first, missing) in [([1, 0], 7, 8), ([0, 1], 8, 7)] {
         let mut ids = vec![first];
-        assert!(complete_set(&mut ids, &seen, &[7, 8], false).is_err());
-        assert!(complete_set(&mut ids, &seen, &[7, 8], true).unwrap());
+        assert!(complete_pair(&mut ids, seen, [7, 8], false).is_err());
+        assert!(complete_pair(&mut ids, seen, [7, 8], true).unwrap());
         assert_eq!(ids, [first, missing]);
     }
-    assert!(!complete_set(&mut vec![], &[0, 0], &[7, 8], true).unwrap());
-    assert!(complete_set(&mut vec![], &[2, 1], &[7, 8], true).is_err());
-    // A donor that never had a rear wheel of its own gets both rear slots.
-    let mut ids = vec![7, 8];
-    assert!(complete_set(&mut ids, &[1, 1, 0, 0], &[7, 8, 9, 10], true).unwrap());
-    assert_eq!(ids, [7, 8, 9, 10]);
+    assert!(!complete_pair(&mut vec![], [0, 0], [7, 8], true).unwrap());
+    assert!(complete_pair(&mut vec![], [2, 1], [7, 8], true).is_err());
 }

@@ -502,6 +502,8 @@ pub fn build(
     };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
+    options.shells = rageconv::convert::shell::find_shells(source, base)
+        .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
@@ -513,6 +515,23 @@ pub fn build(
     options.high_beams = lights::high_beams(&front, |name| rig.contains_key(name));
     if rig.contains_key("interiorlight") && rig.contains_key("interiorlight_glass") {
         options.cabin_light = cabin;
+    }
+    let marine = d.group.starts_with("boats_");
+    let own_wheels = wheels::CUSTOM_WHEELS
+        && wheels::choice(source)? == wheels::Wheels::Own
+        && !marine
+        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
+    // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
+    let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
+    let assembly = own_wheels
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures))
+        .flatten();
+    if car {
+        // The car's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
+        options.tyres = Some(match &assembly {
+            Some(own) => rageconv::convert::wheels::TyreFit { widths: Some(own.tyre_widths), scale: wheels::width_scale() },
+            None => rageconv::convert::wheels::TyreFit { widths: None, scale },
+        });
     }
     let status = rageconv::convert::pipeline::convert_with_movers(&options, movers)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
@@ -600,7 +619,7 @@ pub fn build(
             }
             // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
             if car {
-                axles = wheels::dimensions(&report);
+                axles = wheels::dimensions(&report, scale);
             }
         }
         collision[&stem] = report["collision_audit"].clone();
@@ -643,7 +662,6 @@ pub fn build(
     let cpu = identity(vi, d, &t, name)?;
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
-    let marine = d.group.starts_with("boats_");
     // Plane donors span both flyers and military. Keep the selected airframe
     // and only override its handling when the import supplies both modes.
     if plane {
@@ -699,12 +717,8 @@ pub fn build(
         digest(delta.as_bytes())
     );
     fs::write(folder.join("rvr-package.ini"), ini)?;
-    if wheels::CUSTOM_WHEELS
-        && wheels::choice(source)? == wheels::Wheels::Own
-        && !marine
-        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military")
-    {
-        assemblies::write(vi, source, name, &textures, &folder, axles)?
+    if let Some(assembly) = assembly {
+        assembly.write(&folder)?
     }
     Ok(folder)
 }

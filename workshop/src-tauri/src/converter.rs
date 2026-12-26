@@ -18,6 +18,11 @@ pub(super) fn binary() -> PathBuf {
     }
 }
 
+pub(super) fn audio_available(dir: &Path) -> bool {
+    dir.join("references/1.0.2.1/engine-bank.dat").is_file()
+        && super::references::game(dir).is_some_and(|g| g.join("audio.rpf").is_file())
+}
+
 pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: Option<&super::TuneSettings>) -> Result<Command> {
     let game = super::references::game(dir).ok_or("Choose the GTA VI game folder in Settings.")?;
     let vi = dir.join("references/1.0.2.1");
@@ -36,6 +41,10 @@ pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: O
     };
     super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"))?;
     let mut cmd = Command::new(binary());
+    cmd.env_remove("RAGECONV_AUDIO_ARCHIVE");
+    if audio_available(dir) {
+        cmd.env("RAGECONV_AUDIO_ARCHIVE", game.join("audio.rpf"));
+    }
     cmd.current_dir(project())
         .env("RAGECONV_ROOT", project())
         .arg("workshop")

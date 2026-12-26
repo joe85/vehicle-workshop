@@ -10,9 +10,31 @@ use std::{
 
 #[path = "../../../shared/vehicle_limit.rs"]
 pub mod vehicle_limit;
+#[path = "../../../shared/vehicle_labels.rs"]
+mod vehicle_labels;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
-pub const DARNER_EXE: &str = "darner.exe";
+const RUNNERS: &[&str] = &["vodka.exe", SUSPECT_EXE, "darner.exe"];
+const LARP_RUNNERS: &[&str] = &["larp.exe", "larp-znver5.exe"];
+
+pub(super) fn valid_runner(folder: &Path) -> bool {
+    folder.is_absolute()
+        && RUNNERS.iter().chain(LARP_RUNNERS).any(|exe| folder.join(exe).is_file())
+}
+
+// LarpMoreBetter has a separate launcher. VISE and its stream live beside the game runtime.
+pub(super) fn runner_folder(folder: &Path) -> Option<PathBuf> {
+    if !folder.is_absolute() {
+        return None;
+    }
+    if folder.join("larp-launcher.exe").is_file() {
+        let bin = folder.join("bin");
+        if LARP_RUNNERS.iter().any(|exe| bin.join(exe).is_file()) {
+            return Some(bin);
+        }
+    }
+    valid_runner(folder).then(|| folder.to_owned())
+}
 
 fn invalid(msg: &str) -> Error {
     Error::new(ErrorKind::InvalidData, msg)
@@ -77,6 +99,9 @@ fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
         return Err(invalid("VODKA runner missing."));
     }
     let runner = exe.parent().ok_or_else(|| invalid("Invalid runner path"))?;
+    if exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("larp-launcher.exe")) {
+        return runner_folder(runner).ok_or_else(|| invalid("LarpMoreBetter runtime missing."));
+    }
     Ok(runner.to_owned())
 }
 pub fn vehicles(runner: &Path) -> io::Result<PathBuf> {
@@ -162,6 +187,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     }
     copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
+    if info.get("native_engine_files").is_some() {
+        return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+    }
     let names = info["addons"]
         .as_array()
         .filter(|a| !a.is_empty())
@@ -207,6 +235,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             "rvr-vtol.txt",
             "rvr-weapon.txt",
             "rvr-wheels.txt",
+            "rvr-identifier.json",
         ] {
             if dir.join(f).try_exists()? {
                 copy_file(&dir.join(f), &out.join(f))?;
@@ -262,11 +291,15 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 return Err(invalid("Incomplete package"));
             }
         }
-        for prefix in ["rim", "tyre"] {
+        // The converter's names for a car's own wheels (`stems` in its package/wheels.rs).
+        for stem in [
+            format!("rim_{name}"),
+            format!("tyre_{name}"),
+            format!("rim_{name}_rear"),
+            format!("tyre_{name}_rear"),
+        ] {
             for suffix in ["", "_mid", "_hi"] {
-                let file = rel
-                    .join("addon")
-                    .join(format!("{prefix}_{name}{suffix}.zdr"));
+                let file = rel.join("addon").join(format!("{stem}{suffix}.zdr"));
                 if src.join(&file).try_exists()? {
                     if mods.join(&file).to_string_lossy().len() > 250 {
                         return Err(invalid("VISE path too long"));
@@ -312,8 +345,7 @@ pub fn install(src: &Path, root: &Path) -> io::Result<usize> {
 }
 #[cfg(any(windows, test))]
 fn runner_process(name: &str) -> bool {
-    ["vodka.exe", SUSPECT_EXE, DARNER_EXE]
-        .iter()
+    RUNNERS.iter().chain(LARP_RUNNERS)
         .any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
@@ -353,23 +385,38 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     let tmp = temp.path();
     let n = stage(src, tmp, mods)?;
     let mut paths = Vec::new();
+    if let Some(labels) = json(&tmp.join(REPORT))?.get("vehicle_labels") {
+        let labels = serde_json::from_value(labels.clone()).map_err(|_| invalid("Invalid vehicle labels"))?;
+        let text = vehicle_labels::script(&labels).map_err(invalid)?;
+        let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
+        mkdir(&scripts)?;
+        let dest = scripts.join(vehicle_labels::SCRIPT);
+        if dest.try_exists()? {
+            return Err(invalid("An identifier script already exists in VISE."));
+        }
+        // Keep the actual destination outside mods. Roll it back if the
+        // subsequent stream or handling publication fails.
+        fs::write(tmp.join(vehicle_labels::SCRIPT), text)?;
+        paths.push((tmp.join(vehicle_labels::SCRIPT), dest));
+    }
     if tmp.join(HANDLING).is_file() {
         mkdir(&mods.join("platform"))?;
         mkdir(&mods.join("platform/data"))?;
         if mods.join(HANDLING).try_exists()? {
             return Err(invalid("Existing handling file found."));
         }
-        paths.push(PathBuf::from(HANDLING));
+        paths.push((tmp.join(HANDLING), mods.join(HANDLING)));
     }
     for e in fs::read_dir(tmp.join("stream/vehicles"))? {
-        paths.push(Path::new("stream/vehicles").join(e?.file_name()))
+        let rel = Path::new("stream/vehicles").join(e?.file_name());
+        paths.push((tmp.join(&rel), mods.join(rel)));
     }
-    paths.push(PathBuf::from("stream/rvr_generated"));
+    paths.push((tmp.join("stream/rvr_generated"), mods.join("stream/rvr_generated")));
     empty(stream)?;
-    for (i, rel) in paths.iter().enumerate() {
-        if let Err(e) = fs::rename(tmp.join(rel), mods.join(rel)) {
-            for prev in paths[..i].iter().rev() {
-                fs::rename(mods.join(prev), tmp.join(prev))?
+    for (i, (src, dst)) in paths.iter().enumerate() {
+        if let Err(e) = fs::rename(src, dst) {
+            for (prev, published) in paths[..i].iter().rev() {
+                fs::rename(published, prev)?
             }
             return Err(e);
         }
@@ -423,11 +470,13 @@ mod tests {
 
     #[test]
     fn only_game_runners_block_installation() {
-        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe"] {
+        for name in ["vodka.exe", "VODKA.EXE", "VIctory-Suspect.exe", "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE"] {
             assert!(runner_process(name), "{name}");
         }
         for name in [
             "vodka-launcher.exe",
+            "larp-launcher.exe",
+            "larp-helper.exe",
             "VIctory-Suspect-Launcher.exe",
             "victory-suspect-helper.exe",
         ] {
@@ -493,6 +542,12 @@ mod tests {
             ini.push_str(&format!("demo{suffix}={sum}\n"));
         }
         fs::write(model.join("rvr-package.ini"), ini).unwrap();
+        let wheels = ["rim_demo", "tyre_demo", "rim_demo_rear", "tyre_demo_rear"]
+            .into_iter()
+            .flat_map(|stem| ["", "_mid", "_hi"].map(|suffix| format!("addon/{stem}{suffix}.zdr")));
+        for file in wheels.clone() {
+            fs::write(model.join(file), b"wheel").unwrap();
+        }
         fs::write(model.join("addon/demo.zft"), b"bad").unwrap();
         assert!(publish(&src, &root)
             .unwrap_err()
@@ -509,6 +564,9 @@ mod tests {
             assert_eq!(fs::read(temp.path().join("runner/mods").join(file)).unwrap(), b"demo");
         }
         assert!(root.join("demo/addon/demo.zft").is_file());
+        for file in wheels {
+            assert!(root.join("demo").join(&file).is_file(), "{file}");
+        }
         assert!(root
             .parent()
             .unwrap()

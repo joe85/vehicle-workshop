@@ -1,4 +1,25 @@
 {
+  "audio": {
+    "tab": "Audio",
+    "title": "Engine sound clips",
+    "source": "Original recordings before in-game mixing",
+    "loading": "Reading sound clips…",
+    "empty": "No custom engine recordings",
+    "donor": "This import uses donor audio. If the original archive includes sound files, reimport it to add them.",
+    "unsupported": "No playable clips in this bank",
+    "format": "Preview supports mono PCM engine and exhaust recordings.",
+    "previewOnly": "Preview only. Installation needs all six compatible clips and a registered game audio bank.",
+    "engine": "Engine",
+    "exhaust": "Exhaust",
+    "idle": "Idle",
+    "accel": "Acceleration",
+    "decel": "Deceleration",
+    "play": "Play",
+    "pause": "Pause",
+    "volume": "Preview volume",
+    "seek": "Seek",
+    "loop": "Loop"
+  },
   "common": {
     "cancel": "Cancel",
     "close": "Close",
@@ -158,6 +179,7 @@
       "Install": "Install",
       "Handling": "Handling",
       "Handling and design": "Handling and design",
+      "Apply design": "Apply design",
       "Apply plate": "Apply plate",
       "Restore plates": "Restore plates"
     },
@@ -610,11 +632,11 @@
       "title": "Welcome to Vehicle Workshop",
       "subtitle": "Get ready to bring your vehicles into GTA VI.",
       "checking": "Checking your installation…",
-      "runnerName": "VODKA, VIctory Suspect or Darner",
+      "runnerName": "VODKA, VIctory Suspect, Darner or LarpMoreBetter",
       "selected": "Selected",
       "detected": "Detected",
       "folderNeeded": "Folder needed",
-      "locatePrompt": "Choose the installation folder containing vodka.exe, victory-suspect.exe or darner.exe.",
+      "locatePrompt": "Choose the folder containing vodka.exe, victory-suspect.exe or darner.exe. For LarpMoreBetter, choose the launcher folder or its bin subfolder.",
       "choosingFolder": "Choosing folder…",
       "changeFolder": "Change folder",
       "locateRunner": "Locate runner",
@@ -648,11 +670,22 @@
       "skipForNow": "Skip for now"
     }
   },
+  "identifier": {
+    "title": "Car Identifier",
+    "categories": "Design categories",
+    "make": "Make",
+    "model": "Model",
+    "donor": "Donor default",
+    "hint": "Click either line to edit the in-game name. Leave a line blank to use the donor’s text.",
+    "reset": "Reset edits",
+    "restore": "Restore imported names",
+    "invalid": "Use printable text up to 255 UTF-8 bytes per line.",
+    "check": "Check car identifier"
+  },
   "plate": {
     "title": "License plate",
     "texas": "Texas",
     "blank": "Blank",
-    "none": "No plate",
     "alt": "Reviewed license plate",
     "restore": "Restore game plates",
     "undo": "Undo restore",
@@ -686,5 +719,19 @@
     "galleryRetry": "Retry gallery",
     "galleryError": "Gallery render failed. {{error}}",
     "galleryUpdated": "Vehicle updated. Gallery render failed. {{error}}"
+  },
+  "bulk": {
+    "select": "Select vehicles · {{list}}",
+    "exit": "Exit selection (Esc)",
+    "selectAll": "Select all",
+    "count": "{{count}} selected",
+    "install": "Install ({{count}})",
+    "delete": "Delete ({{count}})",
+    "limit": "Not enough free vehicle slots. Slots available: {{free}}. Select fewer vehicles.",
+    "deleteTitle": "Delete selected vehicles ({{count}})?",
+    "deleteRisk": "Did you register any of these in-game? Deleting a registered vehicle can corrupt your save and prevent it from loading. Choose Cancel if you registered one or you’re unsure.",
+    "deleteDescription": "Installed vehicles are uninstalled first. Imported files, previews, converted packages and saved names are permanently removed. Your original archives stay untouched.",
+    "progress": "Deleting {{current}} of {{total}}: {{title}}",
+    "failed": "Could not delete {{count}}. {{details}}"
   }
 }

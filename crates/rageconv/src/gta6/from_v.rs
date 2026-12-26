@@ -416,6 +416,7 @@ pub struct PrepareOptions {
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
+    pub tyres: Option<crate::convert::wheels::TyreFit>,
     pub motorcycle: bool,
     pub door_hinges: bool,
     pub recover_physics: bool,
@@ -445,6 +446,8 @@ pub struct PrepareOptions {
     pub finish_namespace: Option<String>,
     pub preserve_skin: bool,
     pub alpha_badges: bool,
+    /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
+    pub extra_shader_records: Vec<crate::materials::shadergroup::ShaderRecord>,
 }
 
 /// `rgb / 255` to linear (sRGB EOTF), as numpy computes it.
@@ -808,7 +811,10 @@ struct Rigged<'a> {
 impl<'a> Rigged<'a> {
     fn new(source: &'a Fragment, report: &mut ConversionReport, o: &PrepareOptions) -> Result<Self, String> {
         let mut body = Cow::Borrowed(source);
-        if let Some(quartered) = super::window_collision::quarter_windows(source) {
+        if let Some(rooted) = super::recovery::chassis::under_chassis(source, report) {
+            body = Cow::Owned(rooted);
+        }
+        if let Some(quartered) = super::window_collision::quarter_windows(&body) {
             report.add("approximation", SUB, "Added paired fixed quarter glass collision and damage children");
             body = Cow::Owned(quartered);
         }
@@ -1087,6 +1093,9 @@ pub(crate) fn prepare_level(
             windowed = crate::gta6::window_collision::window_collisions(src0, report)?;
             if o.recover_physics && !o.tank {
                 super::recovery::align_crossed_wheels(&mut windowed, &sk5, report)?;
+            }
+            if let Some(fit) = o.tyres {
+                super::recovery::fit_tyres(&mut windowed, &sk5, fit, report);
             }
             if o.door_hinges && !o.tank {
                 super::recovery::hinges(&mut windowed, &sk5, report)?;
@@ -1422,11 +1431,14 @@ pub fn materials_and_geometry(
     let nb = bones.len() as i64;
     // ---- materials
     let names = crate::materials::database::load_names()?;
-    let sg = crate::materials::shadergroup::gta5_fragment_shader_group(
+    let mut sg = crate::materials::shadergroup::gta5_fragment_shader_group(
         &g5.rsc.r#virtual,
         &g5.rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
+    // Attached shells keep their parsed shaders in `d5.shaders` after the base entries; the raw
+    // records must follow in the same order for `index` to address both lists alike.
+    sg.shaders.extend(o.extra_shader_records.iter().cloned());
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
     let mut livery_uv = HashSet::new();
@@ -1770,11 +1782,6 @@ pub fn materials_and_geometry(
         {
             extras.set("missing_generic_glass", true);
         }
-        if mat.schema.name.as_deref() == Some("standard_vehicle_glass")
-            && plan.actions.iter().any(|a| a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex"))
-        {
-            extras.set("game_glass", true);
-        }
         let chrome_base = plan.v_shader == "vehicle_mesh" && plan.actions.iter().any(|a| {
             a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
@@ -2111,39 +2118,6 @@ fn grouping_keeps_equal_bucket_order() {
     let mut geos = [0, 1, 2, 3, 4, 5].map(|shader_index| Geometry { shader_index, ..Default::default() });
     group_draw_buckets(&mut geos, &shaders);
     assert_eq!(geos.map(|g| g.shader_index), [2, 5, 0, 4, 3, 1]);
-}
-
-/// A see-through spot of GTA VI's own glass texture (F42BEB6F610978AF, 64 x 512). Only its top quarter has clear parts;
-/// everything below is solid near-black.
-const CLEAR_GLASS: [f32; 2] = [0.234, 0.042];
-
-/// Glass that names GTA V's shared window texture gets the game's own, which is laid out differently. The source's
-/// coordinates then land on its black part and the pane turns into a black sheet, so every vertex goes to a clear spot.
-fn clear_glass_uv(v: &mut VertexData) -> usize {
-    let n = v.count();
-    let uv = Some(NdArray::from_f32(vec![n, 2], &CLEAR_GLASS.repeat(n)));
-    match v.uvs.first_mut() {
-        Some(first) => *first = uv,
-        None => v.uvs.push(uv),
-    }
-    n
-}
-
-#[test]
-fn panes_with_the_games_glass_texture_are_see_through() {
-    // Side windows of a car that uses GTA V's shared texture: the bottom of the game's, which is black.
-    let mut v = VertexData {
-        positions: NdArray::from_f32(vec![3, 3], &[0.; 9]),
-        uvs: vec![Some(NdArray::from_f32(vec![3, 2], &[0.255, 0.848, 0.48, 0.99, 0.3, 0.9])), None],
-        ..Default::default()
-    };
-    assert_eq!(clear_glass_uv(&mut v), 3);
-    let uv = v.uvs[0].as_ref().unwrap().to_f32();
-    assert!(uv.chunks_exact(2).all(|p| p == CLEAR_GLASS) && uv[1] < 0.25);
-    assert!(v.uvs[1].is_none());
-    let mut bare = VertexData { positions: NdArray::from_f32(vec![1, 3], &[0.; 3]), ..Default::default() };
-    clear_glass_uv(&mut bare);
-    assert_eq!(bare.uvs.len(), 1);
 }
 
 // Pane and lamp vertices can share a shader and even a draw. Restore

@@ -3,7 +3,11 @@ mod donors;
 mod handling;
 mod transport;
 mod identity;
+mod identifier;
+#[path = "../../../../shared/vehicle_labels.rs"]
+mod vehicle_labels;
 mod install;
+mod native_audio;
 pub(crate) mod plate;
 mod lights;
 mod vehicle;
@@ -80,7 +84,20 @@ fn register(
     doc.registry(d, name, &fs::read(vi.join(&d.registry))?, lamps)
 }
 pub fn run(args: &[String]) -> Result<()> {
+    if let [action, path, rest @ ..] = args {
+        if action == "audio" && rest.len() <= 1 {
+            return native_audio::preview(Path::new(path), rest.first().map(String::as_str));
+        }
+    }
     if let [action, path] = args {
+        if action == "identifier" {
+            let src = Path::new(path);
+            install::plain(src)?;
+            let original = identifier::Identifier::original(src);
+            let saved = identifier::Identifier::load(&src.join(identifier::FILE))?;
+            println!("{}", json!({"original":original,"saved":saved.as_ref().unwrap_or(&original)}));
+            return Ok(());
+        }
         if action == "plate-support" {
             let source = Path::new(path);
             install::plain(source)?;
@@ -98,6 +115,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let vi = Path::new(vi);
     let layouts = donors::all();
+    let mut identifier = None;
     let mut plate = None;
     let mut tune = None;
     let mut args = extra.iter();
@@ -111,6 +129,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 handling::tuning::validate(&values.values)?;
                 tune = Some(values);
             }
+            "--identifier" if identifier.is_none() => {
+                let raw = args.next().ok_or("Missing car identifier")?;
+                identifier = Some(identifier::Identifier::parse(raw.as_bytes())?);
+            }
             "--plate" if plate.is_none() => {
                 let path = args.next().ok_or("Missing plate path")?;
                 let design = plate::load(Path::new(path))?.ok_or("Missing plate design")?;
@@ -120,7 +142,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref())
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref())
 }
 #[cfg(test)]
 mod tests {
@@ -203,6 +225,6 @@ mod tests {
         Ok(())
     }
 }
-pub(crate) mod assemblies;
+mod assemblies;
 mod rim_paint;
-pub(crate) mod whole_wheel;
+mod whole_wheel;
