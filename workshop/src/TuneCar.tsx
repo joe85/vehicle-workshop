@@ -73,14 +73,17 @@ function original(p:Profile):Tune{
 }
 
 export function TuneCar({name,visible,opponents,installed,handlingSupported=true,busy,stage,queued,apply}:Props){
+  const [handlingUnavailable,setHandlingUnavailable]=useState(false)
+  const canTuneHandling=handlingSupported&&!handlingUnavailable
   const [section,setSection]=useState<"handling"|"design"|"mods"|"audio">(handlingSupported?"handling":"design")
   const [showId,setShowId]=useState(false)
   const identifier=useIdentifier(name,busy,queued?.identifier)
   const [review,setReview]=useState(!!queued)
-  const mods=useMods(name,busy,handlingSupported,visible&&section==="mods"&&!review,queued?.mods,queued?.wheels)
+  const mods=useMods(name,busy,canTuneHandling,visible&&section==="mods"&&!review,queued?.mods,queued?.wheels)
   useEffect(()=>{
-    if(!handlingSupported&&mods.available)setSection(prev=>prev==="design"&&!queued?.plate&&!queued?.identifier?"mods":prev)
-  },[handlingSupported,mods.available])
+    if(!canTuneHandling&&mods.available)setSection(prev=>(prev==="handling"||(prev==="design"&&!queued?.plate&&!queued?.identifier))?"mods":prev)
+    else if(!canTuneHandling)setSection(prev=>prev==="handling"?"design":prev)
+  },[canTuneHandling,mods.available])
   const plate=usePlateEditor(name,busy,queued?.restorePlates?null:queued?.plate)
   const [texture,setTexture]=useState<PlateChange>()
   const [renderError,setRenderError]=useState("")
@@ -128,7 +131,16 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
       setRatioDraft(savedRatios(p.donors[selected??p.recommended].transmission,values))
       setDraft(Object.fromEntries(Object.entries(values).filter(([k])=>p.fields.some(f=>f.key===k)).map(([k,v])=>[k,String(v)])))
       setSaved(p)
-    }).catch(e=>{if(active)setError(String(e))})
+    }).catch(e=>{
+      if(!active)return
+      const msg=String(e)
+      if(msg.includes("supported handling profile")){
+        setHandlingUnavailable(true)
+        setError("")
+      }else{
+        setError(msg)
+      }
+    })
     return ()=>{active=false}
   },[name])
   const fields=profile?.fields??[]
@@ -189,7 +201,7 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
   const modding=section==="mods"
   return <div className="tune">
     {!review&&<div className="tuneNav tuneSections" role="group" aria-label={t("tune.sections")}>
-      {handlingSupported&&<button aria-pressed={section==="handling"} onClick={()=>setSection("handling")}><SlidersHorizontal size={18}/>{t("tune.handling")}{!!handlingCount&&<i/>}</button>}
+      {canTuneHandling&&<button aria-pressed={section==="handling"} onClick={()=>setSection("handling")}><SlidersHorizontal size={18}/>{t("tune.handling")}{!!handlingCount&&<i/>}</button>}
       <button aria-pressed={design} onClick={()=>setSection("design")}><Palette size={18}/>{t("tune.design")}{(plate.dirty||identifier.dirty)&&<i/>}</button>
       {mods.available&&<button aria-pressed={modding} onClick={()=>setSection("mods")}><Wrench size={18}/>{t("mods.title")}{mods.dirty&&<i/>}</button>}
       <button aria-pressed={section==="audio"} onClick={()=>setSection("audio")}><AudioLines size={18}/>{t("audio.tab")}</button>
