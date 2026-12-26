@@ -303,6 +303,13 @@
       "reset": "Reset to 100%",
       "saveFailed": "Workshop could not save your wheel width preference."
     },
+    "modRenderThreads": {
+      "title": "Mod preview render threads",
+      "description": "Maximum number of worker threads (1–16) used when rendering standalone modification thumbnails.",
+      "ariaLabel": "Mod preview render threads",
+      "reset": "Reset to 4",
+      "saveFailed": "Workshop could not save your render thread preference."
+    },
     "viseFolder": {
       "title": "VISE vehicles folder",
       "usingManual": "Using the selected runner folder.",
@@ -553,6 +560,8 @@
     "categories": "Mod categories",
     "stock": "Stock",
     "stockHelp": "Keep the factory original part",
+    "none": "None",
+    "noneHelp": "Disable livery overlay and keep paintable finish only",
     "reset": "Reset mods",
     "restoreStock": "All stock",
     "renderingPreview": "Rendering preview...",
@@ -599,6 +608,7 @@
       "VMT_ENGINEBAY2": "Air Filters",
       "VMT_ENGINEBAY3": "Engine Fittings",
       "VMT_LIVERY_MOD": "Livery",
+      "WORKSHOP_LIVERY": "Paint Livery",
       "VMT_WHEELS_REAR_OR_HYDRAULICS": "Rear Wheels / Hydraulics"
     }
   },

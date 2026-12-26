@@ -691,24 +691,34 @@ fn mod_thumb_hash(key: &str) -> String {
 }
 
 #[tauri::command]
-async fn render_mod_previews(app: tauri::AppHandle, name: String) -> Result<()> {
-    let base = name.strip_suffix("_gta5").unwrap_or(&name);
+async fn render_mod_previews(
+    app: tauri::AppHandle,
+    name: String,
+    threads: Option<u32>,
+) -> Result<()> {
+    let base = name.strip_suffix("_gta5").unwrap_or(&name).to_owned();
     let dir = data(&app)?;
-    let folder = converter::source(&dir.join("imports"), base)?;
+    let folder = converter::source(&dir.join("imports"), &base)?;
     tauri::async_runtime::spawn_blocking(move || {
+        // Coordinate mod preview renderers: only one active at a time.
+        let _ = jobs::cancel_kind("mods");
+        let job = jobs::Job::new(&base, "mods")?;
         let mut cmd = std::process::Command::new(converter::binary());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        let workers = threads.unwrap_or(4).clamp(1, 16);
         cmd.current_dir(project())
             .env("RAGECONV_ROOT", project())
+            .env("RAGECONV_RENDER_THREADS", workers.to_string())
             .arg("gallery-mods")
             .arg(folder)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
-        let output = cmd.output().map_err(err)?;
+        let child = job.spawn(&mut cmd)?;
+        let output = child.wait_with_output().map_err(err)?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr)
                 .lines()
@@ -720,6 +730,12 @@ async fn render_mod_previews(app: tauri::AppHandle, name: String) -> Result<()> 
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+fn cancel_mod_previews(name: String) -> Result<()> {
+    let base = name.strip_suffix("_gta5").unwrap_or(&name);
+    jobs::cancel_vehicle_kind(base, "mods")
 }
 
 #[tauri::command]
@@ -803,6 +819,7 @@ fn main() {
             scan,
             render_preview,
             render_mod_previews,
+            cancel_mod_previews,
             mod_preview_image,
             use_launcher,
             setup::choose_runner,

@@ -13,6 +13,7 @@ pub type Selection = BTreeMap<String, String>;
 pub(crate) struct PreviewEntry {
     pub thumb_name: String,
     pub model_paths: Vec<std::path::PathBuf>,
+    pub livery_texture: Option<String>,
     pub angle: f32,
 }
 
@@ -44,29 +45,37 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid vehicle folder")?;
-    let Some(kit) = load_kit(source, base)? else {
-        return Ok(vec![]);
-    };
-    let mut out = Vec::with_capacity(kit.visible.len());
-    for item in kit.visible {
-        let mut paths = Vec::with_capacity(1 + item.linked_models.len());
-        let main_yft = source.join(format!("{}.yft", item.model_name));
-        if main_yft.is_file() {
-            paths.push(main_yft);
-        }
-        for linked in &item.linked_models {
-            let p = source.join(format!("{linked}.yft"));
-            if p.is_file() {
-                paths.push(p);
+    let mut out = Vec::new();
+    if let Some(kit) = load_kit(source, base)? {
+        for item in kit.visible {
+            let mut paths = Vec::with_capacity(1 + item.linked_models.len());
+            let main_yft = source.join(format!("{}.yft", item.model_name));
+            if main_yft.is_file() {
+                paths.push(main_yft);
+            }
+            for linked in &item.linked_models {
+                let p = source.join(format!("{linked}.yft"));
+                if p.is_file() {
+                    paths.push(p);
+                }
+            }
+            if !paths.is_empty() {
+                out.push(PreviewEntry {
+                    thumb_name: thumb_hash(&item.key),
+                    model_paths: paths,
+                    livery_texture: None,
+                    angle: preview_angle(&item.mod_type),
+                });
             }
         }
-        if !paths.is_empty() {
-            out.push(PreviewEntry {
-                thumb_name: thumb_hash(&item.key),
-                model_paths: paths,
-                angle: preview_angle(&item.mod_type),
-            });
-        }
+    }
+    for tex in livery_textures(source)? {
+        out.push(PreviewEntry {
+            thumb_name: thumb_hash(&tex),
+            model_paths: vec![],
+            livery_texture: Some(tex),
+            angle: 0.0,
+        });
     }
     Ok(out)
 }
@@ -274,39 +283,118 @@ pub(super) fn parse_selection(bytes: &[u8]) -> Result<Selection> {
     Ok(map)
 }
 
+fn parse_sign_name(name: &str) -> Option<(&str, u32)> {
+    let idx = name.rfind("_sign_")?;
+    let suffix = &name[idx + 6..];
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let num = suffix.parse::<u32>().ok()?;
+    Some((&name[..idx], num))
+}
+
+pub(crate) fn livery_textures(source: &Path) -> Result<Vec<String>> {
+    let mut by_lower: HashMap<String, String> = HashMap::new();
+    let Ok(rd) = fs::read_dir(source) else {
+        return Ok(vec![]);
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ytd")) {
+            continue;
+        }
+        let Ok(ytd) = rageconv::gta5::read_ytd(&p) else {
+            continue;
+        };
+        for tex in ytd.textures.iter().flatten() {
+            let Some(name) = tex.name.as_deref() else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if parse_sign_name(&low).is_some() {
+                by_lower.entry(low).or_insert_with(|| name.to_string());
+            }
+        }
+    }
+    let mut items: Vec<String> = by_lower.into_values().collect();
+    items.sort_by(|a, b| {
+        let la = a.to_ascii_lowercase();
+        let lb = b.to_ascii_lowercase();
+        let ka = parse_sign_name(&la).map(|(p, n)| (p.to_string(), n));
+        let kb = parse_sign_name(&lb).map(|(p, n)| (p.to_string(), n));
+        ka.cmp(&kb).then_with(|| la.cmp(&lb))
+    });
+    Ok(items)
+}
+
+pub(crate) fn resolve_livery(source: &Path, selection: &Selection) -> Result<Option<String>> {
+    let mod_file = source.join(FILE);
+    if !mod_file.is_file() {
+        return Ok(None);
+    }
+    let liveries = livery_textures(source)?;
+    if liveries.is_empty() {
+        return Ok(None);
+    }
+    if let Some(chosen) = selection.get("WORKSHOP_LIVERY") {
+        if chosen.is_empty() {
+            return Ok(Some(String::new()));
+        }
+        if liveries.iter().any(|l| l.eq_ignore_ascii_case(chosen)) {
+            return Ok(Some(chosen.clone()));
+        }
+        return Ok(None);
+    }
+    Ok(Some(String::new()))
+}
+
 pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
     let base = source
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("Invalid vehicle folder")?;
     let wheels = super::wheels::choice(source)?;
-    let Some(kit) = load_kit(source, base)? else {
-        return Ok(serde_json::json!({
-            "categories": [],
-            "selected": {},
-            "wheels": wheels
-        }));
-    };
 
     let mut categories: Vec<CategorySummary> = vec![];
     let mut index_by_type: HashMap<String, usize> = HashMap::new();
-    for item in &kit.visible {
-        let idx = if let Some(&idx) = index_by_type.get(&item.mod_type) {
-            idx
-        } else {
-            let idx = categories.len();
-            index_by_type.insert(item.mod_type.clone(), idx);
-            categories.push(CategorySummary {
-                mod_type: item.mod_type.clone(),
-                options: vec![],
+    if let Some(kit) = load_kit(source, base)? {
+        for item in &kit.visible {
+            let idx = if let Some(&idx) = index_by_type.get(&item.mod_type) {
+                idx
+            } else {
+                let idx = categories.len();
+                index_by_type.insert(item.mod_type.clone(), idx);
+                categories.push(CategorySummary {
+                    mod_type: item.mod_type.clone(),
+                    options: vec![],
+                });
+                idx
+            };
+            categories[idx].options.push(OptionSummary {
+                key: item.key.clone(),
+                model_name: item.model_name.clone(),
+                label: item.label.clone(),
+                linked_models: item.linked_models.clone(),
             });
-            idx
-        };
-        categories[idx].options.push(OptionSummary {
-            key: item.key.clone(),
-            model_name: item.model_name.clone(),
-            label: item.label.clone(),
-            linked_models: item.linked_models.clone(),
+        }
+    }
+
+    let liveries = livery_textures(source)?;
+    if !liveries.is_empty() {
+        let idx = categories.len();
+        index_by_type.insert("WORKSHOP_LIVERY".into(), idx);
+        let options = liveries
+            .into_iter()
+            .map(|name| OptionSummary {
+                key: name.clone(),
+                model_name: name.clone(),
+                label: name,
+                linked_models: vec![],
+            })
+            .collect();
+        categories.push(CategorySummary {
+            mod_type: "WORKSHOP_LIVERY".into(),
+            options,
         });
     }
 

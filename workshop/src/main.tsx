@@ -143,6 +143,38 @@ const angleKey="workshop.gallery.angle"
 const saveWarningKey="workshop.saveWarning.v1"
 const rendererKey="workshop.gallery.renderer"
 const wheelWidthKey="workshop.wheelWidthPct"
+const modRenderThreadsKey="workshop.modRenderThreads"
+function readModRenderThreads():number {
+  const saved=Number(localStorage.getItem(modRenderThreadsKey))
+  return Number.isInteger(saved)&&saved>=1&&saved<=16?saved:4
+}
+function ModRenderThreadsOptions(){
+  const { t } = useTranslation()
+  const [threads,setThreads]=useState(readModRenderThreads)
+  const [failed,setFailed]=useState(false)
+  const save=(value:number)=>{
+    const next=Math.min(16,Math.max(1,Math.round(value)))
+    if(!Number.isFinite(next))return
+    try{ localStorage.setItem(modRenderThreadsKey,String(next)); setThreads(next); setFailed(false) }
+    catch{ setFailed(true) }
+  }
+  return <article>
+    <h3 id="modRenderThreadsLabel">{t("settings.modRenderThreads.title")}</h3>
+    <p>{t("settings.modRenderThreads.description")}</p>
+    <div className="wheelWidthRow">
+      <input type="range" min={1} max={16} step={1} value={threads}
+        aria-labelledby="modRenderThreadsLabel" onChange={e=>save(Number(e.target.value))}/>
+      <label className="wheelWidthInput">
+        <input type="number" min={1} max={16} step={1} value={threads}
+          aria-label={t("settings.modRenderThreads.ariaLabel")}
+          onChange={e=>{const n=Number(e.target.value);if(n>=1&&n<=16)save(n)}}/>
+      </label>
+      <button className="outline" disabled={threads===4} title={t("settings.modRenderThreads.reset")}
+        onClick={()=>save(4)}><RotateCcw size={16}/>{t("settings.modRenderThreads.reset")}</button>
+    </div>
+    {failed&&<p role="alert">{t("settings.modRenderThreads.saveFailed")}</p>}
+  </article>
+}
 function readWheelWidthPct():number {
   const saved=Number(localStorage.getItem(wheelWidthKey))
   return Number.isInteger(saved)&&saved>=50&&saved<=150?saved:100
@@ -822,6 +854,7 @@ function Workshop(){
         }}/>
       <RendererOptions/>
       <WheelWidthOptions/>
+      <ModRenderThreadsOptions/>
       <PreviewOptions sample={cars.find(c=>c.image&&c.package)??cars.find(c=>c.image)} angle={angle} onChange={view=>{
         try{
           localStorage.setItem(angleKey,view)

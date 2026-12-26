@@ -491,16 +491,44 @@ pub fn apply_mods(
             .iter()
             .flatten()
             .find(|l| !l.models.is_empty());
+        let lod0_verts: usize = fallback_lod
+            .map(|l| {
+                l.models
+                    .iter()
+                    .flat_map(|m| &m.geometries)
+                    .map(|g| g.vertices.count())
+                    .sum()
+            })
+            .unwrap_or(0);
 
         for (li, base_lod_opt) in frag.drawable.lods.iter_mut().enumerate() {
             let Some(base_lod) = base_lod_opt else { continue };
-            let src_lod = mod_frag
-                .drawable
-                .lods
-                .get(li)
-                .and_then(|l| l.as_ref())
-                .filter(|l| !l.models.is_empty())
-                .or(fallback_lod);
+            let src_lod = if li == 0 {
+                mod_frag
+                    .drawable
+                    .lods
+                    .first()
+                    .and_then(|l| l.as_ref())
+                    .filter(|l| !l.models.is_empty())
+                    .or(fallback_lod)
+            } else {
+                mod_frag
+                    .drawable
+                    .lods
+                    .get(li)
+                    .and_then(|l| l.as_ref())
+                    .filter(|l| {
+                        !l.models.is_empty() && {
+                            let v: usize = l
+                                .models
+                                .iter()
+                                .flat_map(|m| &m.geometries)
+                                .map(|g| g.vertices.count())
+                                .sum();
+                            v > 0 && (lod0_verts == 0 || v * 2 <= lod0_verts)
+                        }
+                    })
+            };
             let Some(src_lod) = src_lod else { continue };
 
             let mut attached_geos = Vec::new();

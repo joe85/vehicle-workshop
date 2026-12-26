@@ -413,6 +413,7 @@ pub struct ConvertArgs {
     pub secondary_color: Option<[u8; 3]>,
     pub keep_unmapped_lods: bool,
     pub mods: Vec<crate::convert::mods::ModAttachment>,
+    pub livery: Option<String>,
     pub shells: Vec<String>,
 }
 
@@ -617,6 +618,7 @@ pub struct ConvertOptions {
     pub secondary_color: Option<[u8; 3]>,
     pub mods: Vec<crate::convert::mods::ModAttachment>,
     pub mod_cache: Option<crate::convert::mods::ModCache>,
+    pub livery: Option<String>,
     pub shells: Vec<PathBuf>,
 }
 
@@ -649,6 +651,7 @@ impl Default for ConvertOptions {
             secondary_color: None,
             mods: vec![],
             mod_cache: None,
+            livery: None,
             shells: vec![],
         }
     }
@@ -1158,6 +1161,7 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        livery: o.livery.clone(),
         extra_shader_records,
         ..rig_options(yft, o)
     };
@@ -1656,6 +1660,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         derived_bones: a.derived_bones.clone(),
         secondary_color: a.secondary_color,
         mods: a.mods.clone(),
+        livery: a.livery.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
     };

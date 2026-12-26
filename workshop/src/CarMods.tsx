@@ -27,7 +27,13 @@ function sameSelection(a: ModSelection, b: ModSelection): boolean {
   return keysA.every(k => ca[k] === cb[k])
 }
 
-export function useMods(vehicle: string, busy: boolean, handlingSupported = true, queued?: ModSelection, queuedWheels?: WheelChoice) {
+const modRenderThreadsKey = "workshop.modRenderThreads"
+export function readModRenderThreads(): number {
+  const saved = Number(localStorage.getItem(modRenderThreadsKey))
+  return Number.isInteger(saved) && saved >= 1 && saved <= 16 ? saved : 4
+}
+
+export function useMods(vehicle: string, busy: boolean, handlingSupported = true, modsOpen = false, queued?: ModSelection, queuedWheels?: WheelChoice) {
   const { t } = useTranslation()
   const [data, setData] = useState<ModCatalog>()
   const [draft, setDraft] = useState<ModSelection>({})
@@ -58,16 +64,6 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
           if (catalog.categories.some(c => c.type === prev)) return prev
           return catalog.categories[0]?.type ?? (handlingSupported ? WHEELS_KEY : "")
         })
-        if (catalog.categories.length > 0) {
-          setRenderingThumbs(true)
-          void invoke("render_mod_previews", { name: vehicle })
-            .catch(() => {})
-            .finally(() => {
-              if (!live) return
-              setThumbRevision(r => r + 1)
-              setRenderingThumbs(false)
-            })
-        }
       })
       .catch(e => {
         if (live) setError(String(e))
@@ -76,6 +72,25 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
       live = false
     }
   }, [vehicle, attempt])
+
+  const catCount = data?.categories.length ?? 0
+  useEffect(() => {
+    if (!modsOpen || catCount === 0) return
+    let live = true
+    setRenderingThumbs(true)
+    void invoke("render_mod_previews", { name: vehicle, threads: readModRenderThreads() })
+      .catch(() => {})
+      .finally(() => {
+        if (!live) return
+        setThumbRevision(r => r + 1)
+        setRenderingThumbs(false)
+      })
+    return () => {
+      live = false
+      setRenderingThumbs(false)
+      void invoke("cancel_mod_previews", { name: vehicle }).catch(() => {})
+    }
+  }, [vehicle, modsOpen, catCount])
 
   const categories = data?.categories ?? []
   const available = handlingSupported || categories.length > 0
@@ -180,8 +195,8 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
             </>
           ) : (
             <div className="modsPreviewStock">
-              <strong>{t("mods.stock")}</strong>
-              <p>{t("mods.stockHelp")}</p>
+              <strong>{t(active?.type === "WORKSHOP_LIVERY" ? "mods.none" : "mods.stock")}</strong>
+              <p>{t(active?.type === "WORKSHOP_LIVERY" ? "mods.noneHelp" : "mods.stockHelp")}</p>
             </div>
           )}
         </div>
@@ -216,8 +231,8 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
             </>
           ) : (
             <div className="modsPreviewStock">
-              <strong>{t("mods.stock")}</strong>
-              <p>{t("mods.stockHelp")}</p>
+              <strong>{t(active?.type === "WORKSHOP_LIVERY" ? "mods.none" : "mods.stock")}</strong>
+              <p>{t(active?.type === "WORKSHOP_LIVERY" ? "mods.noneHelp" : "mods.stockHelp")}</p>
             </div>
           )}
         </div>
@@ -299,8 +314,8 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
               }}
             />
             <span className="donorName">
-              {t("mods.stock")}
-              <small>{t("mods.stockHelp")}</small>
+              {t(active.type === "WORKSHOP_LIVERY" ? "mods.none" : "mods.stock")}
+              <small>{t(active.type === "WORKSHOP_LIVERY" ? "mods.noneHelp" : "mods.stockHelp")}</small>
             </span>
           </label>
           {active.options.map(opt => (
@@ -359,8 +374,8 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
             </>
           ) : (
             <div className="modsPreviewStock">
-              <strong>{t("mods.stock")}</strong>
-              <p>{t("mods.stockHelp")}</p>
+              <strong>{t(active?.type === "WORKSHOP_LIVERY" ? "mods.none" : "mods.stock")}</strong>
+              <p>{t(active?.type === "WORKSHOP_LIVERY" ? "mods.noneHelp" : "mods.stockHelp")}</p>
             </div>
           )}
         </div>

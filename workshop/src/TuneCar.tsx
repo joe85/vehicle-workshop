@@ -76,7 +76,8 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
   const [section,setSection]=useState<"handling"|"design"|"mods"|"audio">(handlingSupported?"handling":"design")
   const [showId,setShowId]=useState(false)
   const identifier=useIdentifier(name,busy,queued?.identifier)
-  const mods=useMods(name,busy,handlingSupported,queued?.mods,queued?.wheels)
+  const [review,setReview]=useState(!!queued)
+  const mods=useMods(name,busy,handlingSupported,visible&&section==="mods"&&!review,queued?.mods,queued?.wheels)
   useEffect(()=>{
     if(!handlingSupported&&mods.available)setSection(prev=>prev==="design"&&!queued?.plate&&!queued?.identifier?"mods":prev)
   },[handlingSupported,mods.available])
@@ -107,7 +108,6 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
   const [group,setGroup]=useState<string>(groups[0])
   const [draft,setDraft]=useState<Record<string,string>>({})
   const [ratioDraft,setRatioDraft]=useState<string[]>()
-  const [review,setReview]=useState(!!queued)
   useEffect(()=>{
     setTexture(undefined)
     setRenderError("")

@@ -303,6 +303,13 @@
       "reset": "重置为 100%",
       "saveFailed": "Workshop 无法保存你的轮毂宽度偏好设置。"
     },
+    "modRenderThreads": {
+      "title": "改装件预览渲染线程数",
+      "description": "生成独立改装件缩略图时使用的最大后台工作线程数（1–16）。",
+      "ariaLabel": "改装件预览渲染线程数",
+      "reset": "重置为 4",
+      "saveFailed": "Workshop 无法保存你的渲染线程数设置。"
+    },
     "viseFolder": {
       "title": "VISE 载具文件夹",
       "usingManual": "正在使用所选的运行器文件夹。",
@@ -553,6 +560,8 @@
     "categories": "改装类别",
     "stock": "原装",
     "stockHelp": "保留原厂原装部件",
+    "none": "无",
+    "noneHelp": "完全禁用涂装，仅保留可改色车漆层",
     "reset": "重置改装",
     "restoreStock": "全部原装",
     "renderingPreview": "正在渲染预览图...",
@@ -599,6 +608,7 @@
       "VMT_ENGINEBAY2": "空滤",
       "VMT_ENGINEBAY3": "引擎室配件",
       "VMT_LIVERY_MOD": "涂装",
+      "WORKSHOP_LIVERY": "车身涂装",
       "VMT_WHEELS_REAR_OR_HYDRAULICS": "后轮 / 液压"
     }
   },
