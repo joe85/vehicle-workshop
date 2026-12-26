@@ -11,6 +11,7 @@ pub mod materials;
 pub mod npcompat;
 pub mod paths;
 pub mod physics;
+pub mod paint_choice;
 pub mod preview_style;
 pub mod pyjson;
 pub mod pyobj;

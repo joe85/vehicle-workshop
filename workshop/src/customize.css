@@ -73,3 +73,18 @@
 .tune .identifierStudio p{margin:0;text-align:center;font-size:14px;color:#c4c4ce}
 .tuneReview .identifierSummary small{display:block;text-align:right;font-size:14px}
 @container (max-width:680px){.identifierCard label{grid-template-columns:65px minmax(0,1fr) 26px;padding:10px}}
+
+.paintPanel{flex:1;margin:12px;overflow:auto}
+.paintModes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.paintModes button{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:16px;text-align:left;border:1px solid #56565b;border-radius:9px;background:#17171ad9}
+.paintModes button[aria-checked=true]{border-color:var(--amber);background:#be7d1322}
+.paintModes small{font-size:14px;line-height:1.4;font-family:inherit;color:#c4c4ce;white-space:normal}
+.tune .paintPanel p{margin:0;font-size:14px;color:#c4c4ce}
+.paintColour{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.paintColour input{height:44px;border:1px solid #56565b;border-radius:7px;background:#101012}
+.paintColour input[type=color]{width:88px;padding:4px;cursor:pointer}
+.paintColour input:not([type=color]){width:110px;padding:0 12px;font-variant-numeric:tabular-nums}
+.paintColour>div[role=group]{display:flex;flex-wrap:wrap;gap:8px}
+.paintColour>div button{width:34px;height:34px;padding:0;border:1px solid #ffffff40;border-radius:50%}
+.paintColour>div button[aria-pressed=true]{outline:2px solid var(--amber);outline-offset:2px}
+@container (max-width:680px){.paintModes{grid-template-columns:1fr}}

@@ -682,6 +682,21 @@
     "invalid": "Use printable text up to 255 UTF-8 bytes per line.",
     "check": "Check car identifier"
   },
+  "paint": {
+    "title": "Paint",
+    "original": "Keep original color",
+    "originalHelp": "The car keeps the paint it was made with.",
+    "unlocked": "Unlock all paint colors",
+    "unlockedHelp": "The car can be resprayed in the game.",
+    "colour": "Set a color",
+    "colourHelp": "The body always has the color you pick.",
+    "carsOnly": "Paint can only be changed on cars.",
+    "notFixed": "This car can already be resprayed in the game, so there is nothing to unlock.",
+    "code": "Color code",
+    "swatches": "Common colors",
+    "reset": "Reset edits",
+    "invalid": "Enter a color as # and six digits, for example #c00e1a."
+  },
   "plate": {
     "title": "License plate",
     "texas": "Texas",

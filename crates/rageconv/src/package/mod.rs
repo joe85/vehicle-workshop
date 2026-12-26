@@ -26,6 +26,7 @@ mod family;
 mod family_graph;
 use document::*;
 use rageconv::hashes::{joaat as j, name_hash as h};
+use rageconv::paint_choice::{self, PaintChoice};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -98,6 +99,17 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{}", json!({"original":original,"saved":saved.as_ref().unwrap_or(&original)}));
             return Ok(());
         }
+        if action == "paint" {
+            use rageconv::preview_style as style;
+            let src = Path::new(path);
+            install::plain(src)?;
+            let base = src.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
+            let factory = style::first_primary(src, base).map(|c| PaintChoice::Colour(c).text());
+            let fixed = style::fixed_car_paints(src, base)[0].is_some();
+            let car = !style::motorcycle(src, base, &[]) && !style::aircraft(src, base, &[]) && !style::watercraft(src, base, &[]);
+            println!("{}", json!({"saved":PaintChoice::load(src)?.text(),"factory":factory,"fixed":fixed,"car":car}));
+            return Ok(());
+        }
         if action == "plate-support" {
             let source = Path::new(path);
             install::plain(source)?;
@@ -116,6 +128,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let vi = Path::new(vi);
     let layouts = donors::all();
     let mut identifier = None;
+    let mut paint = None;
     let mut plate = None;
     let mut tune = None;
     let mut args = extra.iter();
@@ -133,6 +146,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 let raw = args.next().ok_or("Missing car identifier")?;
                 identifier = Some(identifier::Identifier::parse(raw.as_bytes())?);
             }
+            "--paint" if paint.is_none() => {
+                paint = Some(PaintChoice::parse(args.next().ok_or("Missing paint choice")?)?);
+            }
             "--plate" if plate.is_none() => {
                 let path = args.next().ok_or("Missing plate path")?;
                 let design = plate::load(Path::new(path))?.ok_or("Missing plate design")?;
@@ -142,7 +158,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref())
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), paint)
 }
 #[cfg(test)]
 mod tests {

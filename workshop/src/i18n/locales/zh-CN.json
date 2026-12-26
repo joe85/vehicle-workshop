@@ -682,6 +682,21 @@
     "invalid": "每行请输入不超过 255 个 UTF-8 字节的可打印文本。",
     "check": "检查车辆标识"
   },
+  "paint": {
+    "title": "车漆",
+    "original": "保留原色",
+    "originalHelp": "车辆保留原有的车漆。",
+    "unlocked": "解锁全部车漆颜色",
+    "unlockedHelp": "可以在游戏中重新喷漆。",
+    "colour": "设置颜色",
+    "colourHelp": "车身始终使用所选颜色。",
+    "carsOnly": "只能更改汽车的车漆。",
+    "notFixed": "此车辆已经可以在游戏中重新喷漆，因此无需解锁。",
+    "code": "颜色代码",
+    "swatches": "常用颜色",
+    "reset": "重置修改",
+    "invalid": "请输入 # 和六位颜色代码，例如 #c00e1a。"
+  },
   "plate": {
     "title": "车牌",
     "texas": "得克萨斯州",

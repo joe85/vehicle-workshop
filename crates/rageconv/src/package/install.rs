@@ -435,10 +435,18 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 fn stamp(src: &Path) -> Result<String> {
-    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref(), &Identifier::current(src)?)
+    stamp_with(src, &tuning::load(src)?, plate::load(&src.join(plate::FILE))?.as_ref(), &Identifier::current(src)?, saved_paint(src)?)
 }
 
-fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &Identifier) -> Result<String> {
+fn saved_paint(src: &Path) -> Result<PaintChoice> {
+    let file = src.join(paint_choice::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+    }
+    Ok(PaintChoice::load(src)?)
+}
+
+fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &Identifier, paint: PaintChoice) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
         let p = f?.path();
@@ -472,6 +480,10 @@ fn stamp_with(src: &Path, tune: &Settings, design: Option<&plate::Plate>, id: &I
     if *id != Identifier::default() {
         hash.update(identifier::FILE.as_bytes());
         hash.update(serde_json::to_vec(id)?);
+    }
+    if paint != PaintChoice::Original {
+        hash.update(paint_choice::FILE.as_bytes());
+        hash.update(paint.text().as_bytes());
     }
     let width_scale = wheels::width_scale();
     if (width_scale - 1.0).abs() > f64::EPSILON {
@@ -552,6 +564,20 @@ fn stage_identifier(src: &Path, temp: &Path, id: &Identifier, moves: &mut Vec<(P
     Ok(())
 }
 
+fn stage_paint(src: &Path, temp: &Path, paint: PaintChoice, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    let file = src.join(paint_choice::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-paint")));
+    }
+    if paint != PaintChoice::Original {
+        let staged = temp.join("new-paint");
+        fs::write(&staged, paint.json())?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -562,6 +588,7 @@ fn prepare(
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
+    paint: Option<PaintChoice>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -570,7 +597,9 @@ fn prepare(
     let active = design.map_or(saved_plate.as_ref(), plate::Change::design);
     let saved_id = Identifier::current(src)?;
     let id = identifier.unwrap_or(&saved_id);
-    let key = stamp_with(src, tune, active, id)?;
+    let prior_paint = saved_paint(src)?;
+    let colours = paint.unwrap_or(prior_paint);
+    let key = stamp_with(src, tune, active, id, colours)?;
     let ready = cache.join("rust-ready");
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
@@ -580,12 +609,13 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active)?;
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, colours)?;
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, colours)? != key || tuning::load(src)? != saved
+        || saved_paint(src)? != prior_paint
         || Identifier::current(src)? != saved_id
         || plate::load(&src.join(plate::FILE))? != saved_plate {
         return Err("Source changed during conversion".into());
@@ -630,6 +660,7 @@ pub fn change(
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
+    paint: Option<PaintChoice>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -663,8 +694,8 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || paint.is_some();
+        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, paint)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -676,6 +707,9 @@ pub fn change(
             }
             if let Some(id) = identifier {
                 stage_identifier(&src, temp.path(), id, &mut moves)?;
+            }
+            if let Some(paint) = paint {
+                stage_paint(&src, temp.path(), paint, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -792,7 +826,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, paint)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -801,6 +835,9 @@ pub fn change(
             }
             if let Some(id) = identifier {
                 stage_identifier(&src, trash.path(), id, &mut moves)?;
+            }
+            if let Some(paint) = paint {
+                stage_paint(&src, trash.path(), paint, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;
@@ -926,7 +963,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default())?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), PaintChoice::Original)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -948,6 +985,29 @@ mod tests {
         assert_eq!(stamp(&src)?, original);
         assert!(!src.join(plate::FILE).exists());
         assert_eq!(stamp(&other)?, other_key);
+        Ok(())
+    }
+
+    #[test]
+    fn paint_is_saved_with_the_import_and_original_removes_it() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        fs::create_dir(&src)?;
+        let original = stamp(&src)?;
+        let mut keys = HashSet::from([original.clone()]);
+        for paint in [PaintChoice::Unlocked, PaintChoice::Colour([1, 2, 3]), PaintChoice::Colour([1, 2, 4])] {
+            let temp = tempfile::tempdir_in(tmp.path())?;
+            let mut moves = vec![];
+            stage_paint(&src, temp.path(), paint, &mut moves)?;
+            publish(&moves)?;
+            assert_eq!(saved_paint(&src)?, paint);
+            assert!(keys.insert(stamp(&src)?));
+        }
+        let mut moves = vec![];
+        stage_paint(&src, tmp.path(), PaintChoice::Original, &mut moves)?;
+        publish(&moves)?;
+        assert!(!src.join(paint_choice::FILE).exists());
+        assert_eq!(stamp(&src)?, original);
         Ok(())
     }
 
@@ -982,7 +1042,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default())?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), PaintChoice::Original)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));
