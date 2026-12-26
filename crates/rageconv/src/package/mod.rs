@@ -7,6 +7,7 @@ mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
 mod install;
+pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
@@ -90,6 +91,12 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     if let [action, path] = args {
+        if action == "mods" {
+            let src = Path::new(path);
+            install::plain(src)?;
+            println!("{}", mods::catalog_json(src)?);
+            return Ok(());
+        }
         if action == "identifier" {
             let src = Path::new(path);
             install::plain(src)?;
@@ -118,6 +125,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut identifier = None;
     let mut plate = None;
     let mut tune = None;
+    let mut mod_selection = None;
+    let mut wheel_choice = None;
     let mut args = extra.iter();
     while let Some(flag) = args.next() {
         if !matches!(action.as_str(), "prepare" | "rebuild") {
@@ -139,10 +148,18 @@ pub fn run(args: &[String]) -> Result<()> {
                 plate = Some(plate::Change::Apply(design));
             }
             "--restore-plates" if plate.is_none() => plate = Some(plate::Change::Restore),
+            "--mods" if mod_selection.is_none() => {
+                let raw = args.next().ok_or("Missing mods selection")?;
+                mod_selection = Some(mods::parse_selection(raw.as_bytes())?);
+            }
+            "--wheels" if wheel_choice.is_none() => {
+                let raw = args.next().ok_or("Missing wheel choice")?;
+                wheel_choice = Some(wheels::parse_choice(raw)?);
+            }
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref())
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice)
 }
 #[cfg(test)]
 mod tests {

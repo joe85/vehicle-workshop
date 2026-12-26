@@ -431,11 +431,108 @@ pub fn embed_textures(graph: &mut Graph, textures: &[ir::Texture], only_referenc
         return Ok(rep);
     }
     let order: Vec<u32> = chosen.keys().copied().collect();
+    const GPU_BUDGET: usize = 220 * 1024 * 1024;
+    let existing_gpu: usize = graph
+        .nodes
+        .iter()
+        .map(|&id| graph.node(id))
+        .filter(|n| n.part == Part::Gpu)
+        .map(|n| (n.size() + GPU_ALIGN - 1) & !(GPU_ALIGN - 1))
+        .sum();
+    let mut tiled_sizes: HashMap<u32, usize> = HashMap::new();
+    let mut total_tex_gpu = 0usize;
+    for &jh in &order {
+        let t = &textures[chosen[&jh].0];
+        let nm = if t.mip_count != 0 { t.mip_count as usize } else { t.mips.len() };
+        let (_, sz, _) = chain_levels(t.width, t.height, t.dxgi_format, nm)?;
+        let aligned = (sz + GPU_ALIGN - 1) & !(GPU_ALIGN - 1);
+        tiled_sizes.insert(jh, aligned);
+        total_tex_gpu += aligned;
+    }
+    let mut shrunk: HashMap<u32, ir::Texture> = HashMap::new();
+    if existing_gpu + total_tex_gpu > GPU_BUDGET {
+        let mut shrunk_count = 0usize;
+        while existing_gpu + total_tex_gpu > GPU_BUDGET {
+            let candidate = order
+                .iter()
+                .copied()
+                .filter_map(|jh| {
+                    let t = shrunk.get(&jh).unwrap_or(&textures[chosen[&jh].0]);
+                    let is_plate = t
+                        .name
+                        .as_deref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("rvc_plate"));
+                    let can_shrink = !is_plate
+                        && t.width > 256
+                        && t.height > 256
+                        && (t.mips.len() > 1 || matches!(t.dxgi_format, 87 | 28 | 29));
+                    if !can_shrink {
+                        return None;
+                    }
+                    let uncompressed = matches!(t.dxgi_format, 87 | 28 | 29);
+                    Some((uncompressed, tiled_sizes[&jh], jh))
+                })
+                .max();
+            let Some((_, old_sz, jh)) = candidate else { break };
+            let t = shrunk
+                .entry(jh)
+                .or_insert_with(|| textures[chosen[&jh].0].clone());
+            if t.mips.len() > 1 {
+                t.mips.remove(0);
+                t.width = (t.width / 2).max(1);
+                t.height = (t.height / 2).max(1);
+                t.mip_count = t.mips.len() as i64;
+            } else {
+                let w = t.width as usize;
+                let h = t.height as usize;
+                let nw = (w / 2).max(1);
+                let nh = (h / 2).max(1);
+                let src = &t.mips[0];
+                let mut dst = vec![0u8; nw * nh * 4];
+                for y in 0..nh {
+                    for x in 0..nw {
+                        for c in 0..4 {
+                            let p = |px: usize, py: usize| -> u32 {
+                                src.get((py * w + px) * 4 + c).copied().unwrap_or(0) as u32
+                            };
+                            let sum = p(x * 2, y * 2)
+                                + p((x * 2 + 1).min(w - 1), y * 2)
+                                + p(x * 2, (y * 2 + 1).min(h - 1))
+                                + p((x * 2 + 1).min(w - 1), (y * 2 + 1).min(h - 1));
+                            dst[(y * nw + x) * 4 + c] = (sum / 4) as u8;
+                        }
+                    }
+                }
+                t.mips = vec![dst];
+                t.width = nw as i64;
+                t.height = nh as i64;
+                t.mip_count = 1;
+            }
+            let nm = t.mips.len();
+            let (_, sz, _) = chain_levels(t.width, t.height, t.dxgi_format, nm)?;
+            let new_sz = (sz + GPU_ALIGN - 1) & !(GPU_ALIGN - 1);
+            total_tex_gpu = total_tex_gpu.saturating_sub(old_sz) + new_sz;
+            tiled_sizes.insert(jh, new_sz);
+            shrunk_count += 1;
+        }
+        if shrunk_count > 0 {
+            if let Some(rp) = report.as_deref_mut() {
+                rp.add(
+                    "approximation",
+                    "textures",
+                    format!(
+                        "Downscaled {} oversized embedded texture(s) ({shrunk_count} mip step(s)) to fit within the 256 MiB RAGE GPU resource limit",
+                        shrunk.len()
+                    ),
+                );
+            }
+        }
+    }
     let mut new_nodes: Vec<NodeId> = vec![];
     let mut objs = vec![];
     for jh in &order {
         let (ti, nref) = chosen[jh];
-        let t = &textures[ti];
+        let t = shrunk.get(jh).unwrap_or(&textures[ti]);
         let key64 = t.key64.unwrap();
         let (obj, owned) = texture_object_nodes(graph, t, key64, *jh)?;
         objs.push(obj);

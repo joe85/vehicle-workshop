@@ -170,3 +170,27 @@ dialog.details.hasTabs{width:min(96vw,1590px);height:min(94vh,1050px);max-width:
 .tuneReview span{min-width:0;overflow-wrap:anywhere}
 .tuneReview button:has(small){text-align:right}
 @media(max-height:740px){.tuneSections button{padding-block:7px}}
+
+.modsView{flex:1;min-height:0}
+.modsBody{display:grid;grid-template-columns:clamp(180px,17vw,240px) minmax(260px,1fr) minmax(300px,1.15fr);flex:1;min-height:0}
+.modsCategories{background:#1c1c20;border-right:1px solid var(--border);overflow:auto;scrollbar-width:thin;padding:8px}
+.modsCategories button{width:100%;display:grid;gap:2px;text-align:left;padding:10px 12px;border-radius:8px;position:relative;color:#ceced5;font-size:14px;font-weight:600}
+.modsCategories button:hover{background:#26262b}
+.modsCategories button[aria-pressed=true]{background:#392c1e;color:var(--amber);box-shadow:inset 0 0 0 1px #70512a}
+.modsCategories small{font-size:12px;font-weight:400;color:#aaaab6;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modsCategories i{position:absolute;right:9px;top:10px;width:5px;height:5px;border-radius:50%;background:var(--amber)}
+.modsOptions{overflow:auto;scrollbar-width:thin;padding:16px 20px;display:grid;gap:8px;align-content:start;border-right:1px solid var(--border)}
+.modOption{padding:11px 14px}
+.modThumb{width:96px;aspect-ratio:2;border-radius:6px;background:#141418;border:1px solid #3c3c44;overflow:hidden;flex:none;display:flex;align-items:center;justify-content:center;color:#aaaab6}
+.modThumb img{width:100%;height:100%;object-fit:cover;display:block}
+.modThumb.isLoading,.modsPreviewStage.isLoading{background:linear-gradient(110deg,#18181c 25%,#24242a 45%,#18181c 65%);background-size:200% 100%;animation:modShimmer 1.35s linear infinite}
+.modsPreview{display:flex;flex-direction:column;justify-content:center;align-items:center;padding:24px;gap:16px;background:radial-gradient(ellipse,#2a2b31,#141416);min-width:0;min-height:0}
+.modsPreviewStage{width:100%;max-width:640px;aspect-ratio:2;border-radius:12px;border:1px solid #3c3c44;background:#18181c;overflow:hidden;display:flex;align-items:center;justify-content:center;box-shadow:0 12px 36px #0008;color:#aaaab6}
+.modsPreviewStage img{width:100%;height:100%;object-fit:contain;display:block}
+.modsPreviewLoading{display:grid;place-items:center;gap:10px;font-size:13px;color:#c7c7d1}
+@keyframes modShimmer{to{background-position:-200% 0}}
+.modsPreviewMeta{text-align:center;display:grid;gap:4px}
+.modsPreviewMeta strong{font-size:16px;color:#f4f4f6}
+.modsPreviewMeta small{margin:0}
+.modsPreviewStock{text-align:center;color:#b4b4bf;display:grid;gap:6px}
+.modsPreviewStock strong{font-size:17px;color:#f4f4f6}

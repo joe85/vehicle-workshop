@@ -341,6 +341,14 @@ pub(super) fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Resu
             &[gain.clamp(0., 1.)],
             "native bucket-0 emissive range",
         )?;
+        if mat.texture("DiffuseTex")?.is_none() {
+            mat.set_texture(
+                "DiffuseTex",
+                Some("5D7A3A87CC19967D"),
+                "native white",
+                Some(0x5C74C225),
+            )?;
+        }
         let emission = mat.schema.param("EmissiveTex")?.slot.unwrap() as usize;
         if mat.textures[emission].is_none() {
             mat.textures[emission] = mat.texture("DiffuseTex")?.cloned();
@@ -424,6 +432,8 @@ pub(super) fn reflector(sh: &Shader, registry: &ShaderRegistry) -> Result<Shader
 const ANIMATED_LAMP: &str = "standard_vehicle_emissive_animated_bones";
 const LAYER_LAMP: &str = "standard_vehicle_emissive_layer";
 const REFLECTOR: &str = "standard_vehicle_2lyr_reflector";
+/// Output of a lit tail strip on the layered material, relative to a white texture at multiplier 1.
+pub(super) const TAIL_OUTPUT: f64 = 3.0;
 /// Output of a tail lamp relative to the light of its joint. The stock lamps have a white texture at multiplier 1.
 const LIT_OUTPUT: f64 = 1.0;
 /// Highest emissivemultiplier of the game's own lamp materials.
@@ -685,6 +695,18 @@ impl<'a> RearEmitters<'a> {
         materials: Vec<f64>,
     ) -> Self {
         Self { textures, shared, materials, ..Default::default() }
+    }
+
+    /// Median strength (sRGB) of the part of a texture that a strip uses.
+    pub(super) fn strength(&mut self, uv: Option<&NdArray>, faces: &[[usize; 3]], texture: Option<String>) -> Option<u8> {
+        let name = texture?.to_lowercase();
+        let uv = uv.filter(|u| u.shape.get(1) == Some(&2))?;
+        let mut peaks: Vec<u8> = faces
+            .iter()
+            .filter_map(|&f| self.peak(&name, uv, f))
+            .collect();
+        peaks.sort_unstable();
+        peaks.get(peaks.len() / 2).copied()
     }
 
     /// Strength of a material next to the brightest one on lamps like `joint`, in `SHARE_STEPS`.

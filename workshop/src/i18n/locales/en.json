@@ -180,6 +180,7 @@
       "Handling": "Handling",
       "Handling and design": "Handling and design",
       "Apply design": "Apply design",
+      "Apply mods": "Apply mods",
       "Apply plate": "Apply plate",
       "Restore plates": "Restore plates"
     },
@@ -301,6 +302,13 @@
       "ariaLabel": "Wheel width percentage",
       "reset": "Reset to 100%",
       "saveFailed": "Workshop could not save your wheel width preference."
+    },
+    "modRenderThreads": {
+      "title": "Mod preview render threads",
+      "description": "Maximum number of worker threads (1–16) used when rendering standalone modification thumbnails.",
+      "ariaLabel": "Mod preview render threads",
+      "reset": "Reset to 4",
+      "saveFailed": "Workshop could not save your render thread preference."
     },
     "viseFolder": {
       "title": "VISE vehicles folder",
@@ -546,6 +554,80 @@
     "handling": "Handling",
     "design": "Design",
     "resetHandling": "Reset handling"
+  },
+  "mods": {
+    "title": "Mods",
+    "categories": "Mod categories",
+    "stock": "Stock",
+    "stockHelp": "Keep the factory original part",
+    "none": "None",
+    "noneHelp": "Disable livery overlay and keep paintable finish only",
+    "liveryMode": {
+      "title": "Livery Color Mode",
+      "help": "Choose whether the selected livery keeps fixed colors or tints with car paint",
+      "auto": "Auto",
+      "fixed": "Non-paintable (Fixed)",
+      "paintable": "Paintable"
+    },
+    "liveryBg": {
+      "title": "Transparent Base Color"
+    },
+    "extras": {
+      "allOn": "All enabled",
+      "hidden": "Hidden: {{list}}",
+      "summary": "{{enabled}} / {{total}} extras enabled",
+      "help": "Uncheck extras to remove them from the converted vehicle"
+    },
+    "reset": "Reset mods",
+    "restoreStock": "All stock",
+    "renderingPreview": "Rendering preview...",
+    "wheels": {
+      "title": "Wheels",
+      "own": "Original Rims (Default)",
+      "ownHelp": "Convert the car's own GTA V rims with GTA VI stock tires",
+      "stock": "Donor Stock Wheels",
+      "stockHelp": "Use the GTA VI donor's full rim and tire set (fixes rim-tire gaps)"
+    },
+    "types": {
+      "VMT_SPOILER": "Spoiler",
+      "VMT_BUMPER_F": "Front Bumper",
+      "VMT_BUMPER_R": "Rear Bumper",
+      "VMT_SKIRT": "Side Skirts",
+      "VMT_EXHAUST": "Exhaust",
+      "VMT_CHASSIS": "Chassis / Roll Cage",
+      "VMT_CHASSIS2": "Arch Covers",
+      "VMT_CHASSIS3": "Aerials",
+      "VMT_CHASSIS4": "Trim",
+      "VMT_CHASSIS5": "Tank",
+      "VMT_DOOR_L": "Doors",
+      "VMT_DOOR_R": "Right Door",
+      "VMT_GRILL": "Grille",
+      "VMT_BONNET": "Hood",
+      "VMT_WING_L": "Left Fender",
+      "VMT_WING_R": "Right Fender",
+      "VMT_ROOF": "Roof",
+      "VMT_PLTHOLDER": "Plate Holder",
+      "VMT_PLTVANITY": "Vanity Plate",
+      "VMT_INTERIOR1": "Trim Design",
+      "VMT_INTERIOR2": "Ornaments",
+      "VMT_INTERIOR3": "Dashboard",
+      "VMT_INTERIOR4": "Dials",
+      "VMT_INTERIOR5": "Door Speakers",
+      "VMT_SEATS": "Seats",
+      "VMT_STEERING": "Steering Wheel",
+      "VMT_KNOB": "Shifter Levers",
+      "VMT_PLAQUE": "Plaques",
+      "VMT_ICE": "Speakers",
+      "VMT_TRUNK": "Trunk",
+      "VMT_HYDRO": "Hydraulics",
+      "VMT_ENGINEBAY1": "Engine Block",
+      "VMT_ENGINEBAY2": "Air Filters",
+      "VMT_ENGINEBAY3": "Engine Fittings",
+      "VMT_LIVERY_MOD": "Livery",
+      "WORKSHOP_LIVERY": "Paint Livery",
+      "WORKSHOP_EXTRA": "Extras",
+      "VMT_WHEELS_REAR_OR_HYDRAULICS": "Rear Wheels / Hydraulics"
+    }
   },
   "transmission": {
     "reverse": "Reverse",

@@ -415,6 +415,11 @@ pub struct ConvertArgs {
     pub derived_bones: String,
     pub secondary_color: Option<[u8; 3]>,
     pub keep_unmapped_lods: bool,
+    pub mods: Vec<crate::convert::mods::ModAttachment>,
+    pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
+    pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<String>,
 }
 
@@ -620,6 +625,12 @@ pub struct ConvertOptions {
     pub texture_binding: Option<String>,
     pub derived_bones: String,
     pub secondary_color: Option<[u8; 3]>,
+    pub mods: Vec<crate::convert::mods::ModAttachment>,
+    pub mod_cache: Option<crate::convert::mods::ModCache>,
+    pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
+    pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<PathBuf>,
 }
 
@@ -652,6 +663,12 @@ impl Default for ConvertOptions {
             texture_binding: None,
             derived_bones: "native".into(),
             secondary_color: None,
+            mods: vec![],
+            mod_cache: None,
+            livery: None,
+            livery_paintable: None,
+            livery_bg: None,
+            hidden_extras: Default::default(),
             shells: vec![],
         }
     }
@@ -668,6 +685,8 @@ fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Re
 }
 
 fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
+    crate::convert::mods::apply_mods(&mut g5.fragment, yft, &o.mods, o.mod_cache.as_ref(), report)?;
+    crate::convert::mods::hide_bones(&mut g5.fragment, &o.hidden_extras);
     for (li, lod) in g5.fragment.drawable.lods.iter_mut().enumerate() {
         let Some(lod) = lod else { continue };
         for (mi, model) in lod.models.iter_mut().enumerate() {
@@ -798,10 +817,12 @@ pub fn supports_plate(sources: &[String]) -> Result<bool, String> {
 
 /// The joints of all detail files together. The finest file comes first and decides where they are.
 fn share_rig(sources: &[&str], o: &ConvertOptions, plan: &[LevelSpec]) -> Result<(SharedRig, super::plates::Mounts), String> {
+    let mut rig_opts = o.clone();
+    rig_opts.mods.clear();
     let mut faces = vec![];
     let mut shared: Option<SharedRig> = None;
     for yft in sources {
-        let mut g5 = load_body(yft, o, &mut ConversionReport::default())?;
+        let mut g5 = load_body(yft, &rig_opts, &mut ConversionReport::default())?;
         fit_sockets(&mut g5, yft, o)?;
         let own = crate::gta6::from_v::own_rig(&g5.fragment, &rig_options(yft, o))?;
         if o.plate.is_some() {
@@ -829,7 +850,7 @@ pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<Convers
     convert_level(yft, ytds, o, &mut BodyLevels::default())
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BodyLevels {
     rig: Option<crate::skeleton::translate::TranslatedSkeleton>,
     near: Option<(String, usize)>,
@@ -1187,6 +1208,9 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        livery: o.livery.clone(),
+        livery_paintable: o.livery_paintable,
+        livery_bg: o.livery_bg,
         extra_shader_records,
         ..rig_options(yft, o)
     };
@@ -1462,23 +1486,25 @@ pub fn convert_levels(
         (Some(rig), mounts)
     } else { (None, Default::default()) };
     let mut levels = BodyLevels::default();
+    let mod_cache = (!base.mods.is_empty()).then(|| std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())));
     let (high, mid) = (&plan[0], &plan[1]);
     if base.plate.is_none() && high.source != mid.source && level_suffix(&mid.source).is_empty()
         && matches!(mid.lods.as_slice(), [a, b] if a == b)
     {
         levels.near = Some((high.source.clone(), high.lods[0]));
     }
-    for mut sp in plan {
+    let run_one = |mut sp: LevelSpec, levels: &mut BodyLevels| -> Result<(String, ConversionResult, LevelSpec), String> {
         let o = ConvertOptions {
             shared_rig: shared_rig.clone(),
             plate_mounts: plate_mounts.clone(),
+            mod_cache: mod_cache.clone(),
             level: Some(sp.level.clone()),
             lods: Some(sp.lods.clone()),
             lod_distances: Some(sp.distances.clone()),
             approximation: sp.approximation.clone(),
             ..base.clone()
         };
-        let mut res = convert_level(&sp.source, ytds, &o, &mut levels)?;
+        let mut res = convert_level(&sp.source, ytds, &o, levels)?;
         if sp.level == "_mid" {
             if let Some((path, slot)) = &levels.near {
                 sp.lods[0] = *slot;
@@ -1495,7 +1521,34 @@ pub fn convert_levels(
             res.report.add("info", "levels", n.clone());
         }
         res.stats.set("level_plan", sp.as_dict());
-        out.push((sp.level.clone(), res, sp));
+        Ok((sp.level.clone(), res, sp))
+    };
+
+    let mut plan_iter = plan.into_iter();
+    if levels.near.is_some() || shared_rig.is_none() {
+        if let Some(first) = plan_iter.next() {
+            out.push(run_one(first, &mut levels)?);
+        }
+    }
+    let remaining: Vec<_> = plan_iter.collect();
+    if !remaining.is_empty() {
+        let results: Vec<Result<(String, ConversionResult, LevelSpec), String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = remaining
+                .into_iter()
+                .map(|sp| {
+                    let mut local_levels = levels.clone();
+                    let run = &run_one;
+                    scope.spawn(move || run(sp, &mut local_levels))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("Level conversion thread panicked".into())))
+                .collect()
+        });
+        for item in results {
+            out.push(item?);
+        }
     }
     Ok(out)
 }
@@ -1667,6 +1720,11 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         texture_binding: a.texture_binding.clone(),
         derived_bones: a.derived_bones.clone(),
         secondary_color: a.secondary_color,
+        mods: a.mods.clone(),
+        livery: a.livery.clone(),
+        livery_paintable: a.livery_paintable,
+        livery_bg: a.livery_bg,
+        hidden_extras: a.hidden_extras.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
     };

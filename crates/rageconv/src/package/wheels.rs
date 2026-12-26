@@ -9,7 +9,7 @@ pub(super) const CUSTOM_WHEELS: bool = true;
 /// Optional per-car choice beside the import, so that it survives rebuilding and tuning.
 pub(super) const CHOICE: &str = "workshop-wheels.json";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Wheels {
     /// Convert the wheels of the car itself.
@@ -17,6 +17,14 @@ pub(super) enum Wheels {
     Own,
     /// Keep the donor's wheels, for a car whose own wheels convert badly.
     Stock,
+}
+
+pub(super) fn parse_choice(raw: &str) -> Result<Wheels> {
+    match raw.trim() {
+        "own" => Ok(Wheels::Own),
+        "stock" => Ok(Wheels::Stock),
+        other => Err(format!("Invalid wheel choice: {other}").into()),
+    }
 }
 
 /// Reads `{"wheels": "stock"}` from the import folder.

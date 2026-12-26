@@ -52,9 +52,28 @@ impl Drop for Job {
 #[tauri::command]
 pub fn cancel_vehicle_jobs(name: String) -> Result<()> {
     let mut jobs = JOBS.lock().map_err(err)?;
-    for kind in ["preview", "prepare"] {
+    for kind in ["preview", "prepare", "mods"] {
         if let Some(Some(mut pipe)) = jobs.remove(&(name.clone(), kind)) {
             // The worker may have already exited. Its caller still waits for it.
+            let _ = pipe.write_all(b"x");
+        }
+    }
+    Ok(())
+}
+
+pub fn cancel_vehicle_kind(name: &str, kind: &'static str) -> Result<()> {
+    let mut jobs = JOBS.lock().map_err(err)?;
+    if let Some(Some(mut pipe)) = jobs.remove(&(name.to_owned(), kind)) {
+        let _ = pipe.write_all(b"x");
+    }
+    Ok(())
+}
+
+pub fn cancel_kind(kind: &'static str) -> Result<()> {
+    let mut jobs = JOBS.lock().map_err(err)?;
+    let keys: Vec<_> = jobs.keys().filter(|(_, k)| *k == kind).cloned().collect();
+    for key in keys {
+        if let Some(Some(mut pipe)) = jobs.remove(&key) {
             let _ = pipe.write_all(b"x");
         }
     }

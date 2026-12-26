@@ -453,6 +453,9 @@ pub struct PrepareOptions {
     pub finish_namespace: Option<String>,
     pub preserve_skin: bool,
     pub alpha_badges: bool,
+    pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
     /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
     pub extra_shader_records: Vec<ShaderRecord>,
 }
@@ -1479,6 +1482,13 @@ pub fn materials_and_geometry(
         &g5.rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
+    if let Some(Value::List(extra)) = d5.extras.get("mod_shader_records") {
+        for v in extra {
+            sg.shaders.push(
+                <crate::materials::shadergroup::ShaderRecord as crate::pyobj::FromValue>::from_value(v)?,
+            );
+        }
+    }
     add_records(&mut sg.shaders, &o.extra_shader_records, &d5.shaders, &names)?;
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
@@ -1487,6 +1497,41 @@ pub fn materials_and_geometry(
     let mut chrome_variants: Vec<(i64, i64)> = vec![];
     let mut white_modulation: HashSet<i64> = HashSet::new();
     let assets = o.texture_assets.as_ref();
+    if let Some(livery_choice) = &o.livery {
+        let low_choice = livery_choice.to_ascii_lowercase();
+        for rec in &mut sg.shaders {
+            let vname = names
+                .get(&(rec.name_hash as u32))
+                .cloned()
+                .or_else(|| crate::materials::legacy_names::name(rec.name_hash as u32));
+            let is_paint = vname
+                .as_deref()
+                .is_some_and(|n| n.starts_with("vehicle_paint"));
+            if !is_paint {
+                continue;
+            }
+            for p in &rec.descriptor.params {
+                if p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE {
+                    if livery_choice.is_empty() {
+                        rec.textures[p.index()] = None;
+                    } else if let Some(tex) = assets.and_then(|a| a.get(&low_choice)) {
+                        rec.textures[p.index()] = Some(crate::materials::shadergroup::TextureSlot {
+                            slot: 0,
+                            ptr: 0,
+                            key64: tex.key64,
+                            name_hash: tex.name_hash.map(|h| h as u32),
+                            inline_name: None,
+                            name: tex.name.clone(),
+                            width: Some(tex.width),
+                            height: Some(tex.height),
+                            embedded: false,
+                            raw: vec![],
+                        });
+                    }
+                }
+            }
+        }
+    }
     let skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
     let streams = crate::gta6::vertex_requirements::stream_masks(d5, o.lods.as_deref());
     for (index, rec) in sg.shaders.iter().enumerate() {
@@ -1576,6 +1621,90 @@ pub fn materials_and_geometry(
             plan.target.as_deref(),
             Some("standard_vehicle_2lyr") | Some("standard_vehicle_2lyr_lod")
         );
+        let mut full_livery_applied = false;
+        if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
+            if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+                let second_name = rec.descriptor.params.iter().find_map(|p| {
+                    (p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)
+                        .then(|| rec.textures[p.index()].as_ref().and_then(|t| t.name.as_deref()))
+                        .flatten()
+                });
+                if let Some(n) = second_name {
+                    let low = n.to_ascii_lowercase();
+                    if !skins.contains(&low) {
+                        if let Some(tex) = assets.get(&low).filter(|t| !t.mips.is_empty()) {
+                            if let Ok(mut rgba) = decode_rgba_bytes(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
+                                if rgba.chunks_exact(4).any(|px| px[3] > 0) {
+                                    let opaque_px = rgba.chunks_exact(4).filter(|px| px[3] >= 128).count();
+                                    let full_livery = match o.livery_paintable {
+                                        Some(true) => false,
+                                        Some(false) => true,
+                                        None => opaque_px * 2 >= rgba.len() / 4,
+                                    };
+                                    let [bg_r, bg_g, bg_b] = if full_livery {
+                                        o.livery_bg.unwrap_or([255, 255, 255])
+                                    } else {
+                                        [255, 255, 255]
+                                    };
+                                    for px in rgba.chunks_exact_mut(4) {
+                                        let a = px[3] as u16;
+                                        px[0] = ((bg_r as u16 * (255 - a) + px[0] as u16 * a) / 255) as u8;
+                                        px[1] = ((bg_g as u16 * (255 - a) + px[1] as u16 * a) / 255) as u8;
+                                        px[2] = ((bg_b as u16 * (255 - a) + px[2] as u16 * a) / 255) as u8;
+                                        px[3] = 255;
+                                    }
+                                    let tex_name = format!("{namespace}/livery_{low}");
+                                    let jh = crate::hashes::joaat(&tex_name);
+                                    let mut k = 0xcbf29ce484222325u64;
+                                    for b in tex_name.as_bytes() {
+                                        k ^= *b as u64;
+                                        k = k.wrapping_mul(0x100000001b3);
+                                    }
+                                    if !finishes.iter().any(|t| t.key64 == Some(k)) {
+                                        finishes.push(Texture {
+                                            name: Some(tex_name.clone()),
+                                            name_hash: Some(jh as i64),
+                                            key64: Some(k),
+                                            width: tex.width,
+                                            height: tex.height,
+                                            depth: 1,
+                                            dimension: 2,
+                                            mip_count: 1,
+                                            dxgi_format: 29,
+                                            mips: vec![rgba],
+                                            ..Default::default()
+                                        });
+                                    }
+                                    if full_livery && reg.contains("standard_vehicle") {
+                                        let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
+                                        fixed.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
+                                        fixed.set_texture("SpecularTex", Some("C519947BDA597C29"), "native specular", Some(0xF16081FC))?;
+                                        fixed.set_texture("DiffuseTex", Some(&format!("{k:016X}")), "full-body livery", Some(jh as i64))?;
+                                        let slot = fixed.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
+                                        if let Some(b) = fixed.textures[slot].as_mut() {
+                                            b.set("source_texture", tex_name.as_str());
+                                        }
+                                        mat = Some(fixed);
+                                        white_modulation.insert(here);
+                                        livery_uv.insert(here);
+                                        full_livery_applied = true;
+                                        plan.approximations.push(format!("Applied full-body livery '{n}' as non-paintable standard_vehicle"));
+                                    } else if let Some(m) = mat.as_mut() {
+                                        m.set_texture("DiffuseTex", Some(&format!("{k:016X}")), "livery overlay over paint", Some(jh as i64))?;
+                                        let slot = m.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
+                                        if let Some(b) = m.textures[slot].as_mut() {
+                                            b.set("source_texture", tex_name.as_str());
+                                        }
+                                        livery_uv.insert(here);
+                                        plan.approximations.push(format!("Composited transparent livery '{n}' over paintable 2-layer base"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let layered_secondary =
             o.secondary_color.is_some() && plan.v_shader.starts_with("vehicle_paint") && two_lyr;
         if (plan.target.as_deref() == Some("standard_vehicle") || layered_secondary)
@@ -1657,7 +1786,7 @@ pub fn materials_and_geometry(
             }
         }
         let mut extras = Dict::new();
-        if plan.v_shader.starts_with("vehicle_paint") && two_lyr {
+        if plan.v_shader.starts_with("vehicle_paint") && two_lyr && !full_livery_applied {
             let primary = has_list_prefix(&plan, [2.0, 1.0, 1.0]);
             let swatch = if primary {
                 if plan.v_shader == "vehicle_paint4" {
@@ -1671,7 +1800,8 @@ pub fn materials_and_geometry(
                 None
             };
             let swatch = swatch.filter(|_| {
-                reg.contains("standard_vehicle")
+                o.livery.is_none()
+                    && reg.contains("standard_vehicle")
                     && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)
             });
             if let Some((name, key, hash)) = swatch {
@@ -1896,7 +2026,8 @@ pub fn materials_and_geometry(
     let strengths = d5.shaders.iter().map(crate::convert::glowing::strength).collect();
     let mut emitters = lamp_lenses::RearEmitters::new(o.texture_assets.as_ref(), shared_lights, strengths);
     emitters.headlights = o.beams != Beams::None;
-    let mut lamp_emitter_variants: Variants = Vec::new();
+    let mut lamp_emitter_variants: Vec<((i64, Option<i64>), i64)> = Vec::new();
+    let mut unclaimed_lens_variants: HashMap<i64, i64> = HashMap::new();
     let cabin = match o.cabin_light {
         Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
             .position(|b| b.name.eq_ignore_ascii_case("interiorlight"))
@@ -2049,22 +2180,59 @@ pub fn materials_and_geometry(
                                 g3.vertices.colors.clear();
                                 report.add("info", SUB, "Bound ceiling reflector to interiorlight");
                             } else if o.motorcycle
-                                && shaders[g3.shader_index as usize].extras.get("supplied_lamp_atlas").is_some()
                                 && shaders[g3.shader_index as usize].draw_bucket != 0
+                                && (shaders[g3.shader_index as usize].extras.get("supplied_lamp_atlas").is_some()
+                                    || (shaders[g3.shader_index as usize].name.as_deref()
+                                        == Some("standard_vehicle_emissive_layer")
+                                        && shaders[g3.shader_index as usize]
+                                            .extras
+                                            .get("v_shader")
+                                            .and_then(Value::as_str)
+                                            == Some("vehicle_lightsemissive")))
                             {
                                 let si = g3.shader_index;
-                                let vi = match lamp_emitter_variants.iter().find(|(s, _)| *s == si) {
+                                let supplied = shaders[si as usize].extras.get("supplied_lamp_atlas").is_some();
+                                let mult = if supplied {
+                                    let tex = shaders[si as usize]
+                                        .material
+                                        .as_deref()
+                                        .and_then(|m| lamp_lenses::source_texture(m.texture("DiffuseTex").ok().flatten()));
+                                    let faces = lamp_lenses::tris(&g3.indices);
+                                    let uv = g3.vertices.uvs.first().and_then(Option::as_ref);
+                                    emitters.strength(uv, &faces, tex).map(|peak| {
+                                        let v = peak as f64 / 255.0;
+                                        let linear = if v <= 0.04045 {
+                                            v / 12.92
+                                        } else {
+                                            ((v + 0.055) / 1.055).powf(2.4)
+                                        };
+                                        let target_output = lamp_lenses::TAIL_OUTPUT * 15.0;
+                                        (target_output / linear.max(1e-3)).round() as i64
+                                    })
+                                } else {
+                                    Some(15)
+                                };
+                                let key = (si, mult);
+                                let vi = match lamp_emitter_variants.iter().find(|(k, _)| *k == key) {
                                     Some(&(_, v)) => v,
                                     None => {
-                                        let variant = lamp_lenses::textured_rear_material(&shaders[si as usize], None)?;
+                                        let mut variant = lamp_lenses::textured_rear_material(&shaders[si as usize], None)?;
+                                        if let Some(m) = mult {
+                                            if let Some(mat) = variant.material.as_deref_mut() {
+                                                mat.set_value("emissivemultiplier", &[m as f64], "strength of a dark lamp texture")?;
+                                            }
+                                        }
                                         let v = shaders.len() as i64;
-                                        lamp_emitter_variants.push((si, v));
+                                        lamp_emitter_variants.push((key, v));
                                         shaders.push(variant);
                                         v
                                     }
                                 };
                                 g3.shader_index = vi;
                                 g3.vertices.colors.clear();
+                                if let Some(mat) = shaders[vi as usize].material.as_deref() {
+                                    lamp_lenses::repair_shared_atlas_uv(&mut g3.vertices, mat)?;
+                                }
                                 report.add(
                                     "approximation",
                                     "materials",
@@ -2077,7 +2245,50 @@ pub fn materials_and_geometry(
                                     parts.push((part, glass));
                                 } else {
                                     let front = front_lenses.bind(part, v5_bones, &windows, &mut shaders, reg, report)?;
-                                    parts.extend(front.into_iter().map(|part| (part, None)));
+                                    for mut fp in front {
+                                        let fsi = fp.shader_index;
+                                        let is_unclaimed_lamp_cover = shaders[fsi as usize].name.as_deref() == Some("standard_vehicle_glass")
+                                            && shaders[fsi as usize].extras.get("v_shader").and_then(Value::as_str) == Some("vehicle_vehglass")
+                                            && reg.contains("standard_vehicle_alpha")
+                                            && shaders[fsi as usize]
+                                                .material
+                                                .as_deref()
+                                                .and_then(|m| lamp_lenses::source_texture(m.texture("DiffuseTex").ok().flatten()))
+                                                .is_some()
+                                            && fp.bone_palette.as_deref().unwrap_or(&[]).iter().all(|&b| {
+                                                v5_bones
+                                                    .get(b as usize)
+                                                    .is_some_and(|bn| !super::lens_glass::is_window(&bn.name))
+                                            })
+                                            && fp.vertices.colors.first().and_then(|c| c.as_ref()).is_some_and(|c| {
+                                                c.dtype == DType::U8
+                                                    && c.shape.get(1) == Some(&4)
+                                                    && c.data.chunks_exact(4).any(|px| px[3] == 0)
+                                            });
+                                        if is_unclaimed_lamp_cover {
+                                            let lsi = match unclaimed_lens_variants.get(&fsi) {
+                                                Some(&v) => v,
+                                                None => {
+                                                    let lens = lamp_lenses::lens_material(&shaders[fsi as usize], reg, true)?;
+                                                    let v = shaders.len() as i64;
+                                                    unclaimed_lens_variants.insert(fsi, v);
+                                                    shaders.push(lens);
+                                                    v
+                                                }
+                                            };
+                                            fp.shader_index = lsi;
+                                            let n = fp.vertices.count();
+                                            fp.vertices.colors = [
+                                                [63u8, 255, 255, 255],
+                                                [2, 0, 0, 0],
+                                                [32, 128, 128, 0],
+                                            ]
+                                            .iter()
+                                            .map(|c| Some(NdArray::from_u8(vec![n, 4], &c.repeat(n))))
+                                            .collect();
+                                        }
+                                        parts.push((fp, None));
+                                    }
                                 }
                             }
                             for (part, glass) in parts {

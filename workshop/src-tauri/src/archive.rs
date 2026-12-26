@@ -163,11 +163,118 @@ fn model(file: &str) -> Option<&str> {
     )
 }
 
-// Inside a `<base>_mods.rpf` walk only that model's part YFTs belong to the vehicle.
-fn part(name: &str, base: &str) -> bool {
-    name.strip_suffix(".yft")
-        .and_then(|stem| stem.strip_prefix(base))
-        .is_some_and(|rest| rest.starts_with('_') && !matches!(rest, "_hi" | "_mid" | "_lo"))
+fn extract_tag_texts(slice: &str, tag: &str, out: &mut BTreeSet<String>) {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut rest = slice;
+    while let Some(start) = rest.find(&open) {
+        let after_open = &rest[start + open.len()..];
+        let Some(end) = after_open.find(&close) else { break };
+        let value = after_open[..end].trim().to_ascii_lowercase();
+        if !value.is_empty() {
+            out.insert(value);
+        }
+        rest = &after_open[end + close.len()..];
+    }
+}
+
+fn parse_carcols_mod_names(bytes: &[u8]) -> BTreeSet<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut stripped = String::with_capacity(text.len());
+    let mut rest = text.trim_start_matches('\u{feff}');
+    while let Some(start) = rest.find("<!--") {
+        stripped.push_str(&rest[..start]);
+        if let Some(end) = rest[start + 4..].find("-->") {
+            rest = &rest[start + 4 + end + 3..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    stripped.push_str(rest);
+
+    let mut out = BTreeSet::new();
+    for section in ["visibleMods", "linkMods"] {
+        let open = format!("<{section}>");
+        let close = format!("</{section}>");
+        let mut s = stripped.as_str();
+        while let Some(start) = s.find(&open) {
+            let after_open = &s[start + open.len()..];
+            let Some(end) = after_open.find(&close) else { break };
+            extract_tag_texts(&after_open[..end], "modelName", &mut out);
+            s = &after_open[end + close.len()..];
+        }
+    }
+    let mut s = stripped.as_str();
+    while let Some(start) = s.find("<linkedModels>") {
+        let after_open = &s[start + "<linkedModels>".len()..];
+        let Some(end) = after_open.find("</linkedModels>") else { break };
+        extract_tag_texts(&after_open[..end], "Item", &mut out);
+        s = &after_open[end + "</linkedModels>".len()..];
+    }
+    out
+}
+
+fn carcols_kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
+    let mut kits = BTreeSet::new();
+    if let Ok(text) = std::str::from_utf8(variations) {
+        if let Ok(doc) = roxmltree::Document::parse(text) {
+            for item in doc.descendants().filter(|n| n.has_tag_name("Item")) {
+                let Some(m) = item
+                    .children()
+                    .find(|n| n.has_tag_name("modelName"))
+                    .and_then(|n| n.text())
+                else {
+                    continue;
+                };
+                if !m.trim().eq_ignore_ascii_case(model) {
+                    continue;
+                }
+                if let Some(knode) = item.children().find(|n| n.has_tag_name("kits")) {
+                    for k in knode.descendants().filter(|n| n.has_tag_name("Item")) {
+                        if let Some(t) = k.text().map(str::trim).filter(|t| !t.is_empty()) {
+                            kits.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if kits.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut out = BTreeSet::new();
+    let Ok(text) = std::str::from_utf8(carcols) else {
+        return out;
+    };
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return out;
+    };
+    for kit in doc.descendants().filter(|n| n.has_tag_name("Item")) {
+        let Some(kname) = kit
+            .children()
+            .find(|n| n.has_tag_name("kitName"))
+            .and_then(|n| n.text())
+            .map(|s| s.trim().to_ascii_lowercase())
+        else {
+            continue;
+        };
+        if !kits.is_empty() && !kits.contains(&kname) {
+            continue;
+        }
+        for section in ["visibleMods", "linkMods"] {
+            if let Some(sec) = kit.children().find(|n| n.has_tag_name(section)) {
+                for node in sec.descendants() {
+                    if node.has_tag_name("modelName") || node.parent().is_some_and(|p| p.has_tag_name("linkedModels")) && node.has_tag_name("Item") {
+                        if let Some(t) = node.text().map(str::trim).filter(|t| !t.is_empty()) {
+                            out.insert(t.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 // Scope identical metadata names to their source folder or top-level DLC.
@@ -176,6 +283,7 @@ fn part(name: &str, base: &str) -> bool {
 pub(super) struct Catalog {
     groups: BTreeMap<String, Assets>,
     models: BTreeMap<String, String>,
+    mod_parts: BTreeSet<String>,
 }
 
 impl Catalog {
@@ -190,6 +298,22 @@ impl Catalog {
                         return Err(format!(
                             "Multiple versions of {name} found in different folders."
                         ));
+                    }
+                }
+            }
+        }
+        if self.models.len() > 1 {
+            let mut mod_names = BTreeSet::new();
+            for group in self.groups.values() {
+                if let Some(bytes) = group.files.get("carcols.meta") {
+                    mod_names.extend(parse_carcols_mod_names(bytes));
+                }
+            }
+            if !mod_names.is_empty() {
+                for name in self.models.keys().cloned().collect::<Vec<_>>() {
+                    if mod_names.contains(&name) {
+                        self.models.remove(&name);
+                        self.mod_parts.insert(name);
                     }
                 }
             }
@@ -232,8 +356,14 @@ impl Catalog {
         let mut files = BTreeMap::new();
         let mut attachments = Vec::new();
         for (folder, group) in &self.groups {
-            // Include shared data folders, but never take a sibling vehicle's metadata.
-            if folder != scope && group.files.keys().any(|f| model(f).is_some()) {
+            // Include shared data folders and tuning-only folders, but never take a sibling vehicle's metadata.
+            if folder != scope
+                && group
+                    .files
+                    .keys()
+                    .filter_map(|f| model(f))
+                    .any(|m| !self.mod_parts.contains(m))
+            {
                 continue;
             }
             if let Some(branch) = &group.branch {
@@ -247,7 +377,7 @@ impl Catalog {
             }
             attachments.extend(&group.attachments);
             for (file, bytes) in &group.files {
-                if model(file).is_some_and(|owner| owner != name) {
+                if model(file).is_some_and(|owner| owner != name && !self.mod_parts.contains(owner)) {
                     continue;
                 }
                 if let Some(stem) = file.strip_suffix(".ytd") {
@@ -273,14 +403,14 @@ impl Catalog {
                 file.strip_prefix(&key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
         }
         if !attachments.is_empty() {
-            let declared = body_kit::body_parts(
-                name,
-                files.get("carvariations.meta").copied().unwrap_or_default(),
-                files.get("carcols.meta").copied().unwrap_or_default(),
-            );
+            let variations = files.get("carvariations.meta").copied().unwrap_or_default();
+            let carcols = files.get("carcols.meta").copied().unwrap_or_default();
+            let declared = body_kit::body_parts(name, variations, carcols);
+            let kit_parts = carcols_kit_parts(name, variations, carcols);
             for (owner, parts) in attachments {
                 for (file, bytes) in parts {
-                    if owner != name && !declared.contains(file) {
+                    let stem = file.strip_suffix(".yft").unwrap_or(file);
+                    if owner != name && !declared.contains(file) && !kit_parts.contains(stem) {
                         continue;
                     }
                     if files.insert(file.as_str(), bytes.as_slice()).is_some() {
@@ -468,9 +598,6 @@ impl Import {
                 .ok_or("Invalid RPF name.")?;
             let name = base(&String::from_utf8_lossy(&tail[..len])).map_err(Fatal)?;
             self.has_map |= name.ends_with(".ymap");
-            if container.strip_suffix("_mods.rpf").is_some_and(|owner| !part(&name, owner)) {
-                continue;
-            }
             if !wanted(&name) {
                 continue;
             }
@@ -1159,8 +1286,10 @@ mod tests {
         let files = catalog.files("car").unwrap();
         assert_eq!(files["kit_roof_1.yft"], b"fenders");
         assert_eq!(files["kit_skirt_1.yft"], b"bumper");
-        assert!(!files.contains_key("kit_b1.yft"));
+        assert_eq!(files["kit_b1.yft"], b"a");
+        assert_eq!(files["kit_b2.yft"], b"b");
         assert!(!catalog.files("other").unwrap().contains_key("kit_roof_1.yft"));
+        assert!(!catalog.files("other").unwrap().contains_key("kit_b1.yft"));
     }
 
     #[test]
@@ -1329,5 +1458,52 @@ mod tests {
         fs::write(&a, b"").unwrap();
         fs::write(&b, b"").unwrap();
         assert!(inspect_paths(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn excludes_carcols_mod_parts_from_vehicle_list_while_keeping_them_for_import() {
+        let carcols = br#"<?xml version="1.0" encoding="UTF-8"?>
+<CVehicleModelInfoVarGlobal>
+  <Kits>
+    <Item>
+      <kitName>8831_nisa31_modkit</kitName>
+      <visibleMods>
+        <Item>
+          <modelName>nisa31_spoiler_1</modelName>
+          <type>VMT_SPOILER</type>
+          <linkedModels>
+            <Item>nisa31_spoiler_1_part</Item>
+          </linkedModels>
+        </Item>
+      </visibleMods>
+      <linkMods>
+        <Item>
+          <modelName>nisa31_spoiler_1_part</modelName>
+          <bone>chassis</bone>
+        </Item>
+      </linkMods>
+    </Item>
+  </Kits>
+</CVehicleModelInfoVarGlobal>"#;
+        let dir = pack(&[
+            ("stream/nisa31.yft", b"body"),
+            ("stream/nisa31_hi.yft", b"body_hi"),
+            ("stream/tuning/nisa31_spoiler_1.yft", b"spoiler"),
+            ("stream/tuning/nisa31_spoiler_1_part.yft", b"linked"),
+            ("stream/nisa31_tuning.ytd", b"tex"),
+            ("common/carcols.meta", carcols),
+        ]);
+        let catalog = inspect_paths(&[dir.path().join("vehicles.zip")]).unwrap();
+        assert_eq!(catalog.names(), vec!["nisa31"]);
+        let lib = tempfile::tempdir().unwrap();
+        assert_eq!(
+            catalog.publish(lib.path(), vec!["nisa31".into()]).unwrap(),
+            vec!["nisa31"]
+        );
+        assert!(lib.path().join("nisa31/nisa31.yft").exists());
+        assert!(lib.path().join("nisa31/nisa31_spoiler_1.yft").exists());
+        assert!(lib.path().join("nisa31/nisa31_spoiler_1_part.yft").exists());
+        assert!(lib.path().join("nisa31/nisa31_tuning.ytd").exists());
+        assert!(lib.path().join("nisa31/carcols.meta").exists());
     }
 }
