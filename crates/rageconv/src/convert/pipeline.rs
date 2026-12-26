@@ -1029,7 +1029,20 @@ fn convert_level(
     let aircraft = crate::preview_style::aircraft(folder, &model, &bone_names);
     let fixed_wing = aircraft && bone_names.iter().any(|b| b == "wing_l")
         && bone_names.iter().any(|b| b == "wing_r");
-    let [primary, secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
+    let mut assets: std::collections::HashMap<String, crate::ir::Texture> = std::collections::HashMap::new();
+    for tx in &texs {
+        assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
+    }
+    let [authored, secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
+    // One factory colour is only where the car starts. Leave its panels on the native
+    // paint so they can be resprayed, unless artwork has to be blended into that colour.
+    let repaintable = !aircraft && crate::preview_style::repaintable(folder, &model)
+        && crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets).is_empty()
+        && crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets).liveries.is_empty();
+    let primary = authored.filter(|_| !repaintable);
+    if repaintable {
+        report.add("info", "materials", "Single factory colour left on repaintable native paint");
+    }
     let mut bake = |[r, g, b]: [u8; 3]| {
         let name = format!("rvc_paint_{r:02x}{g:02x}{b:02x}");
         let hash = crate::hashes::joaat(&name) as i64;
@@ -1061,8 +1074,8 @@ fn convert_level(
     };
     let secondary_swatch = if o.secondary_color.is_some() {
         None // Respect an explicit --secondary-color.
-    } else if secondary_paint == primary {
-        paint_swatch.clone()
+    } else if secondary_paint.is_some() && secondary_paint == authored && paint4_swatch.is_some() {
+        paint4_swatch.clone()
     } else {
         secondary_paint.and_then(bake)
     };
@@ -1081,9 +1094,8 @@ fn convert_level(
         Value::Dict(d)
     });
     let lowercase_keys: std::collections::HashSet<String> = keys.iter().map(|(k, _)| k.to_lowercase()).collect();
-    let mut assets: std::collections::HashMap<String, crate::ir::Texture> = std::collections::HashMap::new();
     for tx in &texs {
-        assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
+        assets.entry(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase()).or_insert_with(|| tx.clone());
     }
     let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
     let bike_paint = if bike { crate::preview_style::first_primary(folder, &model) } else { None };
