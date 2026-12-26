@@ -66,6 +66,7 @@ fn lamp_levels(d: &mut Doc, part: &mut [u8], name: &str, lamps: &lights::Lamps) 
     d.replace(&mut levels, 16, LAMP_LEVEL, 8, 4, &pack(list.into_iter().flat_map(|(k, v)| [k, v.to_bits()])));
     let types = d.ids(&link, 16);
     let mut own = light_types(types.clone(), &lamps.types);
+    own.iter_mut().for_each(|id| *id = lamps.headlight(*id));
     own.retain(|id| !lamps.unwanted.contains(id));
     if own != types {
         d.replace(&mut link, 16, 0x4a, 4, 4, &pack(own));

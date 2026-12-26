@@ -58,7 +58,7 @@ fn translate_geometry_golden() {
                 .map(int_list)
                 .unwrap_or_default();
             let mut rep = ConversionReport::default();
-            let t = translate_geometry(&g, pc, &mut rep, &wh, bm.as_deref(), nis, &sb, &ib)
+            let t = translate_geometry(&g, pc, &mut rep, &wh, bm.as_deref(), nis, &sb, &ib, &[])
                 .unwrap_or_else(|e| panic!("{case} #{i}: {e}"));
             let got = Value::Tuple(vec![t.enc.to_value(), Value::Dict(t.metrics)]);
             let ctx = format!("{case} translate_geometry #{i} ({wh})");

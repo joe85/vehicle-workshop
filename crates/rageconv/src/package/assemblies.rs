@@ -6,6 +6,7 @@ use rageconv::{
     gta6::synth::Gta6Synthesizer,
     ir::*,
     materials::shadergroup as sg,
+    textures::solid::SOLID_TEXTURES,
     value::{Dict, NdArray, Value as V},
 };
 /// The front and the rear wheel that a car's wheel models hang on.
@@ -27,13 +28,6 @@ const TREAD_ONLY_SHARE: f32 = 0.9;
 const UV_LIMIT: f64 = i16::MAX as f64 / 8192.;
 /// Shared GTA V specular map that some rims use as their colour. It is nearly white, so white stands in for it.
 pub(super) const SHARED_SPECULAR: &str = "vehicle_generic_smallspecmap";
-/// Base-game textures that some sources reference without shipping, as solid colours.
-const SOLID_TEXTURES: [(&str, [u8; 3]); 4] = [
-    ("black", [0, 0, 0]),
-    ("white", [255, 255, 255]),
-    ("grey", [128, 128, 128]),
-    ("gray", [128, 128, 128]),
-];
 /// Slots of the finish maps: metallic, roughness and brightness of the paint.
 pub(super) const FINISH_SLOTS: &[i64] = &[3, 18];
 /// The game's own neutral textures for this shader family (slots, key, name hash), as used on converted

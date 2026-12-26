@@ -1,6 +1,7 @@
 //! A vehicle archetype carries a second set of light positions, independent
 //! of the drawable skeleton. Both copies of the registry need the same data.
 use super::*;
+use rageconv::convert::signals::Beams;
 type Point = [f32; 3];
 pub(super) type Positions = BTreeMap<String, Point>;
 /// Points in front of the lamps that have a surface.
@@ -66,8 +67,7 @@ fn valid(p: &Point) -> bool {
     p.iter().all(|v| v.is_finite() && v.abs() < 1000.) && p.iter().any(|x| x.abs() > 0.001)
 }
 
-// The two inner lamps are sometimes exported as extras. Keep the source
-// names as well as the positions so the emitter meshes follow the same roles.
+// The two inner lamps are sometimes exported as extras.
 fn inner_pair(src: &Positions) -> Option<[&'static str; 2]> {
     let [mut left, mut right] = ["extralight_1", "extralight_2"];
     if src.get(left)?[0] > src.get(right)?[0] {
@@ -87,6 +87,8 @@ fn inner_pair(src: &Positions) -> Option<[&'static str; 2]> {
     .then_some([left, right])
 }
 
+/// Places for the high beam of a car whose donor has separate joints for it. If the car has lamps for it, they already
+/// have such joints (see `place_signals`).
 pub(super) fn high_beams(
     src: &Positions,
     has: impl Fn(&str) -> bool,
@@ -109,7 +111,6 @@ pub(super) fn high_beams(
         beams.points[i] = if let Some(p) = src.get(&hi).filter(|p| valid(p)) {
             *p
         } else if let Some(pair) = extras {
-            beams.emitters[i] = Some(pair[i]);
             src[pair[i]]
         } else {
             *low
@@ -119,19 +120,8 @@ pub(super) fn high_beams(
 }
 
 pub(super) fn resolve(mut src: Positions) -> Positions {
-    src.retain(|_, p| valid(p));
-    for side in ["l", "r"] {
-        for (canonical, alias) in [
-            ("brakelight", "breaklight"),
-            ("reversinglight", "reversingslight"),
-        ] {
-            if let Some(p) = src.remove(&format!("{alias}_{side}")) {
-                src.entry(format!("{canonical}_{side}")).or_insert(p);
-            }
-        }
-    }
-    src.retain(|name, _| {
-        name == "interiorlight"
+    src.retain(|name, p| {
+        let light = name == "interiorlight"
             || name.starts_with("platelight")
             || name.starts_with("marker_")
             || name.starts_with("foglight_")
@@ -140,7 +130,8 @@ pub(super) fn resolve(mut src: Positions) -> Positions {
             || name.starts_with("drlight_")
             || name.starts_with("taillight_")
             || name.starts_with("brakelight_")
-            || name.starts_with("reversinglight_")
+            || name.starts_with("reversinglight_");
+        light && valid(p)
     });
     src
 }
@@ -161,15 +152,8 @@ fn from_manifest(ini: &str) -> Result<Positions> {
     Ok(lamps)
 }
 
-/// Strips of the resolved lamps. The spelling variants follow their lamp.
+/// Strips of the resolved lamps.
 pub(super) fn resolve_strips(mut src: Strips, lamps: &Positions) -> Strips {
-    for side in ["l", "r"] {
-        for (canonical, alias) in [("brakelight", "breaklight"), ("reversinglight", "reversingslight")] {
-            if let Some(points) = src.remove(&format!("{alias}_{side}")) {
-                src.entry(format!("{canonical}_{side}")).or_insert(points);
-            }
-        }
-    }
     src.retain(|name, points| {
         lamps.contains_key(name) && (1..=MAX_STRIP).contains(&points.len()) && points.iter().all(valid)
     });
@@ -184,6 +168,19 @@ pub(super) struct LightType {
     pub(super) any: bool,
 }
 
+/// The headlights of cars and trucks. The types of a row shine alike. They have one lamp for both beams, a lamp for each
+/// beam that goes off with it, and lamps for each beam of which that of the low beam stays on with the high beam.
+const HEADLIGHTS: [[u32; 3]; 5] = [
+    [0xf9d9cf8d, 0x468a453e, 0x8cdc649f],
+    [0x5aebf57a, 0x8f20161a, 0x60aac6de],
+    [0x4fcd970c, 0xd5f3c569, 0x6f4252fa],
+    [0xd736058e, 0xcc41456d, 0xf145db0b],
+    [0xc46244b3, 0x1e8ea06a, 0xe1d3ef8d],
+];
+/// The cool white ones, for cars with daytime lights. All 24 stock vehicles with them have such lights. It is a choice:
+/// 50 other stock vehicles with daytime lights have warmer headlights.
+const LED_HEADLIGHTS: [u32; 3] = HEADLIGHTS[3];
+
 /// What a car needs to light its lamps.
 #[derive(Default)]
 pub(super) struct Lighting<'a> {
@@ -192,9 +189,26 @@ pub(super) struct Lighting<'a> {
     /// Light types that the car must not have.
     pub(super) unwanted: &'static [u32],
     pub(super) blinking: Option<Blinking>,
+    /// The beams that the car has lamps for.
+    beams: Beams,
+    daytime: bool,
 }
 
-/// Which front lamps blink: two entries, left and right, in the feature list of a car.
+impl Lighting<'_> {
+    /// The type for the headlights of the car in place of `id` from its donor. Other types stay as they are.
+    pub(super) fn headlight(&self, id: u32) -> u32 {
+        let Some(own) = HEADLIGHTS.into_iter().find(|row| row.contains(&id)) else { return id };
+        let [shared, _, both] = if self.daytime { LED_HEADLIGHTS } else { own };
+        match self.beams {
+            Beams::None => id,
+            Beams::Low => shared,
+            Beams::LowAndHigh => both,
+        }
+    }
+}
+
+/// Which front lamps blink: two entries, left and right, in the feature list of a car. Daytime lights next to front
+/// signals stay on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Blinking {
     Signals,
@@ -272,19 +286,26 @@ pub(super) fn lighting(glowing: &Glowing) -> Lighting<'_> {
     need(any(&middle), MIDDLE_SIGNALS, &[MIDDLE_SIGNALS], true);
     let reversing = ["reversinglight_l", "reversinglight_r", "reversinglight_m", "reversinglight_m1"];
     need(any(&reversing), REVERSING[0], REVERSING, true);
-    let blinking = if any(&["drlight_lf", "drlight_rf"]) {
-        Some(Blinking::Daytime)
-    } else if any(&["indicator_lf", "indicator_rf"]) {
-        Some(Blinking::Signals)
-    } else {
-        None
+    let daytime = any(&["drlight_lf", "drlight_rf"]);
+    let signals = any(&["indicator_lf", "indicator_rf"]);
+    need(daytime, DAYTIME[0], DAYTIME, true);
+    need(signals, FRONT_SIGNALS[0], FRONT_SIGNALS, true);
+    let blinking = match (signals, daytime) {
+        (true, _) => Some(Blinking::Signals),
+        (false, true) => Some(Blinking::Daytime),
+        (false, false) => None,
     };
-    need(blinking == Some(Blinking::Daytime), DAYTIME[0], DAYTIME, true);
-    need(blinking == Some(Blinking::Signals), FRONT_SIGNALS[0], FRONT_SIGNALS, true);
     // The game would put them into the headlights.
     let unwanted = if blinking == Some(Blinking::Daytime) { FRONT_SIGNALS } else { &[] };
     let levels = glowing.iter().map(|name| (name.as_str(), EVEN_LEVEL)).collect();
-    Lighting { levels, types, unwanted, blinking }
+    let beams = if any(&["headlight_hi_l", "headlight_hi_r"]) {
+        Beams::LowAndHigh
+    } else if any(&["headlight_l", "headlight_r"]) {
+        Beams::Low
+    } else {
+        Beams::None
+    };
+    Lighting { levels, types, unwanted, blinking, beams, daytime }
 }
 
 /// Only lamps with a known place can glow.
@@ -320,15 +341,16 @@ fn strips_from_manifest(ini: &str, lamps: &Positions) -> Result<Strips> {
     Ok(strips)
 }
 
-// Existing slots only. A shared high/low beam or combined rear cluster
-// should stay at its own side of the car if it has no separate joint.
-fn targets(lamps: &Positions) -> HashMap<u32, Point> {
-    let mut points: HashMap<_, _> = lamps.iter().map(|(name, p)| (j(name), *p)).collect();
+/// The lamp whose place each light takes. Existing slots only: a shared high/low beam or combined rear cluster should
+/// stay at its own side of the car if it has no separate joint.
+fn targets(lamps: &Positions) -> HashMap<u32, &str> {
+    let mut points: HashMap<_, _> = lamps.keys().map(|name| (j(name), name.as_str())).collect();
     for side in ["l", "r"] {
-        let lamp = |prefix: &str| lamps.get(&format!("{prefix}_{side}")).copied();
-        let head = lamp("headlight").or_else(|| lamps.get(&format!("headlight_{side}f")).copied());
+        let named = |name: String| lamps.get_key_value(&name).map(|(name, _)| name.as_str());
+        let lamp = |prefix: &str| named(format!("{prefix}_{side}"));
+        let head = lamp("headlight").or_else(|| named(format!("headlight_{side}f")));
         let rear = lamp("taillight").or_else(|| lamp("brakelight"));
-        let front_signal = lamps.get(&format!("indicator_{side}f")).or_else(|| lamps.get(&format!("drlight_{side}f"))).copied();
+        let front_signal = named(format!("indicator_{side}f")).or_else(|| named(format!("drlight_{side}f")));
         for (role, p) in [
             (format!("headlight_hi_{side}"), head),
             (format!("headlight_{side}"), head),
@@ -348,8 +370,8 @@ fn targets(lamps: &Positions) -> HashMap<u32, Point> {
             }
         }
     }
-    if let Some(&p) = lamps.get("platelight") {
-        points.entry(j("platelight1")).or_insert(p);
+    if lamps.contains_key("platelight") {
+        points.entry(j("platelight1")).or_insert("platelight");
     }
     points
 }
@@ -396,7 +418,7 @@ fn relocate(
                 return Err("Invalid light sample range or key".into());
             }
             entries.push(<[u8; 16]>::try_from(row)?);
-            let Some(&p) = wanted.get(&hash) else {
+            let Some(p) = wanted.get(&hash).map(|&name| lamps[name]) else {
                 continue;
             };
             let range = &mut points[first * 16..(first + count) * 16];
@@ -420,7 +442,7 @@ fn relocate(
     if road {
         for &name in ROAD {
             // Every stock car has tail lamps. Without any, use the place of the brake lamps.
-            let shared = || name.starts_with("taillight_").then(|| wanted.get(&j(name))).flatten();
+            let shared = || name.starts_with("taillight_").then(|| lamps.get(*wanted.get(&j(name))?)).flatten();
             let Some(&p) = lamps.get(name).or_else(shared) else { continue };
             if !seen.insert(j(name)) {
                 continue;
@@ -437,12 +459,17 @@ fn relocate(
     }
     let added = entries.len() - original;
     if !strips.is_empty() {
-        let own: HashMap<u32, &Vec<Point>> = strips.iter().map(|(name, p)| (j(name), p)).collect();
+        // A light that takes the place of another lamp only needs one of its points.
+        let place = |hash: u32| {
+            let name = *wanted.get(&hash)?;
+            let strip = strips.get(name)?;
+            Some(if j(name) == hash { &strip[..] } else { &strip[..1] })
+        };
         let old = std::mem::take(points);
         for row in &mut entries {
             let (first, count) = (u16at(&row[..], 8), u16at(&row[..], 10));
             let start = u16::try_from(points.len() / 16)?;
-            let count = match own.get(&u(&row[..], 0)) {
+            let count = match place(u(&row[..], 0)) {
                 Some(strip) => {
                     for (i, p) in strip.iter().enumerate() {
                         // Evenly spaced phases, as in the stock tables.
@@ -563,28 +590,21 @@ mod tests {
         ]);
         assert!(high_beams(&src, |n| n == "headlight_hi_l").is_none());
         let pair = high_beams(&src, |_| true).unwrap();
-        assert_eq!(pair.emitters, [Some("extralight_2"), Some("extralight_1")]);
-        assert_eq!(pair.points[0], src["extralight_2"]);
+        assert_eq!(pair.points, [src["extralight_2"], src["extralight_1"]]);
         src.insert("headlight_hi_l".into(), [-0.5, 2., 0.4]);
         let pair = high_beams(&src, |_| true).unwrap();
-        assert_eq!(pair.emitters, [None, Some("extralight_1")]);
-        assert_eq!(pair.points[0], src["headlight_hi_l"]);
+        assert_eq!(pair.points, [src["headlight_hi_l"], src["extralight_1"]]);
         src.remove("headlight_hi_l");
         src.get_mut("extralight_2").unwrap()[2] = 0.05;
         let shared = high_beams(&src, |n| !n.ends_with("_glass")).unwrap();
         assert_eq!(shared.glass, [false; 2]);
-        assert_eq!(shared.emitters, [None; 2]);
         assert_eq!(shared.points, [src["headlight_l"], src["headlight_r"]]);
-        src.remove("extralight_2");
-        assert_eq!(high_beams(&src, |_| true).unwrap().emitters, [None; 2]);
     }
 
     #[test]
     #[ignore = "set BEAM_YFT and BEAM_DONOR for a car and a native dual-beam donor"]
-    fn high_beam_mounts_survive_translation_and_match_emitters() -> Result<()> {
-        use rageconv::gta6::from_v::{materials_and_geometry, PrepareOptions, SkeletonStage};
+    fn high_beam_mounts_survive_translation() -> Result<()> {
         use rageconv::skeleton::derive::{derive_with_lights, lamp_points, worlds_any};
-        use rageconv::{geometry::vertexblock as vb, ir::ConversionReport, value::Value};
         let donor = vehicle::native(&fs::read(std::env::var_os("BEAM_DONOR").unwrap())?)?;
         let input = rageconv::gta5::read_yft(std::env::var_os("BEAM_YFT").unwrap())?;
         let d = &input.fragment.drawable;
@@ -598,7 +618,6 @@ mod tests {
         let translated = rageconv::skeleton::translate::translate_skeleton(&out, None, None)?;
         let bones = &translated.skeleton.bones;
         let worlds = worlds_any(bones)?;
-        let mut expected = vec![];
         for (i, side) in ["l", "r"].into_iter().enumerate() {
             let name = format!("headlight_hi_{side}");
             let j = bones.iter().position(|b| b.name == name).unwrap();
@@ -610,88 +629,27 @@ mod tests {
                     .iter()
                     .any(|b| b.name == glass && b.parent == j as i64));
             }
-            if pair.emitters[i].is_some() {
-                expected.push(name);
-            }
-        }
-        eprintln!("High beams {:?} at {:.3?}", pair.emitters, pair.points);
-        if expected.is_empty() {
-            return Ok(());
-        }
-        let mut isolated = d.clone();
-        for m in &mut isolated.lods[0].as_mut().unwrap().models {
-            m.geometries.retain(|g| {
-                d.shaders[g.shader_index as usize].name.as_deref() == Some("vehicle_lightsemissive")
-            });
-        }
-        let stage = SkeletonStage {
-            bones: bones
-                .iter()
-                .map(|b| rageconv::ir::Bone {
-                    name: b.name.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            skeleton: out,
-            source_bones: rig.bones.clone(),
-            remap: translated.bone_remap.iter().map(|&i| i as i64).collect(),
-            joint_limits: Value::None,
-            derived_bones: Value::None,
-        };
-        let opt = PrepareOptions {
-            high_beams: Some(pair),
-            derived_bones: "native".into(),
-            lods: Some(vec![0]),
-            ..Default::default()
-        };
-        let (_, lods, _) = materials_and_geometry(
-            &input,
-            &isolated,
-            &stage,
-            &rageconv::materials::registry::ShaderRegistry::load()?,
-            &opt,
-            &mut ConversionReport::default(),
-            &mut vec![],
-        )?;
-        let mut bound = HashSet::new();
-        for g in lods
-            .iter()
-            .flatten()
-            .flat_map(|l| &l.models)
-            .flat_map(|m| &m.geometries)
-        {
-            let enc = g.encoded.as_ref().unwrap();
-            let block = vb::parse(&enc.vertex_block, Some(&enc.declaration))?;
-            if let Some(bi) = vb::to_vertexdata(&block)?.blend_indices {
-                for i in 0..bi.size() {
-                    bound.insert(bones[bi.get_int(i) as usize].name.clone());
-                }
-            }
-        }
-        for name in expected {
-            assert!(bound.contains(&name), "{name} absent in {bound:?}");
         }
         Ok(())
     }
 
     #[test]
-    fn aliases_and_shared_cluster_never_override_real_lamps() -> Result<()> {
+    fn a_shared_cluster_never_overrides_real_lamps() -> Result<()> {
         let p = [-0.75, -2., 0.6];
         let brake = [-0.45, -2., 0.6];
         let inputs = Positions::from([
             ("taillight_l".into(), p),
             ("brakelight_l".into(), brake),
-            ("breaklight_l".into(), p),
-            ("reversingslight_r".into(), [0.25, -2., 0.5]),
+            ("reversinglight_r".into(), [0.25, -2., 0.5]),
             ("brakelight_m".into(), [0.; 3]),
             ("chassis".into(), p),
         ]);
         let lamps = resolve(inputs);
         assert_eq!(lamps.len(), 3);
         let mapped = targets(&lamps);
-        assert_eq!(mapped[&j("brakelight_l")], brake);
-        assert_eq!(mapped[&j("indicator_lr")], p);
-        assert_eq!(mapped[&j("reversinglight_r")], [0.25, -2., 0.5]);
+        assert_eq!(lamps[mapped[&j("brakelight_l")]], brake);
+        assert_eq!(lamps[mapped[&j("indicator_lr")]], p);
+        assert_eq!(mapped[&j("reversinglight_r")], "reversinglight_r");
         assert_eq!(
             from_manifest(&format!("[package]\nlamp_positions = {}", json!(lamps)))?,
             lamps
@@ -836,11 +794,16 @@ mod tests {
     fn front_lamps_blink_like_those_of_a_stock_car() {
         let glowing = |names: &[&str]| -> Glowing { names.iter().map(|n| n.to_string()).collect() };
         let (own, day) = (glowing(&["indicator_lf"]), glowing(&["drlight_lf", "indicator_lm1"]));
+        let both = glowing(&["drlight_lf", "headlight_l", "indicator_lf"]);
         let l = lighting(&own);
         assert_eq!((l.types[0].id, l.unwanted, l.blinking), (FRONT_SIGNALS[0], &[][..], Some(Blinking::Signals)));
         let l = lighting(&day);
         assert_eq!(l.types.iter().map(|t| t.id).collect::<Vec<_>>(), [MIDDLE_SIGNALS, DAYTIME[0]]);
         assert_eq!((l.unwanted, l.blinking), (FRONT_SIGNALS, Some(Blinking::Daytime)));
+        // Daytime lights next to front signals don't blink.
+        let l = lighting(&both);
+        assert_eq!(l.types.iter().map(|t| t.id).collect::<Vec<_>>(), [DAYTIME[0], FRONT_SIGNALS[0]]);
+        assert_eq!((l.unwanted, l.blinking), (&[][..], Some(Blinking::Signals)));
         assert_eq!(lighting(&Glowing::new()).blinking, None);
         // The entries of the donor change in place.
         let ([a, b], [x, y]) = (Blinking::SIGNALS, Blinking::DAYTIME);
@@ -849,6 +812,24 @@ mod tests {
         assert_eq!(Blinking::Daytime.apply(vec![1]), [1, x, y]);
         assert_eq!(Blinking::Signals.apply(vec![1]), [1]);
         assert_eq!(Blinking::Daytime.apply(vec![x, y, a]), [x, y]);
+    }
+
+    #[test]
+    fn headlights_glow_with_both_beams() {
+        let types = |names: &[&str]| {
+            let glowing: Glowing = names.iter().map(|n| n.to_string()).collect();
+            [0x468a453e, 0xf9d9cf8d, 0x1e8ea06a, DAYTIME[0]].map(|id| lighting(&glowing).headlight(id))
+        };
+        assert_eq!(types(&["taillight_l"]), [0x468a453e, 0xf9d9cf8d, 0x1e8ea06a, DAYTIME[0]]);
+        assert_eq!(types(&["headlight_l"]), [0xf9d9cf8d, 0xf9d9cf8d, 0xc46244b3, DAYTIME[0]]);
+        assert_eq!(types(&["headlight_l", "headlight_hi_l"]), [0x8cdc649f, 0x8cdc649f, 0xe1d3ef8d, DAYTIME[0]]);
+        // Cars with daytime lights get LED headlights whatever the donor has.
+        let [led, _, both] = LED_HEADLIGHTS;
+        assert_eq!(types(&["drlight_lf"]), [0x468a453e, 0xf9d9cf8d, 0x1e8ea06a, DAYTIME[0]]);
+        assert_eq!(types(&["drlight_lf", "headlight_l"]), [led, led, led, DAYTIME[0]]);
+        assert_eq!(types(&["drlight_lf", "headlight_l", "headlight_hi_l"]), [both, both, both, DAYTIME[0]]);
+        let ids: HashSet<_> = HEADLIGHTS.iter().flatten().collect();
+        assert_eq!(ids.len(), HEADLIGHTS.len() * 3);
     }
 
     #[test]
@@ -871,7 +852,7 @@ mod tests {
         ]);
         let row = vec![[-0.5, -2.3, 0.5], [-0.6, -2.3, 0.5], [-0.7, -2.2, 0.5], [-0.8, -2.1, 0.5]];
         let raw = Strips::from([
-            ("breaklight_l".into(), row.clone()),
+            ("brakelight_l".into(), row.clone()),
             ("indicator_lr".into(), row.clone()),
             ("taillight_l".into(), vec![]),
         ]);
@@ -889,6 +870,18 @@ mod tests {
             assert_eq!(strip, expected);
             assert_eq!(floats(slot(&data, &map, "taillight_l")), [-0.7, -2.3, 0.5, 0.5]);
         }
+        // The donor has a reversing light. Without such a lamp it goes to one point of the tail lamp.
+        map = vec![0; BANK];
+        map[..16].fill(0x80);
+        let hash = j("reversinglight_l");
+        map[0] = (hash & 127) as u8;
+        put(&mut map, 16, hash);
+        map[26] = 1;
+        data = vec![0; 16];
+        let strips = Strips::from([("taillight_l".into(), row.clone())]);
+        assert_eq!(relocate(&mut data, &mut map, &lamps, &strips, true)?, 2);
+        let floats = |b: &[u8]| words(b).into_iter().map(f32::from_bits).collect::<Vec<_>>();
+        assert_eq!(floats(slot(&data, &map, "reversinglight_l")), [-0.5, -2.3, 0.5, 0.5]);
         Ok(())
     }
 

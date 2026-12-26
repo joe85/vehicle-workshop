@@ -396,6 +396,7 @@ pub struct ConvertArgs {
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub beams: crate::convert::signals::Beams,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub tyres: Option<crate::convert::wheels::TyreFit>,
     /// How far inside of its wheel the front and the rear brakes have to sit, in metres.
@@ -595,6 +596,7 @@ pub struct ConvertOptions {
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
+    pub beams: crate::convert::signals::Beams,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub tyres: Option<crate::convert::wheels::TyreFit>,
     /// How far inside of its wheel the front and the rear brakes have to sit, in metres.
@@ -636,6 +638,7 @@ impl Default for ConvertOptions {
             plate: None,
             plate_mounts: Default::default(),
             high_beams: None,
+            beams: Default::default(),
             aircraft_entries: None,
             validate: true,
             order: "canonical".into(),
@@ -697,9 +700,29 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
         report.add("info", "geometry", format!(
             "LOD {} model {}: joined exporter-split body geometries ({} -> {})", j.lod, j.model, j.before, j.after));
     }
+    let sheets = crate::convert::ground::drop_ground_projections(&mut g5.fragment)?;
+    if sheets > 0 {
+        report.add("approximation", "geometry", format!("Omitted {sheets} triangles of light patterns on the ground"));
+    }
+    let raised = crate::convert::lamp_glass::raise_glass_off_panels(&mut g5.fragment);
+    if raised > 0 {
+        report.add("approximation", "geometry", format!("Raised {raised} glass triangles off the panel they lie on"));
+    }
     if o.derived_bones == "native" {
-        for (joint, n) in crate::convert::signals::place_signals(&mut g5.fragment)? {
-            report.add("info", "lights", format!("{n} signal or daytime lamp triangles moved to {joint}"));
+        let glowing = crate::convert::glowing::lamps_from_glowing_materials(&mut g5.fragment)?;
+        if glowing > 0 {
+            report.add(
+                "approximation",
+                "lights",
+                format!("{glowing} glowing triangles next to the lamps became lamps"),
+            );
+        }
+        for (joint, n) in crate::convert::signals::place_signals(&mut g5.fragment, o.beams)? {
+            report.add("info", "lights", format!("{n} front or mirror lamp triangles light up with {joint}"));
+        }
+        let tails = crate::convert::tail_lamps::place_tail_lamps(&mut g5.fragment)?;
+        if tails > 0 {
+            report.add("approximation", "lights", format!("{tails} always glowing triangles are the tail lamps"));
         }
     }
     for (joint, n) in crate::convert::lamps::bind_lamps_to_joints(&mut g5.fragment, o.derived_bones == "native")? {
@@ -732,6 +755,7 @@ fn rig_options(yft: &str, o: &ConvertOptions) -> crate::gta6::from_v::PrepareOpt
         tyres: o.tyres,
         brake_inset: o.brake_inset,
         high_beams: o.high_beams,
+        beams: o.beams,
         aircraft_entries: o.aircraft_entries,
         derived_bones: o.derived_bones.clone(),
         tank: crate::convert::tank::tank_source(Path::new(yft)),
@@ -1002,6 +1026,15 @@ fn convert_level(
             tex.mips = vec![vec![0; 8]];
         }
     }
+    let full_stem = stem_of(yft);
+    let model = full_stem.strip_suffix(level_suffix(yft).as_str()).unwrap_or(&full_stem).to_string();
+    let name = o.name.as_deref().unwrap_or(&model);
+    let shaders = &mut g5.fragment.drawable.shaders;
+    crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
+    crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
+    for (lamp, colour) in crate::convert::lens_colour::colour_lamps(&mut g5.fragment.drawable, &mut texs, name) {
+        report.add("approximation", "lights", format!("{lamp}: colour {colour:?} of what lies behind the lens"));
+    }
     // prepare_textures returns one texture per name, so keys cannot collide here.
     let mut keys: Vec<(String, u64)> = texs
         .iter()
@@ -1011,8 +1044,6 @@ fn convert_level(
     let t = Instant::now();
     let source = Path::new(yft);
     let folder = source.parent().unwrap_or(Path::new(""));
-    let full_stem = stem_of(yft);
-    let model = full_stem.strip_suffix(level_suffix(yft).as_str()).unwrap_or(&full_stem).to_string();
     let bone_names: Vec<String> = {
         let mut v: Vec<String> = g5
             .fragment
@@ -1185,6 +1216,16 @@ fn convert_level(
             }
         }
     }
+    // Before the step below, which leaves the pictures of windows alone. Lamps with the same picture need it.
+    for tx in crate::textures::glass_picture::convert_glass_pictures(
+        &mut frag.drawable.shaders, &texs, o.name.as_deref().unwrap_or(&model), &mut report)? {
+        let name = tx.name.clone().ok_or("Unnamed glass picture")?;
+        keys.push((name.clone(), tx.key64.ok_or("Missing glass picture key")?));
+        if let Some(assets) = &mut popts.texture_assets {
+            assets.insert(name, tx.clone());
+        }
+        texs.push(tx);
+    }
     // Colour-slot textures must be sRGB like the native VI diffuse/emissive maps.
     let relabelled = crate::textures::embedded::resolve_material_colours(
         &frag.drawable.shaders, &mut texs, &mut report);
@@ -1214,7 +1255,7 @@ fn convert_level(
         external = rename_texture_refs(&mut frag, &keys, &mut report);
     }
     // The stock cars add up two detail levels, except in their finest file.
-    let glowing = crate::convert::lamps::glow_areas(&frag.drawable, if suffix == "_hi" { 1 } else { 2 });
+    let glowing = crate::convert::lamps::glow_areas(&frag.drawable, if suffix == "_hi" { 1 } else { 2 }, &texs);
     let mut glowing_lamps = vec![];
     if let Some(skeleton) = &mut frag.drawable.skeleton {
         glowing_lamps.extend(glowing.iter().map(|g| Value::Str(skeleton.bones[g.0].name.to_ascii_lowercase())));
@@ -1619,6 +1660,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         brake_inset: a.brake_inset,
         plate: a.plate.clone(),
         high_beams: a.high_beams,
+        beams: a.beams,
         aircraft_entries: a.aircraft_entries,
         name: a.name.clone(),
         textures: a.textures.clone(),

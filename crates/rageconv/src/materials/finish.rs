@@ -118,12 +118,12 @@ fn bind_colour(
 
 // Single-layer vehicle materials need the paint underneath the artwork
 // baked into RGB. Leave the original texture intact for other samplers.
-fn linear(x: u8) -> f32 {
+pub(crate) fn linear(x: u8) -> f32 {
     let v = x as f32 / 255.;
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
-fn srgb(v: f32) -> u8 {
+pub(crate) fn srgb(v: f32) -> u8 {
     let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
     (s * 255.).round() as u8
 }

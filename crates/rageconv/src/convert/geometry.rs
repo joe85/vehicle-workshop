@@ -430,7 +430,8 @@ pub struct Translated {
     pub metrics: Dict,
 }
 
-/// See convert/geometry.py `translate_geometry`.
+/// See convert/geometry.py `translate_geometry`. `lights` has the lamps with the light of another joint, as (joint of the
+/// lamp, joint of the light).
 #[allow(clippy::too_many_arguments)]
 pub fn translate_geometry(
     g: &Geometry,
@@ -441,6 +442,7 @@ pub fn translate_geometry(
     needs_index_stream: bool,
     stream_bones: &[i64],
     isolate_bones: &[i64],
+    lights: &[(i64, i64)],
 ) -> Result<Translated, String> {
     let mut vd = g.vertices.clone();
     if vd.tangents.is_none() && vd.normals.is_some() && matches!(vd.uvs.first(), Some(Some(_))) {
@@ -513,6 +515,14 @@ pub fn translate_geometry(
                 ),
             );
         }
+    }
+    let light = |joint: u16| lights.iter().find(|x| x.0 == joint as i64).map(|x| x.1 as u16);
+    if let Some(joints) = single.take_if(|s| s.iter().any(|&joint| light(joint).is_some())) {
+        // The game takes the light from the first joint, even without weight, and moves the vertex by the weights.
+        let pairs = joints.iter().map(|&joint| light(joint).map_or(([joint, 0], [255, 0]), |l| ([l, joint], [0, 255])));
+        let (ids, weights): (Vec<[u16; 2]>, Vec<[u8; 2]>) = pairs.unzip();
+        vd.blend_indices = Some(NdArray::from_u16(vec![n, 2], &ids.concat()));
+        vd.blend_weights = Some(NdArray::from_u8(vec![n, 2], &weights.concat()));
     }
     if let Some(s) = &single {
         let mut u: Vec<u16> = s.clone();
@@ -697,4 +707,50 @@ pub fn metrics(
         Value::Bool(canon(&src) == canon(&inv)),
     );
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One triangle per joint in `joints`.
+    fn lamp(joints: &[u8]) -> Geometry {
+        let n = 3 * joints.len();
+        let corners = [0f32, 0., 0., 0.1, 0., 0., 0., 0., 0.1].repeat(joints.len());
+        let ids: Vec<u8> = joints.iter().flat_map(|&joint| [joint; 3]).collect();
+        Geometry {
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![n, 3], &corners),
+                blend_indices: Some(NdArray::from_u8(vec![n, 1], &ids)),
+                blend_weights: Some(NdArray::from_u8(vec![n, 1], &vec![255; n])),
+                ..Default::default()
+            },
+            indices: NdArray::from_u32(vec![joints.len(), 3], &(0..n as u32).collect::<Vec<_>>()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_shared_light_is_the_first_joint_without_weight() -> Result<(), String> {
+        let (lamps, palette) = (lamp(&[0, 1]), [20, 30]);
+        let translate = |lights: &[(i64, i64)]| {
+            translate_geometry(&lamps, 40, &mut Default::default(), "", Some(&palette), true, &[], &[], lights)
+        };
+        let decode = |t: &Translated| {
+            let e = &t.enc;
+            decode_geometry(&e.vertex_block, &e.meshlet_block, Some(&e.declaration)).map(|x| x.0)
+        };
+        // The lamp on joint 30 gets the light of joint 10 and still moves with its own.
+        let shared = translate(&[(30, 10)])?;
+        assert_eq!(shared.used_bones, [0, 10, 20, 30]);
+        let vertices = decode(&shared)?;
+        let rows = |a: &Option<NdArray>| rows_f32::<4>(a.as_ref().unwrap());
+        assert_eq!(rows(&vertices.blend_indices), [[[20., 0., 0., 0.]; 3], [[10., 30., 0., 0.]; 3]].concat());
+        assert_eq!(rows(&vertices.blend_weights), [[[255., 0., 0., 0.]; 3], [[0., 255., 0., 0.]; 3]].concat());
+        // Other lamps keep one joint per vertex.
+        let own = translate(&[(35, 10)])?;
+        assert_eq!(own.used_bones, [0, 20, 30]);
+        assert_eq!(ints(decode(&own)?.blend_indices.as_ref().unwrap()), [[20; 3], [30; 3]].concat());
+        Ok(())
+    }
 }

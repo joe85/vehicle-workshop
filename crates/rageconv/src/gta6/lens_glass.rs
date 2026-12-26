@@ -7,6 +7,7 @@ use crate::hashes::{joaat, name_hash};
 use crate::ir::Texture;
 use crate::materials::registry::MaterialInstance;
 use crate::textures::decode::decode_rgba;
+use crate::textures::glass_picture::SWITCHED_OFF;
 use crate::value::Dict;
 use std::collections::HashMap;
 
@@ -19,6 +20,9 @@ pub(super) const SHARED_GLASS: [u8; 3] = [7, 15, 12];
 /// Differences up to this are compression noise.
 const NOISE: u8 = 12;
 const BC3_UNORM: i64 = 77;
+
+/// A spot of a picture (texture coordinates) and the surface that shows it.
+pub(super) type Place = ([f32; 2], f32);
 
 #[derive(Default)]
 pub(super) struct LensGlass<'a> {
@@ -34,22 +38,25 @@ impl<'a> LensGlass<'a> {
         Self { textures, namespace, ..Default::default() }
     }
 
-    /// Average colour of the parts of `picture` at these places (texture coordinates and surface), when it is solid on
-    /// most of them.
-    pub(super) fn solid_colour(&mut self, picture: &str, places: &[([f32; 2], f32)]) -> Option<[u8; 3]> {
+    fn pixels(&mut self, picture: &str) -> Option<&Pixels> {
         let (name, textures) = (picture.to_lowercase(), self.textures?);
-        let pixels = self.decoded.entry(name.clone()).or_insert_with(|| textures.get(&name).and_then(Pixels::decode));
-        let pixels = pixels.as_ref()?;
-        let (mut total, mut solid, mut sum) = (0., 0., [0.; 3]);
-        for &(uv, area) in places {
-            let [colour @ .., alpha] = pixels.at(uv);
-            total += area;
-            if alpha >= SOLID {
-                solid += area;
-                sum.iter_mut().zip(colour).for_each(|(s, c)| *s += area * f32::from(c));
-            }
-        }
-        (solid > 0. && 2. * solid >= total).then(|| sum.map(|s| (s / solid).round() as u8))
+        self.decoded.entry(name.clone()).or_insert_with(|| textures.get(&name).and_then(Pixels::decode)).as_ref()
+    }
+
+    /// Average colour of the parts of `picture` at these places, when it is solid on most of them.
+    pub(super) fn solid_colour(&mut self, picture: &str, places: &[Place]) -> Option<[u8; 3]> {
+        let (colour, share) = average(self.pixels(picture)?, places, SOLID)?;
+        (share >= 0.5).then_some(colour)
+    }
+
+    /// Average colour of `picture` at these places.
+    pub(super) fn colour(&mut self, picture: &str, places: &[Place]) -> Option<[u8; 3]> {
+        average(self.pixels(picture)?, places, 0).map(|(colour, _)| colour)
+    }
+
+    /// Whether an author switched glass off with a picture that is clear everywhere.
+    pub(super) fn is_switched_off(&mut self, picture: &str) -> bool {
+        self.pixels(picture).is_some_and(|p| *p.opacity().end() <= SWITCHED_OFF)
     }
 
     /// Gives a lens see-through glass of this colour. Returns false when the car has no textures of its own.
@@ -72,10 +79,39 @@ impl<'a> LensGlass<'a> {
     }
 }
 
-/// Whether glass on this joint is a window and not the cover of a lamp.
-pub(super) fn is_window(bone: &str) -> bool {
+/// Average colour of a picture at the places with at least this opacity, and their share of the surface.
+fn average(pixels: &Pixels, places: &[Place], least: u8) -> Option<([u8; 3], f32)> {
+    let (mut total, mut counted, mut sum) = (0., 0., [0.; 3]);
+    for &(uv, area) in places {
+        let [colour @ .., alpha] = pixels.at(uv);
+        total += area;
+        if alpha >= least {
+            counted += area;
+            sum.iter_mut().zip(colour).for_each(|(s, c)| *s += area * f32::from(c));
+        }
+    }
+    (counted > 0.).then(|| (sum.map(|s| (s / counted).round() as u8), counted / total))
+}
+
+/// Whether glass has a red or orange colour, which has little blue. Grey, black and greenish glass counts as clear.
+pub(super) fn is_red_or_orange([red, _, blue]: [u8; 3]) -> bool {
+    blue < red / 2 && red - blue > NOISE
+}
+
+/// Whether this is the joint of a window.
+pub(super) fn is_pane(bone: &str) -> bool {
     let bone = bone.to_ascii_lowercase();
-    ["window_", "windscreen", "sunroof", "door_"].iter().any(|p| bone.starts_with(p))
+    ["window_", "windscreen", "sunroof"].iter().any(|p| bone.starts_with(p))
+}
+
+/// Whether glass on this joint is a window and not the cover of a front lamp.
+pub(super) fn is_window(bone: &str) -> bool {
+    is_pane(bone) || bone.to_ascii_lowercase().starts_with("door_")
+}
+
+/// Whether a picture hides what is behind it everywhere.
+pub(super) fn is_solid(tex: &Texture) -> bool {
+    Pixels::decode(tex).is_some_and(|p| *p.opacity().start() >= SOLID)
 }
 
 /// Whether a texture shows nothing but one colourless shade with one opacity.
@@ -137,6 +173,27 @@ mod tests {
         assert_eq!(glass.solid_colour("lamp", &[(solid, 1.), (clear, 3.)]), None);
         assert_eq!(glass.solid_colour("lamp", &[]), None);
         assert_eq!(glass.solid_colour("unknown", &[(solid, 1.)]), None);
+    }
+
+    #[test]
+    fn the_colour_of_glass_counts_all_of_its_surface() {
+        let textures = textures();
+        let mut glass = LensGlass::new(Some(&textures), Some("car"));
+        let (red, green) = ([0.25, 0.5], [0.75, 0.5]);
+        assert_eq!(glass.colour("Lamp", &[(green, 1.)]), Some([10, 200, 10]));
+        assert_eq!(glass.colour("lamp", &[(red, 3.), (green, 1.)]), Some([153, 58, 10]));
+        assert_eq!(glass.colour("lamp", &[]), None);
+        assert_eq!(glass.colour("unknown", &[(red, 1.)]), None);
+    }
+
+    #[test]
+    fn dark_and_grey_glass_is_neither_red_nor_orange() {
+        for glass in [[50, 0, 0], [181, 0, 0], [64, 17, 26], [92, 8, 0], [255, 140, 0]] {
+            assert!(is_red_or_orange(glass), "{glass:?}");
+        }
+        for glass in [[0; 3], SHARED_GLASS, [8, 28, 24], [28, 22, 21], [172, 167, 168], [10, 0, 0], [0, 0, 120]] {
+            assert!(!is_red_or_orange(glass), "{glass:?}");
+        }
     }
 
     #[test]
