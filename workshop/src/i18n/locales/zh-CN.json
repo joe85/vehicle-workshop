@@ -562,6 +562,22 @@
     "stockHelp": "保留原厂原装部件",
     "none": "无",
     "noneHelp": "完全禁用涂装，仅保留可改色车漆层",
+    "liveryMode": {
+      "title": "涂装改色模式",
+      "help": "选择涂装是保持固定原色，还是在游戏内随车漆改色",
+      "auto": "自动",
+      "fixed": "不可改色（固定原色）",
+      "paintable": "可改色"
+    },
+    "liveryBg": {
+      "title": "透明区域底色"
+    },
+    "extras": {
+      "allOn": "全部开启",
+      "hidden": "已关闭: {{list}}",
+      "summary": "已启用 {{enabled}} / {{total}} 项附件",
+      "help": "取消勾选的附件将在转换与预览中移除"
+    },
     "reset": "重置改装",
     "restoreStock": "全部原装",
     "renderingPreview": "正在渲染预览图...",
@@ -609,6 +625,7 @@
       "VMT_ENGINEBAY3": "引擎室配件",
       "VMT_LIVERY_MOD": "涂装",
       "WORKSHOP_LIVERY": "车身涂装",
+      "WORKSHOP_EXTRA": "附件",
       "VMT_WHEELS_REAR_OR_HYDRAULICS": "后轮 / 液压"
     }
   },

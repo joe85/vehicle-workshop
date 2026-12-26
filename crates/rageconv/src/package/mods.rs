@@ -14,6 +14,7 @@ pub(crate) struct PreviewEntry {
     pub thumb_name: String,
     pub model_paths: Vec<std::path::PathBuf>,
     pub livery_texture: Option<String>,
+    pub extra_bone: Option<String>,
     pub angle: f32,
 }
 
@@ -64,6 +65,7 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
                     thumb_name: thumb_hash(&item.key),
                     model_paths: paths,
                     livery_texture: None,
+                    extra_bone: None,
                     angle: preview_angle(&item.mod_type),
                 });
             }
@@ -74,7 +76,17 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
             thumb_name: thumb_hash(&tex),
             model_paths: vec![],
             livery_texture: Some(tex),
+            extra_bone: None,
             angle: 0.0,
+        });
+    }
+    for extra in extra_bones(source, base) {
+        out.push(PreviewEntry {
+            thumb_name: thumb_hash(&extra),
+            model_paths: vec![],
+            livery_texture: None,
+            extra_bone: Some(extra),
+            angle: -39.0,
         });
     }
     Ok(out)
@@ -109,6 +121,8 @@ struct OptionSummary {
     model_name: String,
     label: String,
     linked_models: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_alpha: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -328,10 +342,6 @@ pub(crate) fn livery_textures(source: &Path) -> Result<Vec<String>> {
 }
 
 pub(crate) fn resolve_livery(source: &Path, selection: &Selection) -> Result<Option<String>> {
-    let mod_file = source.join(FILE);
-    if !mod_file.is_file() {
-        return Ok(None);
-    }
     let liveries = livery_textures(source)?;
     if liveries.is_empty() {
         return Ok(None);
@@ -345,7 +355,124 @@ pub(crate) fn resolve_livery(source: &Path, selection: &Selection) -> Result<Opt
         }
         return Ok(None);
     }
-    Ok(Some(String::new()))
+    if source.join(FILE).is_file() {
+        return Ok(Some(String::new()));
+    }
+    Ok(None)
+}
+
+pub(crate) fn resolve_livery_paintable(selection: &Selection) -> Option<bool> {
+    match selection.get("WORKSHOP_LIVERY_MODE").map(String::as_str) {
+        Some("paintable") => Some(true),
+        Some("fixed") => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_livery_bg(selection: &Selection) -> Option<[u8; 3]> {
+    let raw = selection.get("WORKSHOP_LIVERY_BG")?.trim();
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+pub(crate) fn resolve_hidden_extras(selection: &Selection) -> std::collections::BTreeSet<String> {
+    selection
+        .get("WORKSHOP_EXTRA_OFF")
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_extra_bone(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low == "extra_ten"
+        || low
+            .strip_prefix("extra_")
+            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn extra_bones(source: &Path, base: &str) -> Vec<String> {
+    let hi = source.join(format!("{base}_hi.yft"));
+    let yft = if hi.is_file() { hi } else { source.join(format!("{base}.yft")) };
+    if !yft.is_file() {
+        return vec![];
+    }
+    let Ok(g5) = rageconv::gta5::read_yft(&yft) else {
+        return vec![];
+    };
+    let Some(skel) = g5.fragment.drawable.skeleton.as_ref() else {
+        return vec![];
+    };
+    let mut seen = HashMap::<String, String>::new();
+    for b in &skel.bones {
+        if is_extra_bone(&b.name) {
+            seen.entry(b.name.to_ascii_lowercase()).or_insert_with(|| b.name.clone());
+        }
+    }
+    let mut items: Vec<String> = seen.into_values().collect();
+    items.sort_by(|a, b| {
+        let key = |s: &str| {
+            let low = s.to_ascii_lowercase();
+            if low == "extra_ten" {
+                (1u8, 10u32, low)
+            } else if let Some(n) = low.strip_prefix("extra_").and_then(|d| d.parse::<u32>().ok()) {
+                (0u8, n, low)
+            } else {
+                (2u8, 0u32, low)
+            }
+        };
+        key(a).cmp(&key(b))
+    });
+    items
+}
+
+fn texture_has_alpha(t: &rageconv::ir::Texture) -> bool {
+    let Some(mip) = t.mips.first().filter(|m| !m.is_empty()) else {
+        return false;
+    };
+    if t.dxgi_format == 77 {
+        // Fast BC3 alpha block scan: each 16-byte block starts with 2 alpha endpoints (a0, a1).
+        return mip.chunks_exact(16).any(|blk| blk[0] < 255 || blk[1] < 255);
+    }
+    rageconv::textures::decode::decode_rgba(mip, t.width as usize, t.height as usize, t.dxgi_format)
+        .map(|d| d.data.chunks_exact(4).any(|p| p[3] < 255))
+        .unwrap_or(false)
+}
+
+fn livery_alpha_map(source: &Path) -> HashMap<String, bool> {
+    let mut map = HashMap::new();
+    let Ok(rd) = fs::read_dir(source) else {
+        return map;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ytd")) {
+            continue;
+        }
+        let Ok(ytd) = rageconv::gta5::read_ytd(&p) else {
+            continue;
+        };
+        for tex in ytd.textures.iter().flatten() {
+            let Some(name) = tex.name.as_deref() else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if parse_sign_name(&low).is_some() {
+                map.entry(low).or_insert_with(|| texture_has_alpha(tex));
+            }
+        }
+    }
+    map
 }
 
 pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
@@ -375,21 +502,27 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
                 model_name: item.model_name.clone(),
                 label: item.label.clone(),
                 linked_models: item.linked_models.clone(),
+                has_alpha: None,
             });
         }
     }
 
     let liveries = livery_textures(source)?;
     if !liveries.is_empty() {
+        let alpha_map = livery_alpha_map(source);
         let idx = categories.len();
         index_by_type.insert("WORKSHOP_LIVERY".into(), idx);
         let options = liveries
             .into_iter()
-            .map(|name| OptionSummary {
-                key: name.clone(),
-                model_name: name.clone(),
-                label: name,
-                linked_models: vec![],
+            .map(|name| {
+                let has_alpha = alpha_map.get(&name.to_ascii_lowercase()).copied();
+                OptionSummary {
+                    key: name.clone(),
+                    model_name: name.clone(),
+                    label: name,
+                    linked_models: vec![],
+                    has_alpha,
+                }
             })
             .collect();
         categories.push(CategorySummary {
@@ -398,11 +531,40 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
         });
     }
 
+    let extras = extra_bones(source, base);
+    if !extras.is_empty() {
+        let idx = categories.len();
+        index_by_type.insert("WORKSHOP_EXTRA".into(), idx);
+        let options = extras
+            .into_iter()
+            .map(|name| OptionSummary {
+                key: name.clone(),
+                model_name: name.clone(),
+                label: name,
+                linked_models: vec![],
+                has_alpha: None,
+            })
+            .collect();
+        categories.push(CategorySummary {
+            mod_type: "WORKSHOP_EXTRA".into(),
+            options,
+        });
+    }
+
     let mut selected = load_selection(&source.join(FILE))?;
     selected.retain(|mod_type, key| {
-        index_by_type
-            .get(mod_type)
-            .is_some_and(|&i| categories[i].options.iter().any(|o| o.key == *key))
+        (mod_type == "WORKSHOP_LIVERY_MODE"
+            && index_by_type.contains_key("WORKSHOP_LIVERY")
+            && matches!(key.as_str(), "fixed" | "paintable"))
+            || (mod_type == "WORKSHOP_LIVERY_BG"
+                && index_by_type.contains_key("WORKSHOP_LIVERY")
+                && resolve_livery_bg(&BTreeMap::from([(mod_type.clone(), key.clone())])).is_some())
+            || (mod_type == "WORKSHOP_EXTRA_OFF"
+                && index_by_type.contains_key("WORKSHOP_EXTRA")
+                && !key.trim().is_empty())
+            || index_by_type
+                .get(mod_type)
+                .is_some_and(|&i| categories[i].options.iter().any(|o| o.key == *key))
     });
 
     Ok(serde_json::json!({

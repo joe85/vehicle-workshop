@@ -562,6 +562,22 @@
     "stockHelp": "Keep the factory original part",
     "none": "None",
     "noneHelp": "Disable livery overlay and keep paintable finish only",
+    "liveryMode": {
+      "title": "Livery Color Mode",
+      "help": "Choose whether the selected livery keeps fixed colors or tints with car paint",
+      "auto": "Auto",
+      "fixed": "Non-paintable (Fixed)",
+      "paintable": "Paintable"
+    },
+    "liveryBg": {
+      "title": "Transparent Base Color"
+    },
+    "extras": {
+      "allOn": "All enabled",
+      "hidden": "Hidden: {{list}}",
+      "summary": "{{enabled}} / {{total}} extras enabled",
+      "help": "Uncheck extras to remove them from the converted vehicle"
+    },
     "reset": "Reset mods",
     "restoreStock": "All stock",
     "renderingPreview": "Rendering preview...",
@@ -609,6 +625,7 @@
       "VMT_ENGINEBAY3": "Engine Fittings",
       "VMT_LIVERY_MOD": "Livery",
       "WORKSHOP_LIVERY": "Paint Livery",
+      "WORKSHOP_EXTRA": "Extras",
       "VMT_WHEELS_REAR_OR_HYDRAULICS": "Rear Wheels / Hydraulics"
     }
   },

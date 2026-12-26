@@ -465,11 +465,11 @@ pub fn embed_textures(graph: &mut Graph, textures: &[ir::Texture], only_referenc
                     let can_shrink = !is_plate
                         && t.width > 256
                         && t.height > 256
-                        && (t.mips.len() > 1 || matches!(t.dxgi_format, 87 | 28));
+                        && (t.mips.len() > 1 || matches!(t.dxgi_format, 87 | 28 | 29));
                     if !can_shrink {
                         return None;
                     }
-                    let uncompressed = matches!(t.dxgi_format, 87 | 28);
+                    let uncompressed = matches!(t.dxgi_format, 87 | 28 | 29);
                     Some((uncompressed, tiled_sizes[&jh], jh))
                 })
                 .max();

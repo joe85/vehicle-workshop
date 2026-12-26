@@ -506,6 +506,9 @@ pub fn build(
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     options.mods = mods::resolve(source, base, selected_mods)?;
     options.livery = mods::resolve_livery(source, selected_mods)?;
+    options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
+    options.livery_bg = mods::resolve_livery_bg(selected_mods);
+    options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
     options.shells = rageconv::convert::shell::find_shells(source, base)
         .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.

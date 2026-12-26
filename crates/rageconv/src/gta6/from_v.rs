@@ -447,6 +447,8 @@ pub struct PrepareOptions {
     pub preserve_skin: bool,
     pub alpha_badges: bool,
     pub livery: Option<String>,
+    pub livery_paintable: Option<bool>,
+    pub livery_bg: Option<[u8; 3]>,
     /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
     pub extra_shader_records: Vec<crate::materials::shadergroup::ShaderRecord>,
 }
@@ -1457,8 +1459,12 @@ pub fn materials_and_geometry(
     if let Some(livery_choice) = &o.livery {
         let low_choice = livery_choice.to_ascii_lowercase();
         for rec in &mut sg.shaders {
-            let is_paint = names
+            let vname = names
                 .get(&(rec.name_hash as u32))
+                .cloned()
+                .or_else(|| crate::materials::legacy_names::name(rec.name_hash as u32));
+            let is_paint = vname
+                .as_deref()
                 .is_some_and(|n| n.starts_with("vehicle_paint"));
             if !is_paint {
                 continue;
@@ -1576,6 +1582,7 @@ pub fn materials_and_geometry(
             plan.target.as_deref(),
             Some("standard_vehicle_2lyr") | Some("standard_vehicle_2lyr_lod")
         );
+        let mut full_livery_applied = false;
         if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 let second_name = rec.descriptor.params.iter().find_map(|p| {
@@ -1589,11 +1596,22 @@ pub fn materials_and_geometry(
                         if let Some(tex) = assets.get(&low).filter(|t| !t.mips.is_empty()) {
                             if let Ok(mut rgba) = decode_rgba_bytes(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
                                 if rgba.chunks_exact(4).any(|px| px[3] > 0) {
+                                    let opaque_px = rgba.chunks_exact(4).filter(|px| px[3] >= 128).count();
+                                    let full_livery = match o.livery_paintable {
+                                        Some(true) => false,
+                                        Some(false) => true,
+                                        None => opaque_px * 2 >= rgba.len() / 4,
+                                    };
+                                    let [bg_r, bg_g, bg_b] = if full_livery {
+                                        o.livery_bg.unwrap_or([255, 255, 255])
+                                    } else {
+                                        [255, 255, 255]
+                                    };
                                     for px in rgba.chunks_exact_mut(4) {
                                         let a = px[3] as u16;
-                                        px[0] = ((255 * (255 - a) + px[0] as u16 * a) / 255) as u8;
-                                        px[1] = ((255 * (255 - a) + px[1] as u16 * a) / 255) as u8;
-                                        px[2] = ((255 * (255 - a) + px[2] as u16 * a) / 255) as u8;
+                                        px[0] = ((bg_r as u16 * (255 - a) + px[0] as u16 * a) / 255) as u8;
+                                        px[1] = ((bg_g as u16 * (255 - a) + px[1] as u16 * a) / 255) as u8;
+                                        px[2] = ((bg_b as u16 * (255 - a) + px[2] as u16 * a) / 255) as u8;
                                         px[3] = 255;
                                     }
                                     let tex_name = format!("{namespace}/livery_{low}");
@@ -1611,13 +1629,28 @@ pub fn materials_and_geometry(
                                             width: tex.width,
                                             height: tex.height,
                                             depth: 1,
+                                            dimension: 2,
                                             mip_count: 1,
                                             dxgi_format: 29,
                                             mips: vec![rgba],
                                             ..Default::default()
                                         });
                                     }
-                                    if let Some(m) = mat.as_mut() {
+                                    if full_livery && reg.contains("standard_vehicle") {
+                                        let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
+                                        fixed.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
+                                        fixed.set_texture("SpecularTex", Some("C519947BDA597C29"), "native specular", Some(0xF16081FC))?;
+                                        fixed.set_texture("DiffuseTex", Some(&format!("{k:016X}")), "full-body livery", Some(jh as i64))?;
+                                        let slot = fixed.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
+                                        if let Some(b) = fixed.textures[slot].as_mut() {
+                                            b.set("source_texture", tex_name.as_str());
+                                        }
+                                        mat = Some(fixed);
+                                        white_modulation.insert(here);
+                                        livery_uv.insert(here);
+                                        full_livery_applied = true;
+                                        plan.approximations.push(format!("Applied full-body livery '{n}' as non-paintable standard_vehicle"));
+                                    } else if let Some(m) = mat.as_mut() {
                                         m.set_texture("DiffuseTex", Some(&format!("{k:016X}")), "livery overlay over paint", Some(jh as i64))?;
                                         let slot = m.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
                                         if let Some(b) = m.textures[slot].as_mut() {
@@ -1714,7 +1747,7 @@ pub fn materials_and_geometry(
             }
         }
         let mut extras = Dict::new();
-        if plan.v_shader.starts_with("vehicle_paint") && two_lyr {
+        if plan.v_shader.starts_with("vehicle_paint") && two_lyr && !full_livery_applied {
             let primary = has_list_prefix(&plan, [2.0, 1.0, 1.0]);
             let swatch = if primary {
                 if plan.v_shader == "vehicle_paint4" {

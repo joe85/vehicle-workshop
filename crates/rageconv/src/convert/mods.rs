@@ -186,7 +186,7 @@ fn filter_hidden_triangles(mut g: Geometry, hidden: &BTreeSet<i64>) -> Option<Ge
     Some(g)
 }
 
-fn hide_bones(frag: &mut Fragment, turn_off_names: &BTreeSet<String>) -> usize {
+pub fn hide_bones(frag: &mut Fragment, turn_off_names: &BTreeSet<String>) -> usize {
     if turn_off_names.is_empty() {
         return 0;
     }
