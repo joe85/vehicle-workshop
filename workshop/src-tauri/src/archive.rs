@@ -215,6 +215,27 @@ fn parse_carcols_mod_names(bytes: &[u8]) -> BTreeSet<String> {
     out
 }
 
+/// Every part file of the kits that this model uses, alternatives included.
+fn kit_parts(model: &str, variations: &[u8], carcols: &[u8]) -> BTreeSet<String> {
+    let text = String::from_utf8_lossy(variations);
+    let Ok(cars) = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')) else {
+        return BTreeSet::new();
+    };
+    let field = |row: roxmltree::Node, tag: &str| row.children().find(|n| n.has_tag_name(tag))
+        .and_then(|n| n.text()).unwrap_or("").trim().to_ascii_lowercase();
+    let kits: BTreeSet<_> = cars.descendants()
+        .filter(|r| r.has_tag_name("Item") && field(*r, "modelName") == model.to_ascii_lowercase())
+        .flat_map(|r| r.children().filter(|n| n.has_tag_name("kits")))
+        .flat_map(|r| r.children().filter(|n| n.has_tag_name("Item")))
+        .filter_map(|n| n.text()).map(|s| s.trim().to_ascii_lowercase()).collect();
+    let carcols = String::from_utf8_lossy(carcols);
+    carcols.split("<kitName>").skip(1)
+        .filter(|kit| kit.split_once("</kitName>").is_some_and(|(name, _)| kits.contains(&name.trim().to_ascii_lowercase())))
+        .flat_map(|kit| parse_carcols_mod_names(kit.as_bytes()))
+        .map(|name| format!("{name}.yft"))
+        .collect()
+}
+
 // Inside a `<base>_mods.rpf` walk only that model's part YFTs belong to the vehicle.
 fn part(name: &str, base: &str) -> bool {
     name.strip_suffix(".yft")
@@ -348,11 +369,10 @@ impl Catalog {
                 file.strip_prefix(&key).is_some_and(|suffix| AUDIO_SUFFIXES.contains(&suffix)));
         }
         if !attachments.is_empty() {
-            let declared = body_kit::body_parts(
-                name,
-                files.get("carvariations.meta").copied().unwrap_or_default(),
-                files.get("carcols.meta").copied().unwrap_or_default(),
-            );
+            let variations = files.get("carvariations.meta").copied().unwrap_or_default();
+            let carcols = files.get("carcols.meta").copied().unwrap_or_default();
+            let mut declared = body_kit::body_parts(name, variations, carcols);
+            declared.extend(kit_parts(name, variations, carcols));
             for (owner, parts) in attachments {
                 for (file, bytes) in parts {
                     if owner != name && !declared.contains(file) {
@@ -1215,7 +1235,7 @@ mod tests {
     }
 
     #[test]
-    fn kit_alias_is_scoped_and_skips_alternatives() {
+    fn kit_alias_is_scoped_and_keeps_alternatives() {
         let cars = nested(&[("car.yft", b"base"), ("other.yft", b"other")]);
         let parts = nested(&[("kit_roof_1.yft", b"fenders"), ("kit_skirt_1.yft", b"bumper"),
             ("kit_b1.yft", b"a"), ("kit_b2.yft", b"b")]);
@@ -1234,7 +1254,9 @@ mod tests {
         let files = catalog.files("car").unwrap();
         assert_eq!(files["kit_roof_1.yft"], b"fenders");
         assert_eq!(files["kit_skirt_1.yft"], b"bumper");
-        assert!(!files.contains_key("kit_b1.yft"));
+        assert_eq!(files["kit_b1.yft"], b"a");
+        assert_eq!(files["kit_b2.yft"], b"b");
+        assert!(!catalog.files("other").unwrap().contains_key("kit_b1.yft"));
         assert!(!catalog.files("other").unwrap().contains_key("kit_roof_1.yft"));
     }
 

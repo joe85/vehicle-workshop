@@ -562,6 +562,8 @@
     "stockHelp": "保留原厂原装部件",
     "none": "无",
     "noneHelp": "完全禁用涂装，仅保留可改色车漆层",
+    "stockLiveryHelp": "保留车辆自带的涂装",
+    "missing_other": "{{count}} 个改装部件的文件未导入。请重新导入该车辆。",
     "reset": "重置改装",
     "restoreStock": "全部原装",
     "renderingPreview": "正在渲染预览图...",

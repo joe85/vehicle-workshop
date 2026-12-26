@@ -1461,15 +1461,21 @@ pub fn materials_and_geometry(
     let assets = o.texture_assets.as_ref();
     if let Some(livery_choice) = &o.livery {
         let low_choice = livery_choice.to_ascii_lowercase();
-        for rec in &mut sg.shaders {
-            let is_paint = names
-                .get(&(rec.name_hash as u32))
+        for (index, rec) in sg.shaders.iter_mut().enumerate() {
+            // The name table does not have every paint shader, so use the parsed name.
+            let is_paint = d5.shaders.get(index).and_then(|s| s.name.as_deref())
                 .is_some_and(|n| n.starts_with("vehicle_paint"));
             if !is_paint {
                 continue;
             }
             for p in &rec.descriptor.params {
-                if p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE {
+                if p.kind() != 0 || p.hash != mapping::SECOND_DIFFUSE {
+                    continue;
+                }
+                // Panels without a livery of their own stay plain.
+                let has_livery = rec.textures[p.index()].as_ref().and_then(|t| t.name.as_deref())
+                    .is_some_and(|n| n.to_ascii_lowercase().contains("_sign_"));
+                if has_livery {
                     if livery_choice.is_empty() {
                         rec.textures[p.index()] = None;
                     } else if let Some(tex) = assets.and_then(|a| a.get(&low_choice)) {
@@ -1581,7 +1587,9 @@ pub fn materials_and_geometry(
             plan.target.as_deref(),
             Some("standard_vehicle_2lyr") | Some("standard_vehicle_2lyr_lod")
         );
-        if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
+        if !custom && two_lyr && o.livery.as_deref().is_some_and(|name| !name.is_empty())
+            && plan.v_shader.starts_with("vehicle_paint")
+        {
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 let second_name = rec.descriptor.params.iter().find_map(|p| {
                     (p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)
@@ -1616,6 +1624,7 @@ pub fn materials_and_geometry(
                                             width: tex.width,
                                             height: tex.height,
                                             depth: 1,
+                                            dimension: 2,
                                             mip_count: 1,
                                             dxgi_format: 29,
                                             mips: vec![rgba],

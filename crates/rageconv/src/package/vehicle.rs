@@ -506,7 +506,7 @@ pub fn build(
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
     options.mods = mods::resolve(source, base, selected_mods)?;
     options.livery = mods::resolve_livery(source, selected_mods)?;
-    options.shells = rageconv::convert::shell::find_shells(source, base)
+    options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
         .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.

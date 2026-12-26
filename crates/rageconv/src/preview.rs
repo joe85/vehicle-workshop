@@ -630,6 +630,7 @@ fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragmen
         rageconv::convert::mods::apply_mods(&mut fragment, &source.to_string_lossy(), &mod_atts, None, &mut report)?;
     }
     let shells = rageconv::convert::shell::find_shells(folder, model);
+    let shells = crate::package::mods::remaining_shells(folder, model, &saved_mods, shells)?;
     rageconv::convert::shell::attach_shells(&mut fragment, &shells, source, &mut report);
     let drawable = &mut fragment.drawable;
     for g in drawable.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
@@ -731,7 +732,7 @@ pub fn run(folder: &Path) -> Result<()> {
     let secondary = style::fixed_car_paints(folder, model)[1];
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
     let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
-    let selected_livery = crate::package::mods::resolve_livery(&source, &saved_mods)?;
+    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
     let mats: Vec<_> = d
         .shaders
         .iter()

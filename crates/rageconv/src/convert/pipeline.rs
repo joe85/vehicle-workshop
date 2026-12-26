@@ -1117,8 +1117,20 @@ fn convert_level(
     } else {
         Default::default()
     };
-    if primary.or(bike_paint).is_some() {
+    if primary.or(bike_paint).is_some() && o.livery.is_none() {
         paint_layers.extend(local.liveries);
+    }
+    // Material choices read the parsed shaders, so the chosen livery has to be there as well.
+    if let Some(livery) = &o.livery {
+        for s in &mut g5.fragment.drawable.shaders {
+            if !s.name.as_deref().is_some_and(|n| n.starts_with("vehicle_paint")) { continue; }
+            for p in s.params.iter_mut().filter(|p| p.name.as_deref() == Some("DiffuseSampler2")) {
+                let Value::Dict(d) = &mut p.value else { continue };
+                if d.get("name").and_then(Value::as_str).is_some_and(|n| n.to_ascii_lowercase().contains("_sign_")) {
+                    d.set("name", livery.as_str());
+                }
+            }
+        }
     }
     let mut expected = vec![];
     let mut patches = vec![];
