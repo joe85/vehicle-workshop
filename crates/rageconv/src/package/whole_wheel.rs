@@ -23,7 +23,7 @@ use rageconv::{
 /// game's own part for exactly this share, so the record and the recipe say the same. The mesh is made larger by
 /// the inverse, which puts a tyre's tread near 0.67 of the mesh, where native tyres have it (0.664).
 const RIM_SHARE: f64 = 0.75;
-/// Two axles whose sizes or meshes differ by less than this many metres share one wheel.
+/// Two axles whose meshes differ by less than this many metres share one wheel.
 const SAME: f64 = 0.001;
 /// The rim bone that no wheel damage moves. All of a wheel follows it, so nothing in it can shift apart.
 const BONE: &str = "rim_non_dmg_lf";
@@ -128,6 +128,62 @@ fn same_mesh(a: &Lod, b: &Lod) -> bool {
             );
             x.len() == y.len() && x.iter().zip(&y).all(|(x, y)| (x - y).abs() <= SAME)
         })
+}
+/// Lip minus hub, along the axle. The rear slot draws this sign the other way from the front slot.
+fn face_dir(l: &Lod) -> f64 {
+    let outer = whole(l)[3];
+    let (mut lip, mut hub) = ((0., 0usize), (0., 0usize));
+    for g in pieces(l) {
+        for p in g.vertices.positions.as_f64_vec().chunks_exact(3) {
+            let r = p[1].hypot(p[2]);
+            if r > 0.90 * outer {
+                lip.0 += p[0];
+                lip.1 += 1;
+            } else if r < 0.25 * outer {
+                hub.0 += p[0];
+                hub.1 += 1;
+            }
+        }
+    }
+    let mean = |(sum, n): (f64, usize)| if n == 0 { 0. } else { sum / n as f64 };
+    mean(lip) - mean(hub)
+}
+fn mirror_x(v: &mut VertexData) {
+    let flip = |a: &NdArray, stride: usize| {
+        let mut data = a.to_f32();
+        for row in data.chunks_exact_mut(stride) {
+            row[0] = -row[0];
+        }
+        NdArray::from_f32(a.shape.clone(), &data)
+    };
+    v.positions = flip(&v.positions, 3);
+    if let Some(n) = v.normals.clone() {
+        v.normals = Some(flip(&n, 3));
+    }
+    if let Some(t) = v.tangents.clone() {
+        let stride = t.size() / v.count();
+        v.tangents = Some(flip(&t, stride));
+    }
+    let count = v.count();
+    for (_, t) in &mut v.extra_tangents.0 {
+        let stride = t.size() / count;
+        *t = flip(t, stride);
+    }
+}
+fn reverse_winding(indices: &NdArray) -> NdArray {
+    if indices.dtype == rageconv::value::DType::U32 {
+        let mut i = indices.to_u32();
+        for tri in i.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+        NdArray::from_u32(indices.shape.clone(), &i)
+    } else {
+        let mut i = indices.to_u16();
+        for tri in i.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+        NdArray::from_u16(indices.shape.clone(), &i)
+    }
 }
 fn texture_name(s: &Shader, names: &[&str]) -> Option<String> {
     s.params
@@ -346,7 +402,6 @@ pub(super) fn generate(
     textures: &BTreeMap<String, Texture>,
     axles: Option<wheels::Axles>,
 ) -> Result<(BTreeMap<String, Vec<u8>>, Value)> {
-    let axles = axles.ok_or("the wheel collision shapes in this pack are missing, or differ between left and right")?;
     let [front, back] = meshes(high)?;
     let front = front.ok_or("No reusable wheel")?;
     let back = back.unwrap_or_else(|| front.clone());
@@ -354,10 +409,23 @@ pub(super) fn generate(
     let low_front = low_front.ok_or("No reusable wheel")?;
     let low_back = low_back.unwrap_or_else(|| low_front.clone());
     let size = [whole(front[0]), whole(back[0])];
+    // FIX: leon4's front collision discs differ left to right, so the pack has no usable axle pair. Size that wheel from the visible mesh.
+    let from_collision = axles.is_some();
+    let axles = axles.unwrap_or_else(|| {
+        [0, 1].map(|i| {
+            let [x0, x1, _, outer] = size[i];
+            [outer, x1 - x0]
+        })
+    });
     let heights = heights(high);
     let fits = [0, 1].map(|i| {
         let [radius, width] = axles[i];
-        Fit::new([heights[i].unwrap_or(radius), width])
+        let outer = if from_collision {
+            heights[i].unwrap_or(radius)
+        } else {
+            radius
+        };
+        Fit::new([outer, width])
     });
     for (s, f) in size.iter().zip(fits) {
         // The mesh has to be a wheel of about the size the car rolls on.
@@ -365,11 +433,9 @@ pub(super) fn generate(
             return Err("The wheel's mesh and collision differ in size".into());
         }
     }
-    let close = |a: f64, b: f64| (a - b).abs() <= SAME;
-    let shared = same_mesh(front[0], back[0])
-        && close(fits[0].outer, fits[1].outer)
-        && close(fits[0].width, fits[1].width)
-        && close(fits[0].rim, fits[1].rim);
+    // FIX: identical visible wheels were split when the rear collision disc was a different width, and a rear mesh that faces the same way as the front was drawn inside out.
+    let shared = same_mesh(front[0], back[0]);
+    let mirror_rear = !shared && face_dir(front[0]) * face_dir(back[0]) > 0.;
     let truck = size[0][3] - rim_radius(high, front[0]) > 0.235 * size[0][3];
     let templates = if truck {
         ["rim_truck_003", "tyre_truck_001"]
@@ -385,7 +451,7 @@ pub(super) fn generate(
     };
     let mut files = BTreeMap::new();
     let mut report = json!({"resources":{},"hashes":{},"own_wheel_size":true,
-        "whole_wheel":{"shared": shared, "bone": BONE}});
+        "whole_wheel":{"shared": shared, "bone": BONE, "mirror_rear": mirror_rear}});
     let sets = [("", front, low_front), ("_rear", back, low_back)];
     for (i, (axle, high_lods, low_lods)) in
         sets.into_iter().enumerate().take(if shared { 1 } else { 2 })
@@ -437,7 +503,12 @@ pub(super) fn generate(
                     }
                     let mut v = piece(g, fit.units(), &refs[0], fixed)?;
                     PAINT.apply(&mut v);
-                    encode(&mut m, v, g, ids[&(id, is_tyre)], &refs[0].formats)?;
+                    let mut drawn = g.clone();
+                    if mirror_rear && i == 1 {
+                        mirror_x(&mut v);
+                        drawn.indices = reverse_winding(&g.indices);
+                    }
+                    encode(&mut m, v, &drawn, ids[&(id, is_tyre)], &refs[0].formats)?;
                 }
                 let mut hidden = model();
                 let g = unseen(fit.outer);

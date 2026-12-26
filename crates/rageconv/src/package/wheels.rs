@@ -359,6 +359,11 @@ pub(super) fn fit_axles(
             .map_or_else(|| f32::from_bits(u(b, off + k)) as f64 * ratio, |r| r[axle]);
         put(b, off + k, (scale as f32).to_bits())
     }
+    // FIX: a whole wheel registers a rim of 0.75 of the tyre. The clone kept the donor share, and the rear axle drew that smaller share.
+    if custom_rim.is_some() {
+        let b = &mut d.blocks[i].1;
+        put(b, off + 408, 0.75f32.to_bits());
+    }
     Ok(())
 }
 pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {

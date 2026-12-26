@@ -2272,11 +2272,6 @@ fn geometry_body(
                 }
             }
         }
-        if shaders[si as usize].extras.get("game_glass").is_some() {
-            let count = clear_glass_uv(&mut g.vertices);
-            report.add("approximation", "materials",
-                format!("{where_}: {count} glass vertices moved to the clear part of the game's glass texture"));
-        }
         if primary_panels.contains(&si) {
             g.vertices = primary_panel_colors(&g.vertices);
         } else if shaders[si as usize].extras.get("explicit_chrome").is_some() {

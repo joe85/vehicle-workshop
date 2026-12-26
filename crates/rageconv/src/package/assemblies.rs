@@ -98,13 +98,21 @@ fn split(l: &Lod) -> Result<Split> {
             let mut mask = vec![];
             for tri in g.indices.as_f64_vec().chunks_exact(3) {
                 let mut hits = 0;
+                let mut sum = 0.0;
                 for &v in tri {
-                    hits += (*r.get(v as usize).ok_or("Bad wheel triangle")? < cut) as usize
+                    let rad = *r.get(v as usize).ok_or("Bad wheel triangle")?;
+                    hits += (rad < cut) as usize;
+                    sum += rad;
                 }
-                if hits != 0 && hits != 3 {
-                    return Err("Fused wheel".into());
-                }
-                mask.push(hits == 3)
+                // FIX: the Impala rim and lip share one material, so mixed triangles are split by centroid.
+                let inside = if hits == 3 {
+                    true
+                } else if hits == 0 {
+                    false
+                } else {
+                    (sum / 3.0) < cut
+                };
+                mask.push(inside)
             }
             if !mask.contains(&true) || !mask.contains(&false) {
                 return Err("Fused wheel".into());
@@ -241,6 +249,35 @@ fn parts(f: &Fragment) -> Result<Vec<Split>> {
         return Err("Front and rear wheels differ".into());
     }
     Ok(front)
+}
+fn wheel_lods(f: &Fragment, bone: &str) -> Result<Vec<Split>> {
+    let bones = &f.drawable.skeleton.as_ref().ok_or("No wheel rig")?.bones;
+    for c in &f.children {
+        let Some(draw) = &c.drawable else { continue };
+        let Some(b) = bones.iter().find(|b| b.tag == c.bone_tag) else {
+            continue;
+        };
+        if !b.name.eq_ignore_ascii_case(bone) {
+            continue;
+        }
+        let lods: Vec<_> = draw
+            .lods
+            .iter()
+            .flatten()
+            .filter(|l| !l.models.is_empty())
+            .collect();
+        let Some(l) = lods.first() else { continue };
+        if l.models.iter().flat_map(|m| &m.geometries).any(|g| {
+            f.drawable
+                .shaders
+                .get(g.shader_index as usize)
+                .and_then(|s| s.name.as_deref())
+                .is_some_and(|s| s.starts_with("vehicle_tire"))
+        }) {
+            return lods.into_iter().map(split).collect();
+        }
+    }
+    Err("No reusable wheel".into())
 }
 pub(super) struct Reference {
     pub sk: Skeleton,
@@ -516,7 +553,6 @@ fn shader(
 ) -> Result<Shader> {
     let mut sh = neutral(reference);
     let paint = RimPaint::of(src);
-    let mut diffuse = false;
     for p in &src.params {
         if p.kind != "texture" {
             continue;
@@ -535,16 +571,13 @@ fn shader(
             let shared = name == SHARED_SPECULAR;
             // The shared map is plain white under wheel paint, so the neutral finish stays.
             if shared && paint == RimPaint::Wheel {
-                diffuse = true;
                 continue;
             }
             let stand_in = shared.then(|| textures.get("white")).flatten();
-            diffuse = name == SHARED_SIDEWALL;
             if let Some(colour) = texture.or(stand_in) {
                 let map = paint.finish_map(model, colour)?;
                 bind_texture(&mut sh, FINISH_SLOTS, map.key64, map.name_hash);
                 used.insert(map.name.clone().unwrap_or_default(), map);
-                diffuse = true;
             }
         // Without the texture (a GTA V shared one that the car doesn't ship) the neutral one stays.
         } else if let (Some(slots), Some(t)) = (texture_slots(param), texture) {
@@ -552,9 +585,7 @@ fn shader(
             used.entry(name).or_insert_with(|| t.clone());
         }
     }
-    if !diffuse {
-        return Err("Missing custom wheel diffuse".into());
-    }
+    // FIX: Hellaphant wheel pieces use default.sps with no colour map. Keep the neutral finish.
     Ok(sh)
 }
 fn generate(
@@ -580,11 +611,21 @@ fn generate(
             .filter_map(|t| Some((t.name.as_ref()?.to_lowercase(), t)))
             .collect();
     add_solids(name, &mut textures);
-    if source.join(wheels::WHOLE).is_file() {
-        return whole_wheel::generate(vi, name, (&f, low), &textures, axles);
+    // FIX: putting the source tyre inside the rim draws the rear face backwards. Keep the rim-only mesh and draw the source tyre as its own part.
+    println!("workshop:Keeping split wheels (rim-only rear face)");
+    let mut axles_split = vec![("", wheel_lods(&f, "wheel_lf")?, wheel_lods(low, "wheel_lf")?)];
+    match (wheel_lods(&f, "wheel_lr"), wheel_lods(low, "wheel_lr")) {
+        (Ok(high_rear), Ok(low_rear)) => axles_split.push(("_rear", high_rear, low_rear)),
+        (Err(_), Err(_)) => {}
+        (high_rear, low_rear) => {
+            return Err(format!(
+                "Rear wheel split failed ({}; {})",
+                high_rear.err().map(|e| e.to_string()).unwrap_or_else(|| "ok".into()),
+                low_rear.err().map(|e| e.to_string()).unwrap_or_else(|| "ok".into())
+            )
+            .into())
+        }
     }
-    let high = parts(&f)?;
-    let lower = parts(low)?;
     let mut report = json!({"resources":{},"hashes":{}});
     if source.join(wheels::OWN_SIZE).is_file() {
         report["own_wheel_size"] = json!(true);
@@ -605,6 +646,7 @@ fn generate(
         None
     };
     let mut files = BTreeMap::new();
+    for (axle, high, lower) in axles_split {
     let first = &high[0];
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
@@ -614,27 +656,19 @@ fn generate(
             hi = hi.max(x as f32)
         }
     }
-    let refs = if first.outer / (2. * first.radius) > 0.765 {
-        ["rim_truck_003", "tyre_truck_001"]
-    } else {
-        ["rim_muscle_030", "tyre_track_002"]
-    };
+    // FIX: the truck rim template draws the rear axle backwards. Custom rims use the muscle template.
+    let refs = ["rim_muscle_030", "tyre_track_002"];
+    // FIX: the game draws wheel width at 2 x tyre width. Dividing by rim radius made the rims and tyres too narrow.
+    let width = f64::from(hi - lo) * wheels::width_scale();
     for (k, template) in refs.into_iter().enumerate() {
         let reference = reference(vi, template, k)?;
-        let stem = format!("{}_{name}", ["rim", "tyre"][k]);
+        let stem = format!("{}_{name}{axle}", ["rim", "tyre"][k]);
         report["resources"][&stem]["reference"] = json!(template);
-        // Always draw the native tyre. Its shader sizes and layers the tyre from a four-bone
-        // bead/tread rig and per-vertex masks (colours, UV1/UV2) that only fit the native tyre's profile.
-        // Converted tyres copy them from the nearest native vertex and come out oversized, mis-textured
-        // or hidden inside the rim. The fit still comes from the measured source wheel.
-        if k == TYRE {
-            report["resources"][&stem][REFERENCE_DRAWABLE] = json!(true);
-            if source.join(wheels::LOW_PROFILE_TYRE).is_file() {
-                report["resources"][&stem][wheels::DRAWABLE] = json!(wheels::LOW_PROFILE_DRAWABLE);
-            }
+        // FIX: draw the source tyre beside the rim-only mesh.
+        if k == TYRE && source.join(wheels::LOW_PROFILE_TYRE).is_file() {
+            report["resources"][&stem][wheels::DRAWABLE] = json!(wheels::LOW_PROFILE_DRAWABLE);
         }
         if k == 0 {
-            let width = f64::from(hi - lo) * wheels::width_scale();
             report["resources"][&stem]["measurements"] =
                 json!([first.radius as f64, first.outer as f64, width])
         }
@@ -671,8 +705,12 @@ fn generate(
                         d.shaders
                             .push(shader(name, material, &reference.sh, &textures, &mut used)?)
                     }
-                    let units =
-                        Units::new(sample.radius, rim_width.filter(|_| k != TYRE));
+                    let draw_width = if k != TYRE {
+                        rim_width.or(Some(width))
+                    } else {
+                        Some(width)
+                    };
+                    let units = Units::new(sample.radius, draw_width);
                     let mut v = vertices(g, units, &reference, k != TYRE)?;
                     if k != TYRE {
                         RimPaint::of(material).apply(&mut v);
@@ -738,6 +776,7 @@ fn generate(
             report["hashes"][&file] = json!(digest(&data));
             files.insert(file, data);
         }
+    }
     }
     Ok((files, report))
 }
