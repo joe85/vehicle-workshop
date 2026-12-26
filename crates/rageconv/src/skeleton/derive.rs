@@ -1828,6 +1828,57 @@ fn repair_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Re
     Ok(Skeleton { bones, extras: src.extras.clone() })
 }
 
+/// Moves the joints that the game hangs its brakes on until they sit `inset` metres (front, rear) inside of their wheel.
+/// Joints that are already that far inside stay where they are.
+pub(crate) fn tuck_brakes(rig: &mut Skeleton, inset: [f64; 2], report: &mut ConversionReport) -> Result<(), String> {
+    let idx = name_index(&rig.bones);
+    let worlds = worlds_any(&rig.bones)?;
+    for c in CORNERS {
+        let need = inset[usize::from(!c.ends_with('f'))];
+        let Some(w) = lookup(&idx, &format!("wheel_{c}")).filter(|_| need > 0.0) else { continue };
+        let wheel = la::trans(&worlds[w])[0];
+        for part in ["brakedisc", "caliper"] {
+            let Some(i) = lookup(&idx, &format!("{part}_{c}")).filter(|&i| rig.bones[i].parent >= 0) else { continue };
+            let mut world = worlds[i];
+            if (wheel - world[0][3]) * wheel.signum() >= need {
+                continue;
+            }
+            world[0][3] = wheel - need * wheel.signum();
+            let bone = &mut rig.bones[i];
+            let (t, q) = local(&worlds[bone.parent as usize], &pivot_frame(bone, world)?)?;
+            set_local(bone, t, q);
+            if bone.inverse_bind.is_some() {
+                bone.inverse_bind = Some(m4_nd(&la::try_inv4(&world)?));
+            }
+            report.add("approximation", "skeleton", format!("{part}_{c}: moved {need:.3} m inside of its wheel, behind the rim"));
+        }
+    }
+    Ok(())
+}
+
+// In game the W223 mirror shells roll upward by the inverse of their source
+// roll about the vehicle's longitudinal axis. Neutralize that bind rotation
+// and its inverse together, keeping the pivot, mesh and signal in place.
+// Leave compound rotations, folding subtrees and other mounts alone.
+fn align_door_mirrors(bones: &mut [Bone], report: &mut Option<&mut ConversionReport>) -> Result<(), String> {
+    let idx = name_index(bones);
+    for (name, door) in [("mirror_l", "door_dside_f"), ("mirror_r", "door_pside_f")] {
+        let (Some(i), Some(parent)) = (lookup(&idx, name), lookup(&idx, door)) else { continue };
+        let b = &bones[i];
+        let [x, y, z, _] = b.rot();
+        if b.parent != parent as i64 || bones.iter().any(|child| child.parent == i as i64)
+            || b.scl().iter().any(|s| (s - 1.).abs() > 1e-5)
+            || x.abs() > 1e-6 || z.abs() > 1e-6 || y.abs() < 1e-6 {
+            continue;
+        }
+        bones[i].rotation = NdArray::from_f32(vec![4], &[0., 0., 0., 1.]);
+        let world = worlds_any(bones)?[i];
+        bones[i].inverse_bind = Some(m4_nd(&la::try_inv4(&world)?));
+        add_report(report, "approximation", format!("{name}: aligned mirror axes with {door} at the original pivot"));
+    }
+    Ok(())
+}
+
 fn align_rear_lamps(src: &Skeleton, drawable: Option<&Drawable>, report: &mut Option<&mut ConversionReport>)
                     -> Result<Skeleton, String> {
     let mut bones = src.bones.clone();
@@ -1891,6 +1942,7 @@ pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable
     let mut src = src.clone();
     if mode == "native" {
         src = rigid_source(&src, &mut report);
+        align_door_mirrors(&mut src.bones, &mut report)?;
         src = repair_hubs(&src, &mut report)?;
         src = align_rear_lamps(&src, drawable, &mut report)?;
     }
@@ -2140,6 +2192,33 @@ mod axle_tests {
     }
 
     #[test]
+    fn brakes_move_inside_of_their_wheel() {
+        let bone = |name: &str, parent, t: [f32; 3]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton { bones: vec![bone("chassis", -1, [0.; 3])], ..Default::default() };
+        for (c, y) in CORNERS.into_iter().zip([1.3, 1.3, -1.2, -1.2]) {
+            let x = if c.starts_with('l') { -0.78 } else { 0.78 };
+            rig.bones.push(bone(&format!("wheel_{c}"), 0, [x, y, 0.18]));
+            rig.bones.push(bone(&format!("hub_{c}"), 0, [x, y, 0.18]));
+        }
+        let (before, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let mut after = before.clone();
+        tuck_brakes(&mut after, [0.0, 0.1], &mut ConversionReport::default()).unwrap();
+        let (a, b) = (worlds_any(&before.bones).unwrap(), worlds_any(&after.bones).unwrap());
+        for (i, bone) in before.bones.iter().enumerate() {
+            let rear = bone.name.ends_with("_lr") || bone.name.ends_with("_rr");
+            let brake = bone.name.starts_with("brakedisc") || bone.name.starts_with("caliper");
+            let x = if rear && brake { a[i][0][3].signum() * 0.68 } else { a[i][0][3] };
+            assert!((b[i][0][3] - x).abs() < 1e-5, "{}", bone.name);
+            assert!((1..3).all(|k| (b[i][k][3] - a[i][k][3]).abs() < 1e-5), "{}", bone.name);
+        }
+    }
+
+    #[test]
     fn wheels_hang_from_the_joint_that_the_suspension_moves() {
         let bone = |name: &str, parent, t: [f32; 3]| Bone {
             name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
@@ -2208,6 +2287,45 @@ mod axle_tests {
             assert_eq!(repair(0.94, -0.94), None);
             assert_eq!(repair(0.62, -0.79), None);
             assert_eq!(mirrored_hub_x(p(0.94), p(0.78), p(-0.79), p(-0.6)), None);
+        }
+    }
+
+    #[test]
+    fn door_mirrors_keep_pivots_and_leave_the_signal_in_place() {
+        use crate::skeleton::vi_skeleton::m4_of_nd;
+        for (side, door, signal, sign) in [("mirror_l", "door_dside_f", "indicator_lm1", -1.),
+                                           ("mirror_r", "door_pside_f", "indicator_rm1", 1.)] {
+            let bone = |name: &str, parent, x| Bone {
+                name: name.into(), parent, translation: NdArray::from_f32(vec![3], &[x, 0.1, 0.2]),
+                scale: NdArray::from_f32(vec![3], &[1.; 3]),
+                rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+                ..Default::default()
+            };
+            let mut rig = Skeleton { bones: vec![bone("chassis", -1, 0.), bone(door, 0, sign * 0.8),
+                bone(side, 1, sign * 0.09), bone(signal, 1, sign * 0.17)], ..Default::default() };
+            rig.bones[1].rotation = NdArray::from_f32(vec![4], &[0., 0., 0.38268343, 0.9238795]);
+            rig.bones[2].rotation = NdArray::from_f32(vec![4], &[0., sign * 0.17364818, 0., 0.98480775]);
+            let before = worlds_any(&rig.bones).unwrap();
+            rig.bones[2].inverse_bind = Some(m4_nd(&la::try_inv4(&before[2]).unwrap()));
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            let after = worlds_any(&out.bones).unwrap();
+            assert_eq!(la::trans(&after[2]), la::trans(&before[2]));
+            assert_eq!(la::rot3(&after[2]), la::rot3(&after[1]));
+            assert_eq!(after[3], before[3]);
+            let (off, _) = derive_skeleton(&rig, "off", None, None).unwrap();
+            assert_eq!(off.bones[2].rotation, rig.bones[2].rotation);
+            let skin = la::matmul4(&after[2], &m4_of_nd(out.bones[2].inverse_bind.as_ref().unwrap()));
+            for (a, b) in skin.iter().flatten().zip(la::EYE4.iter().flatten()) {
+                assert!((a - b).abs() < 1e-6);
+            }
+            // A joint with its own children needs a different treatment.
+            rig.bones.push(bone("child", 2, 0.1));
+            let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+            assert_eq!(out.bones[2].rotation, rig.bones[2].rotation);
+            rig.bones.pop();
+            rig.bones[2].rotation = rig.bones[1].rotation.clone();
+            align_door_mirrors(&mut rig.bones, &mut None).unwrap();
+            assert_eq!(rig.bones[2].rotation, rig.bones[1].rotation);
         }
     }
 

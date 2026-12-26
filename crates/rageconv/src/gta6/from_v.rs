@@ -402,7 +402,7 @@ use crate::ir::{
 };
 use crate::materials::mapping::{self, MaterialPlan};
 use crate::materials::registry::ShaderRegistry;
-use crate::skeleton::derive::{derive_with_lights, DerivationPlan};
+use crate::skeleton::derive::{derive_with_lights, tuck_brakes, DerivationPlan};
 use crate::skeleton::shared::SharedRig;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -417,6 +417,8 @@ pub struct PrepareOptions {
     pub high_beams: Option<crate::skeleton::derive::HighBeams>,
     pub cabin_light: Option<crate::skeleton::derive::CabinLight>,
     pub tyres: Option<crate::convert::wheels::TyreFit>,
+    /// How far inside of its wheel the front and the rear brakes have to sit, in metres.
+    pub brake_inset: [f64; 2],
     pub motorcycle: bool,
     pub door_hinges: bool,
     pub recover_physics: bool,
@@ -832,6 +834,9 @@ impl<'a> Rigged<'a> {
         let cabin = o.cabin_light.map(|lamp| lamp.position());
         let (mut skeleton, plan) =
             derive_with_lights(own, &o.derived_bones, Some(drawable), Some(&mut *report), cabin, o.high_beams)?;
+        if native {
+            tuck_brakes(&mut skeleton, o.brake_inset, report)?;
+        }
         super::window_collision::align_movers(&mut skeleton, &o.window_movers, report)?;
         if o.tank && native {
             skeleton = crate::convert::tank::gunner_markers(&skeleton)?;

@@ -65,15 +65,11 @@ pub(super) async fn check_vise_update(current: String) -> Result<Option<ViseRele
     }).await.map_err(err)?
 }
 
-fn valid(folder: &Path) -> bool {
-    folder.is_absolute()
-        && ["vodka.exe", launcher::SUSPECT_EXE, launcher::DARNER_EXE]
-            .iter()
-            .any(|exe| folder.join(exe).is_file())
-}
+const RUNNER_PROMPT: &str = "Choose the VODKA, VIctory Suspect or Darner runner folder, or the LarpMoreBetter folder or its bin subfolder.";
+
 pub fn runner(dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(dir.join("runner-path.txt")) {
-        Ok(path) => Some(PathBuf::from(path)).filter(|p| valid(p)),
+        Ok(path) => launcher::runner_folder(Path::new(&path)),
         Err(_) => launcher::detect().ok(),
     }
 }
@@ -90,17 +86,15 @@ pub fn clear_manual(dir: &Path) -> Result<()> {
 #[tauri::command]
 pub(super) async fn choose_runner(app: tauri::AppHandle) -> Result<()> {
     if let Some(folder) = rfd::AsyncFileDialog::new()
-        .set_title("Choose the folder containing vodka.exe, victory-suspect.exe or darner.exe")
+        .set_title(RUNNER_PROMPT)
         .pick_folder()
         .await
     {
-        if !valid(folder.path()) {
-            return Err("Choose the folder containing vodka.exe, victory-suspect.exe or darner.exe.".into());
-        }
+        let runner = launcher::runner_folder(folder.path()).ok_or(RUNNER_PROMPT)?;
         let dir = data(&app)?;
         fs::write(
             dir.join("runner-path.txt"),
-            folder.path().to_str().ok_or("Invalid folder name")?,
+            runner.to_str().ok_or("Invalid folder name")?,
         )
         .map_err(err)?;
         let old = dir.join("vehicles-path.txt");
@@ -184,7 +178,7 @@ pub(super) fn install_plugin(
 }
 
 fn install(dir: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<()> {
-    if runner(dir).as_deref() != Some(folder) || !valid(folder) {
+    if runner(dir).as_deref() != Some(folder) || !launcher::valid_runner(folder) {
         return Err("Runner folder changed. Check setup again.".into());
     }
     launcher::ensure_game_closed().map_err(err)?;
@@ -289,7 +283,7 @@ pub(super) struct Upgrade {
 }
 
 fn check_target(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Result<(Option<Version>, String)> {
-    if runner(dir).as_deref() != Some(folder) || !valid(folder) {
+    if runner(dir).as_deref() != Some(folder) || !launcher::valid_runner(folder) {
         return Err("Runner folder changed. Select the runner folder again.".into());
     }
     if let Some(request) = upgrade {
@@ -547,6 +541,30 @@ mod tests {
         fs::write(dir.join("vise_core.dll"), "").unwrap();
         fs::write(dir.join("plugins/vise-vfs.asi"), "").unwrap();
         assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
+    }
+
+    #[test]
+    fn larp_more_better_uses_the_runtime_for_both_folder_choices() {
+        for exe in ["larp.exe", "larp-znver5.exe"] {
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path();
+            let root = dir.join("LarpMoreBetter");
+            let bin = root.join("bin");
+            fs::create_dir_all(bin.join("plugins")).unwrap();
+            fs::write(root.join("larp-launcher.exe"), "").unwrap();
+            let saved = dir.join("runner-path.txt");
+            fs::write(&saved, root.to_str().unwrap()).unwrap();
+            assert!(runner(dir).is_none());
+            fs::write(bin.join(exe), "").unwrap();
+            assert_eq!(runner(dir).as_ref(), Some(&bin));
+            assert!(target(dir).is_none());
+            fs::write(bin.join("vise_core.dll"), "").unwrap();
+            fs::write(bin.join("plugins/vise-vfs.asi"), "").unwrap();
+            for selected in [&root, &bin] {
+                fs::write(&saved, selected.to_str().unwrap()).unwrap();
+                assert_eq!(target(dir).unwrap(), bin.join("mods/stream/vehicles"));
+            }
+        }
     }
 
     #[test]
