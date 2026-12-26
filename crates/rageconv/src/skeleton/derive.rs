@@ -1828,6 +1828,34 @@ fn repair_hubs(src: &Skeleton, report: &mut Option<&mut ConversionReport>) -> Re
     Ok(Skeleton { bones, extras: src.extras.clone() })
 }
 
+/// Moves the joints that the game hangs its brakes on until they sit `inset` metres (front, rear) inside of their wheel.
+/// Joints that are already that far inside stay where they are.
+pub(crate) fn tuck_brakes(rig: &mut Skeleton, inset: [f64; 2], report: &mut ConversionReport) -> Result<(), String> {
+    let idx = name_index(&rig.bones);
+    let worlds = worlds_any(&rig.bones)?;
+    for c in CORNERS {
+        let need = inset[usize::from(!c.ends_with('f'))];
+        let Some(w) = lookup(&idx, &format!("wheel_{c}")).filter(|_| need > 0.0) else { continue };
+        let wheel = la::trans(&worlds[w])[0];
+        for part in ["brakedisc", "caliper"] {
+            let Some(i) = lookup(&idx, &format!("{part}_{c}")).filter(|&i| rig.bones[i].parent >= 0) else { continue };
+            let mut world = worlds[i];
+            if (wheel - world[0][3]) * wheel.signum() >= need {
+                continue;
+            }
+            world[0][3] = wheel - need * wheel.signum();
+            let bone = &mut rig.bones[i];
+            let (t, q) = local(&worlds[bone.parent as usize], &pivot_frame(bone, world)?)?;
+            set_local(bone, t, q);
+            if bone.inverse_bind.is_some() {
+                bone.inverse_bind = Some(m4_nd(&la::try_inv4(&world)?));
+            }
+            report.add("approximation", "skeleton", format!("{part}_{c}: moved {need:.3} m inside of its wheel, behind the rim"));
+        }
+    }
+    Ok(())
+}
+
 fn align_rear_lamps(src: &Skeleton, drawable: Option<&Drawable>, report: &mut Option<&mut ConversionReport>)
                     -> Result<Skeleton, String> {
     let mut bones = src.bones.clone();
@@ -2136,6 +2164,33 @@ mod axle_tests {
                     assert!((a - b).abs() < 1e-5);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn brakes_move_inside_of_their_wheel() {
+        let bone = |name: &str, parent, t: [f32; 3]| Bone {
+            name: name.into(), parent, translation: NdArray::from_f32(vec![3], &t),
+            scale: NdArray::from_f32(vec![3], &[1.; 3]),
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            ..Default::default()
+        };
+        let mut rig = Skeleton { bones: vec![bone("chassis", -1, [0.; 3])], ..Default::default() };
+        for (c, y) in CORNERS.into_iter().zip([1.3, 1.3, -1.2, -1.2]) {
+            let x = if c.starts_with('l') { -0.78 } else { 0.78 };
+            rig.bones.push(bone(&format!("wheel_{c}"), 0, [x, y, 0.18]));
+            rig.bones.push(bone(&format!("hub_{c}"), 0, [x, y, 0.18]));
+        }
+        let (before, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let mut after = before.clone();
+        tuck_brakes(&mut after, [0.0, 0.1], &mut ConversionReport::default()).unwrap();
+        let (a, b) = (worlds_any(&before.bones).unwrap(), worlds_any(&after.bones).unwrap());
+        for (i, bone) in before.bones.iter().enumerate() {
+            let rear = bone.name.ends_with("_lr") || bone.name.ends_with("_rr");
+            let brake = bone.name.starts_with("brakedisc") || bone.name.starts_with("caliper");
+            let x = if rear && brake { a[i][0][3].signum() * 0.68 } else { a[i][0][3] };
+            assert!((b[i][0][3] - x).abs() < 1e-5, "{}", bone.name);
+            assert!((1..3).all(|k| (b[i][k][3] - a[i][k][3]).abs() < 1e-5), "{}", bone.name);
         }
     }
 

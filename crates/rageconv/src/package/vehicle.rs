@@ -526,6 +526,9 @@ pub fn build(
     let assembly = own_wheels
         .then(|| assemblies::Assembly::convert(vi, source, name, &textures))
         .flatten();
+    if let Some(own) = &assembly {
+        options.brake_inset = own.brake_inset;
+    }
     if car {
         // The car's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
         options.tyres = Some(match &assembly {

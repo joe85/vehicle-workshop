@@ -46,6 +46,12 @@ const NEUTRAL_TEXTURES: [(&[i64], u64, i64); 3] = [
 /// Share of the wheel's width up to which the rim still counts as visible behind the tyre's bead.
 /// It leaves room for a lip that sits slightly deeper than the bead.
 const LIP_DEPTH: f32 = 0.05;
+/// Radii of the centre and the lug ring of the game's brake discs and of its calipers, and how far each reaches to
+/// the outside of the joint it hangs on, in metres.
+const STOCK_BRAKES: [(std::ops::Range<f32>, f32); 3] =
+    [(0.0..0.05, 0.044), (0.05..0.07, 0.044), (0.1..0.17, 0.05)];
+/// Room for the thickness of the spokes in front of brakes that have to move.
+const SPOKE_ROOM: f32 = 0.025;
 struct Split {
     parts: [Vec<Geometry>; 2],
     radius: f32,
@@ -182,6 +188,35 @@ fn lip_radius(parts: &[Vec<Geometry>; 2]) -> f32 {
     rim.iter()
         .filter(|&&(x, _)| x <= visible)
         .fold(0., |m, &(_, r)| m.max(r))
+}
+/// Which way along its own axle a left wheel faces outside: -1 on most cars, 1 when its joint is turned around.
+fn outside(f: &Fragment, wheel: &str) -> Result<f32> {
+    let bones = &f.drawable.skeleton.as_ref().ok_or("No wheel rig")?.bones;
+    let i = bones
+        .iter()
+        .position(|b| b.name.eq_ignore_ascii_case(wheel))
+        .ok_or("Missing wheel pairs")?;
+    let worlds = rageconv::skeleton::derive::worlds_any(bones)?;
+    Ok(if worlds[i][0][0] < 0. { 1. } else { -1. })
+}
+/// How far inside of the wheel's joint the game's brakes have to sit to stay behind a rim, from the distance to the
+/// outside of the joint and the radius of every vertex. Zero when the rim covers them where they are.
+fn brake_inset(rim: impl Iterator<Item = (f32, f32)>) -> f64 {
+    let mut face = [f32::NEG_INFINITY; STOCK_BRAKES.len()];
+    for (x, r) in rim {
+        for (face, (radii, _)) in face.iter_mut().zip(&STOCK_BRAKES) {
+            if radii.contains(&r) {
+                *face = face.max(x)
+            }
+        }
+    }
+    // A part of the rim without vertices says nothing.
+    let need = face
+        .iter()
+        .zip(&STOCK_BRAKES)
+        .filter(|(face, _)| face.is_finite())
+        .fold(0f32, |need, (face, (_, reach))| need.max(reach - face));
+    f64::from(if need > 0. { need + SPOKE_ROOM } else { 0. })
 }
 /// Repeat an array's most common row `n` times.
 pub(super) fn most_common_row(a: &NdArray, n: usize) -> NdArray {
@@ -613,6 +648,8 @@ pub struct Assembly {
     manifest: Value,
     /// Width in metres of the car's own front and rear tyres.
     pub tyre_widths: [f64; 2],
+    /// How far inside of their wheels the front and rear brakes have to sit, in metres.
+    pub brake_inset: [f64; 2],
 }
 impl Assembly {
     /// `None` keeps the native wheels.
@@ -671,6 +708,21 @@ fn generate(
     let mut files = BTreeMap::new();
     let main = designs.iter().flatten().next().ok_or("No reusable wheel")?;
     let tyre_widths = sizes.map(|s| s.width());
+    // FIX: the game's brakes stood in front of rims whose spokes sit deep on the hub. Their joints move behind the rim.
+    let mut inset = [0.; 2];
+    for (axle, inset) in inset.iter_mut().enumerate() {
+        let design = designs[axle].as_ref().unwrap_or(main);
+        let stretch = (sizes[axle].width() / design.size().width()) as f32;
+        let along = outside(&f, LEFT_WHEELS[axle])? * stretch;
+        let rim = design.near.1[0].parts[0]
+            .iter()
+            .flat_map(|g| profile(&g.vertices))
+            .map(|(x, r)| (x * along, r));
+        *inset = brake_inset(rim);
+    }
+    if inset != [0.; 2] {
+        println!("workshop:Moving the brakes behind the car's own rims ({:.3} m front, {:.3} m rear)", inset[0], inset[1]);
+    }
     // The truck rim's template drew the rear wheels of a car backwards, so every rim uses the muscle car's.
     let refs = ["rim_muscle_030", "tyre_track_002"];
     let stems = wheels::stems(name);
@@ -796,6 +848,7 @@ fn generate(
         files,
         manifest: report,
         tyre_widths,
+        brake_inset: inset,
     })
 }
 
@@ -991,6 +1044,17 @@ fn a_design_in_one_file_serves_every_distance() {
         sizes([model(0.3), None], [model(0.31), model(0.41)]),
         [Some([0.3, 0.31]), Some([0.41, 0.41])]
     );
+}
+
+#[test]
+fn brakes_only_move_behind_deep_rims() {
+    let inset = |hub: f32, spokes: f32| brake_inset([(hub, 0.04), (0.09, 0.06), (spokes, 0.14), (-0.1, 0.14)].into_iter());
+    assert_eq!(inset(0.09, 0.13), 0.);
+    // The part that sits deepest decides.
+    assert!((inset(0.004, 0.13) - 0.065).abs() < 1e-6);
+    assert!((inset(0.004, -0.05) - 0.125).abs() < 1e-6);
+    // A rim that is open in the middle.
+    assert_eq!(brake_inset([(0.13, 0.14)].into_iter()), 0.);
 }
 
 #[test]
