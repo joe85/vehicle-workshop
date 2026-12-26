@@ -313,6 +313,20 @@ pub(super) fn record_lamp_inputs(
     Ok(())
 }
 
+/// Lamp of a mod part. A part can leave its lamp without a texture, so light it white.
+pub(super) fn part_lamp_material(sh: &Shader, glow: Option<i64>) -> Result<Shader, String> {
+    let mut lamp = sh.clone();
+    let mat = lamp.material.as_deref_mut().ok_or("Missing part lamp material")?;
+    if mat.texture("DiffuseTex")?.is_none() {
+        mat.set_texture("DiffuseTex", Some("5D7A3A87CC19967D"), "native white", Some(0x5C74C225))?;
+    }
+    let mut variant = textured_rear_material(&lamp, None)?;
+    if let (Some(glow), Some(mat)) = (glow, variant.material.as_deref_mut()) {
+        mat.set_value("emissivemultiplier", &[glow as f64], "strength of a dark lamp texture")?;
+    }
+    Ok(variant)
+}
+
 pub(super) fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Result<Shader, String> {
     let mut variant = sh.clone();
     let mat = variant
@@ -340,14 +354,6 @@ pub(super) fn textured_rear_material(sh: &Shader, strength: Option<f64>) -> Resu
             &[gain.clamp(0., 1.)],
             "native bucket-0 emissive range",
         )?;
-        if mat.texture("DiffuseTex")?.is_none() {
-            mat.set_texture(
-                "DiffuseTex",
-                Some("5D7A3A87CC19967D"),
-                "native white",
-                Some(0x5C74C225),
-            )?;
-        }
         let emission = mat.schema.param("EmissiveTex")?.slot.unwrap() as usize;
         if mat.textures[emission].is_none() {
             mat.textures[emission] = mat.texture("DiffuseTex")?.cloned();

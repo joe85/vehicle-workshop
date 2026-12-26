@@ -1442,6 +1442,7 @@ pub fn materials_and_geometry(
         &g5.rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
+    let own_shaders = sg.shaders.len();
     if let Some(Value::List(extra)) = d5.extras.get("mod_shader_records") {
         for v in extra {
             sg.shaders.push(
@@ -1449,6 +1450,8 @@ pub fn materials_and_geometry(
             );
         }
     }
+    // Materials of the picked mod parts. The lamps of the vehicle itself keep their usual conversion.
+    let part_shaders = own_shaders as i64..sg.shaders.len() as i64;
     // Attached shells keep their parsed shaders in `d5.shaders` after the base entries; the raw
     // records must follow in the same order for `index` to address both lists alike.
     sg.shaders.extend(o.extra_shader_records.iter().cloned());
@@ -1954,7 +1957,7 @@ pub fn materials_and_geometry(
     }
     let mut lens_variants: Variants = vec![];
     let mut emitters = lamp_lenses::RearEmitters::new(o.texture_assets.as_ref());
-    let mut lamp_emitter_variants: Vec<((i64, Option<i64>), i64)> = Vec::new();
+    let mut lamp_emitter_variants: Vec<((i64, bool, Option<i64>), i64)> = Vec::new();
     let mut unclaimed_lens_variants: HashMap<i64, i64> = HashMap::new();
     let cabin = match o.cabin_light {
         Some(crate::skeleton::derive::CabinLight::Emitter(p)) => bones.iter()
@@ -2066,6 +2069,7 @@ pub fn materials_and_geometry(
             let mut gi = 0usize;
             for (source_geometry, mut g0) in panels.into_iter().enumerate() {
                 let body_atlas = shaders[g0.shader_index as usize].extras.get("body_atlas").is_some();
+                let mod_part = part_shaders.contains(&g0.shader_index);
                 if body_atlas {
                     let count = rigid_body_seams(&mut g0, v5_bones);
                     if count > 0 {
@@ -2124,7 +2128,7 @@ pub fn materials_and_geometry(
                             } else if o.motorcycle
                                 && shaders[g3.shader_index as usize].draw_bucket != 0
                                 && (shaders[g3.shader_index as usize].extras.get("supplied_lamp_atlas").is_some()
-                                    || (shaders[g3.shader_index as usize].name.as_deref()
+                                    || (mod_part && shaders[g3.shader_index as usize].name.as_deref()
                                         == Some("standard_vehicle_emissive_layer")
                                         && shaders[g3.shader_index as usize]
                                             .extras
@@ -2134,7 +2138,9 @@ pub fn materials_and_geometry(
                             {
                                 let si = g3.shader_index;
                                 let supplied = shaders[si as usize].extras.get("supplied_lamp_atlas").is_some();
-                                let mult = if supplied {
+                                let mult = if !mod_part {
+                                    None
+                                } else if supplied {
                                     let tex = shaders[si as usize]
                                         .material
                                         .as_deref()
@@ -2154,16 +2160,16 @@ pub fn materials_and_geometry(
                                 } else {
                                     Some(15)
                                 };
-                                let key = (si, mult);
+                                let key = (si, mod_part, mult);
                                 let vi = match lamp_emitter_variants.iter().find(|(k, _)| *k == key) {
                                     Some(&(_, v)) => v,
                                     None => {
-                                        let mut variant = lamp_lenses::textured_rear_material(&shaders[si as usize], None)?;
-                                        if let Some(m) = mult {
-                                            if let Some(mat) = variant.material.as_deref_mut() {
-                                                mat.set_value("emissivemultiplier", &[m as f64], "strength of a dark lamp texture")?;
-                                            }
-                                        }
+                                        let sh = &shaders[si as usize];
+                                        let variant = if mod_part {
+                                            lamp_lenses::part_lamp_material(sh, mult)?
+                                        } else {
+                                            lamp_lenses::textured_rear_material(sh, None)?
+                                        };
                                         let v = shaders.len() as i64;
                                         lamp_emitter_variants.push((key, v));
                                         shaders.push(variant);
@@ -2172,7 +2178,7 @@ pub fn materials_and_geometry(
                                 };
                                 g3.shader_index = vi;
                                 g3.vertices.colors.clear();
-                                if let Some(mat) = shaders[vi as usize].material.as_deref() {
+                                if let Some(mat) = shaders[vi as usize].material.as_deref().filter(|_| mod_part) {
                                     lamp_lenses::repair_shared_atlas_uv(&mut g3.vertices, mat)?;
                                 }
                                 report.add(
@@ -2189,7 +2195,7 @@ pub fn materials_and_geometry(
                                     let front = front_lenses.bind(part, v5_bones, &mut shaders, reg, report)?;
                                     for mut fp in front {
                                         let fsi = fp.shader_index;
-                                        let is_unclaimed_lamp_cover = shaders[fsi as usize].name.as_deref() == Some("standard_vehicle_glass")
+                                        let is_unclaimed_lamp_cover = mod_part && shaders[fsi as usize].name.as_deref() == Some("standard_vehicle_glass")
                                             && shaders[fsi as usize].extras.get("v_shader").and_then(Value::as_str) == Some("vehicle_vehglass")
                                             && reg.contains("standard_vehicle_alpha")
                                             && shaders[fsi as usize]

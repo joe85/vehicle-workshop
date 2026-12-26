@@ -431,6 +431,8 @@ pub fn embed_textures(graph: &mut Graph, textures: &[ir::Texture], only_referenc
         return Ok(rep);
     }
     let order: Vec<u32> = chosen.keys().copied().collect();
+    /// Leave files below the limit alone. Shrink larger ones with some room to spare.
+    const GPU_LIMIT: usize = 256 * 1024 * 1024;
     const GPU_BUDGET: usize = 220 * 1024 * 1024;
     let existing_gpu: usize = graph
         .nodes
@@ -450,7 +452,7 @@ pub fn embed_textures(graph: &mut Graph, textures: &[ir::Texture], only_referenc
         total_tex_gpu += aligned;
     }
     let mut shrunk: HashMap<u32, ir::Texture> = HashMap::new();
-    if existing_gpu + total_tex_gpu > GPU_BUDGET {
+    if existing_gpu + total_tex_gpu > GPU_LIMIT {
         let mut shrunk_count = 0usize;
         while existing_gpu + total_tex_gpu > GPU_BUDGET {
             let candidate = order
