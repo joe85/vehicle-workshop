@@ -666,8 +666,8 @@ fn generate(
         let reference = reference(vi, template, k)?;
         let stem = format!("{}_{name}{axle}", ["rim", "tyre"][k]);
         report["resources"][&stem]["reference"] = json!(template);
-        // FIX: draw the source tyre beside the rim-only mesh.
-        if k == TYRE && source.join(wheels::LOW_PROFILE_TYRE).is_file() {
+        let stock_tyre = source.join(wheels::LOW_PROFILE_TYRE).is_file();
+        if k == TYRE && stock_tyre {
             report["resources"][&stem][wheels::DRAWABLE] = json!(wheels::LOW_PROFILE_DRAWABLE);
         }
         if k == 0 {
@@ -684,11 +684,12 @@ fn generate(
                 skeleton: Some(reference.sk.clone()),
                 ..Default::default()
             };
-            // The game divides a rim by its box, so it keeps the native one even where the lip reaches past it.
-            if k != TYRE {
-                let half = whole_wheel::HALF_BOX;
-                d.bbox_min = Some(NdArray::from_f64(vec![3], &half.map(|x| -x)));
-                d.bbox_max = Some(NdArray::from_f64(vec![3], &half));
+            // The game divides a rim by its box, so it keeps the native one even where the tyre reaches past it.
+            let half = whole_wheel::HALF_BOX;
+            d.bbox_min = Some(NdArray::from_f64(vec![3], &half.map(|x| -x)));
+            d.bbox_max = Some(NdArray::from_f64(vec![3], &half));
+            if k == TYRE {
+                d.shaders.push(neutral(&reference.sh));
             }
             let mut used = BTreeMap::new();
             let mut ids = HashMap::new();
@@ -702,28 +703,35 @@ fn generate(
                 info.set("skin_flag", V::Int(0x25));
                 info.set("unk_16", V::Int(1));
                 model.extras.set("gta6", V::Dict(info));
-                for g in &sample.parts[k] {
-                    let id = g.shader_index;
+                // FIX: the game centres a tyre part on the joint and moves its bones, so the car's own tyre came off its
+                // rim. The rim part draws it, and the tyre part stays in place without anything to see.
+                if k == TYRE {
+                    whole_wheel::hide_tyre(&mut model, first.outer as f64, &reference)?;
+                }
+                let rim = sample.parts[0].iter().filter(|_| k != TYRE).map(|g| (g, false));
+                let tyre = sample.parts[TYRE]
+                    .iter()
+                    .filter(|_| k != TYRE && !stock_tyre)
+                    .map(|g| (g, true));
+                for (g, is_tyre) in rim.chain(tyre) {
+                    let id = (g.shader_index, is_tyre);
                     let material = src
                         .drawable
                         .shaders
-                        .get(id as usize)
+                        .get(id.0 as usize)
                         .ok_or("Wheel shader index")?;
                     if !ids.contains_key(&id) {
                         ids.insert(id, d.shaders.len() as i64);
-                        d.shaders
-                            .push(shader(name, material, &reference.sh, &textures, &mut used)?)
+                        d.shaders.push(if is_tyre {
+                            whole_wheel::tyre_shader(name, &textures, &reference.sh, material, &mut used)?
+                        } else {
+                            shader(name, material, &reference.sh, &textures, &mut used)?
+                        })
                     }
-                    let draw_width = if k != TYRE {
-                        rim_width.or(Some(width))
-                    } else {
-                        Some(width)
-                    };
-                    let units = Units::new(rim_radius as f32, draw_width);
-                    let mut v = vertices(g, units, &reference, k != TYRE)?;
-                    if k != TYRE {
-                        RimPaint::of(material).apply(&mut v);
-                    }
+                    let units = Units::new(rim_radius as f32, rim_width.or(Some(width)));
+                    let mut v = vertices(g, units, &reference, true)?;
+                    let paint = if is_tyre { whole_wheel::PAINT } else { RimPaint::of(material) };
+                    paint.apply(&mut v);
                     use rageconv::geometry::encode::{
                         encode_geometry, encode_in_pieces, EncodeOptions,
                     };

@@ -197,7 +197,7 @@ fn texture_name(s: &Shader, names: &[&str]) -> Option<String> {
 
 /// Every part takes the same bright metal, darkened by its texture. The paint that follows the car's wheel colour would
 /// take the native donor's, which is often black: gold wire spokes came out black in the game.
-const PAINT: RimPaint = RimPaint::Chrome;
+pub(super) const PAINT: RimPaint = RimPaint::Chrome;
 
 struct Materials<'a> {
     model: &'a str,
@@ -257,6 +257,23 @@ impl Materials<'_> {
         }
         Ok((sh, note))
     }
+}
+
+/// A rubber material on the native rim's shader, for a source tyre that is drawn by the rim part.
+pub(super) fn tyre_shader(
+    model: &str,
+    textures: &BTreeMap<String, Texture>,
+    reference: &Shader,
+    src: &Shader,
+    used: &mut BTreeMap<String, Texture>,
+) -> Result<Shader> {
+    let materials = Materials { model, textures, reference };
+    Ok(materials.shader(src, true, used)?.0)
+}
+/// Fills a tyre part with triangles that cannot be seen, for a wheel whose tyre is in the rim part.
+pub(super) fn hide_tyre(m: &mut Model, outer: f64, refs: &Reference) -> Result<()> {
+    let g = unseen(outer);
+    encode(m, piece(&g, [1., 1.], refs, 0)?, &g, 0, &refs.formats)
 }
 
 /// The vertex of the native rim whose skin and masks every vertex takes: one that only follows `BONE`.
