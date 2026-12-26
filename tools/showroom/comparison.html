@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@@MODEL@@ · Bay 01</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#141517; color:#f5f5f0; font:15px system-ui,sans-serif }
+header,main { width:min(94%,1520px); margin:auto }
+header,nav,footer { display:flex; align-items:center; flex-wrap:wrap; gap:12px }
+header { padding:28px 0 22px; border-bottom:1px solid #393a3c; justify-content:space-between }
+small { font-size:12px; text-transform:uppercase; letter-spacing:.12em; color:#b8babe }
+b { color:#ffda66; margin-right:12px }
+h1 { margin:3px 0 0; font-size:clamp(22px,3vw,34px); letter-spacing:-.025em; overflow-wrap:anywhere }
+h2,h3 { margin:24px 0 10px; font-size:17px; font-weight:550 }
+h3 { font-size:15px; color:#cccfd4; margin-top:10px }
+a,button { color:inherit; font:inherit; text-decoration:none; cursor:pointer }
+nav a,footer a,button { border:1px solid #424347; background:#222427; padding:9px 13px; border-radius:6px; font-size:14px }
+a:hover,button:hover,a:focus-visible,button:focus-visible { outline:2px solid #ffda66 }
+.pair,.grid { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)) }
+.photo { position:relative; display:block; border-radius:6px; overflow:hidden; background:#222427 }
+.photo img { width:100%; height:auto; display:block }
+.photo span { position:absolute; bottom:12px; left:12px; padding:5px 9px; font-size:11px; font-weight:700;
+    letter-spacing:.08em; text-transform:uppercase; border-radius:4px; background:#101114e6 }
+.day span { color:#ffda66 }
+.night span { color:#b6ceff }
+#doors { border-top:1px solid #393a3c; margin:36px 0; padding-top:6px }
+main { padding-bottom:48px }
+dialog { padding:0; border:0; color:inherit; background:#141517; max-width:98vw; max-height:98dvh }
+dialog::backdrop { background:#08090bea }
+dialog img { display:block; width:min(96vw,158dvh,1920px); max-width:100%; height:auto }
+footer { padding:12px; gap:8px }
+output { margin-right:auto }
+[hidden] { display:none }
+@media(max-width:680px) {
+    .pair { grid-template-columns:1fr }
+    nav { gap:6px }
+    nav a,footer a,button { font-size:13px; padding:8px }
+    output { width:100% }
+}
+</style>
+<header>
+<div><small><b>Bay 01</b>@@COUNT@@ photos</small><h1>@@MODEL@@</h1></div>
+<nav>@@LINKS@@</nav>
+</header>
+<main>
+@@PHOTOS@@
+</main>
+<dialog aria-label="Photo viewer">
+<img alt="">
+<footer>
+<output></output>
+<button id="switch"></button>
+<a target="_blank" rel="noopener">Full size ↗</a>
+<button id="prev" aria-label="Previous photo">←</button>
+<button id="next" aria-label="Next photo">→</button>
+<button id="close">Close</button>
+</footer>
+</dialog>
+<script>
+const shots = Array.from(document.querySelectorAll('.photo'));
+const viewer = document.querySelector('dialog'), picture = viewer.querySelector('img');
+const toggle = document.getElementById('switch');
+let current = 0;
+function show(i) {
+    current = (i + shots.length) % shots.length;
+    const shot = shots[current], label = shot.getAttribute('aria-label');
+    picture.alt = label;
+    picture.src = viewer.querySelector('a').href = shot.href;
+    viewer.querySelector('output').textContent = label;
+    const match = shots.findIndex(other => other !== shot && other.dataset.view === shot.dataset.view);
+    toggle.hidden = match < 0;
+    toggle.textContent = shot.classList.contains('day') ? 'Show night' : 'Show day';
+    toggle.onclick = () => show(match);
+}
+shots.forEach((shot, i) => shot.onclick = e => {
+    if (!viewer.showModal || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    show(i);
+    viewer.showModal();
+});
+document.getElementById('prev').onclick = () => show(current - 1);
+document.getElementById('next').onclick = () => show(current + 1);
+document.getElementById('close').onclick = () => viewer.close();
+viewer.onkeydown = e => {
+    if (e.key === 'ArrowLeft') show(current - 1);
+    if (e.key === 'ArrowRight') show(current + 1);
+};
+</script>
+</html>
