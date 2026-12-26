@@ -22,7 +22,7 @@ use rageconv::{
 /// the tyre when 0.985 was registered, and cars registered near this share are drawn right. `wheels::RIM_STEP` is the
 /// game's own part for exactly this share, so the record and the recipe say the same. The mesh is made larger by
 /// the inverse, which puts a tyre's tread near 0.67 of the mesh, where native tyres have it (0.664).
-const RIM_SHARE: f64 = 0.75;
+pub(super) const RIM_SHARE: f64 = 0.75;
 /// Two axles whose meshes differ by less than this many metres share one wheel.
 const SAME: f64 = 0.001;
 /// The rim bone that no wheel damage moves. All of a wheel follows it, so nothing in it can shift apart.
@@ -30,7 +30,7 @@ const BONE: &str = "rim_non_dmg_lf";
 /// Where the unseen tyre triangles are, as a share of the tyre's radius: inside the rubber, under the tread.
 const HIDDEN: f32 = 0.95;
 /// Half the box of a native wheel part: x is in units of twice the wheel's width, y and z of its diameter.
-const HALF_BOX: [f64; 3] = [0.25, 0.5, 0.5];
+pub(super) const HALF_BOX: [f64; 3] = [0.25, 0.5, 0.5];
 
 /// How the game will size one axle: registered tyre radius, width and rim radius.
 #[derive(Clone, Copy, Debug, PartialEq)]

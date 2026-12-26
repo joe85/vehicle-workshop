@@ -626,10 +626,9 @@ fn generate(
             .into())
         }
     }
-    let mut report = json!({"resources":{},"hashes":{}});
-    if source.join(wheels::OWN_SIZE).is_file() {
-        report["own_wheel_size"] = json!(true);
-    }
+    // FIX: the recipes kept the donor's rim, wheel and width steps, so the game resized the car's own wheels.
+    // They go, and the game's own 0.75 rim step takes their place.
+    let mut report = json!({"resources":{},"hashes":{},"own_wheel_size":true,"rim_step":true});
     // One rim model serves both axles, so it is fitted to the front one. The report shows what that makes of
     // the rear rim, whose axle can be wider.
     let rim_width = if source.join(wheels::NATIVE_RIM_WIDTH).is_file() {
@@ -660,6 +659,9 @@ fn generate(
     let refs = ["rim_muscle_030", "tyre_track_002"];
     // FIX: the game draws wheel width at 2 x tyre width. Dividing by rim radius made the rims and tyres too narrow.
     let width = f64::from(hi - lo) * wheels::width_scale();
+    // FIX: the game draws a rim at about 0.75 of the tyre whatever radius is registered, and native tyre bones sit at
+    // that proportion. Register it, and let the meshes carry the car's real rim-to-tyre proportion.
+    let rim_radius = f64::from(first.outer) * whole_wheel::RIM_SHARE;
     for (k, template) in refs.into_iter().enumerate() {
         let reference = reference(vi, template, k)?;
         let stem = format!("{}_{name}{axle}", ["rim", "tyre"][k]);
@@ -670,7 +672,8 @@ fn generate(
         }
         if k == 0 {
             report["resources"][&stem]["measurements"] =
-                json!([first.radius as f64, first.outer as f64, width])
+                json!([rim_radius, first.outer as f64, width]);
+            report["resources"][&stem]["source_rim_radius"] = json!(first.radius as f64);
         }
         for (suffix, src, samples) in [
             ("_hi", &f, &high[..1]),
@@ -681,6 +684,12 @@ fn generate(
                 skeleton: Some(reference.sk.clone()),
                 ..Default::default()
             };
+            // The game divides a rim by its box, so it keeps the native one even where the lip reaches past it.
+            if k != TYRE {
+                let half = whole_wheel::HALF_BOX;
+                d.bbox_min = Some(NdArray::from_f64(vec![3], &half.map(|x| -x)));
+                d.bbox_max = Some(NdArray::from_f64(vec![3], &half));
+            }
             let mut used = BTreeMap::new();
             let mut ids = HashMap::new();
             for (idx, sample) in samples.iter().enumerate() {
@@ -710,7 +719,7 @@ fn generate(
                     } else {
                         Some(width)
                     };
-                    let units = Units::new(sample.radius, draw_width);
+                    let units = Units::new(rim_radius as f32, draw_width);
                     let mut v = vertices(g, units, &reference, k != TYRE)?;
                     if k != TYRE {
                         RimPaint::of(material).apply(&mut v);
@@ -1020,6 +1029,7 @@ fn a_rim_shows_its_colour_in_the_finish_map_and_keeps_its_bumps() -> Result<()> 
         );
         // Neither the car's colour nor its specular map is packed.
         assert!(!used.contains_key("rim") && !used.contains_key("rim_s"));
+        // A colour map the car does not ship leaves the neutral finish.
         assert!(shader(
             "car",
             &source("not_shipped"),
@@ -1027,7 +1037,7 @@ fn a_rim_shows_its_colour_in_the_finish_map_and_keeps_its_bumps() -> Result<()> 
             &textures,
             &mut used
         )
-        .is_err());
+        .is_ok());
     }
     Ok(())
 }

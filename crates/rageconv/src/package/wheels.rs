@@ -537,7 +537,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
                     }
                 }
                 let paired = complete_set(&mut ids, &seen, &assigned, measures.is_some())?;
-                if whole && paired {
+                if (whole || manifest["rim_step"] == true) && paired {
                     ids.push(j(RIM_STEP));
                 }
                 if !paired && ids.len() == listed {
