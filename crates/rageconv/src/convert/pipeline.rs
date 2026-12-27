@@ -1073,6 +1073,7 @@ fn convert_level(
     let shaders = &mut g5.fragment.drawable.shaders;
     crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
     crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
+    crate::textures::material_colour::premultiply_emissive_alpha(shaders, &mut texs, name, &mut report);
     for (lamp, colour) in crate::convert::lens_colour::colour_lamps(&mut g5.fragment.drawable, &mut texs, name) {
         report.add("approximation", "lights", format!("{lamp}: colour {colour:?} of what lies behind the lens"));
     }

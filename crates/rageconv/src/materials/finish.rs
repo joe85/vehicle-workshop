@@ -482,6 +482,18 @@ pub(crate) fn apply(
         details.set("method", "estimated smooth wheel hardware reflection");
         plan.approximations.push("Flat normal with separate sidewall material: estimated reflective hardware finish".into());
         swatch(namespace, endpoint(power, 198.) ^ 0x07e0, assets, generated)?
+    } else if slots == [SPEC]
+        && plan.v_shader == "vehicle_mesh"
+        && source == "vehicle_generic_smallspecmap"
+        && input(plan, "BumpTex")
+            .and_then(Value::as_str)
+            .is_none_or(|b| b.eq_ignore_ascii_case("blank_normal"))
+        && scalar(plan, "Reflectivity").is_some_and(|p| p >= 0.2)
+    {
+        let power = scalar(plan, "Reflectivity").unwrap_or(0.45);
+        details.set("method", "estimated reflective shared smallspecmap trim");
+        plan.approximations.push("Shared vehicle_generic_smallspecmap with reflectivePower: estimated glossy trim finish".into());
+        swatch(namespace, endpoint(power, 198.) ^ 0x07e0, assets, generated)?
     } else if slots == PANEL && plan.native_paint_base() {
         // The preview's R/G intensity and smoothness encoding isn't verified
         // for layered paint. Replacing both native maps can black out the

@@ -548,12 +548,16 @@ pub fn shared_black_trim(
     shader: &ir::Shader,
     assets: &HashMap<String, ir::Texture>,
 ) -> Option<TrimFinish> {
-    if shader.name.as_deref() != Some("vehicle_mesh") || assets.contains_key("black") {
+    if shader.name.as_deref() != Some("vehicle_mesh") {
         return None;
     }
     let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
     let sampler = |key: &str| param(key)?.value.get("name")?.as_str();
-    if !sampler("DiffuseSampler")?.eq_ignore_ascii_case("black")
+    let diffuse = sampler("DiffuseSampler")?.to_lowercase();
+    if !matches!(
+        diffuse.as_str(),
+        "black" | "dinghyblack" | "vehicle_generic_black_plastic"
+    ) || assets.contains_key(&diffuse)
         || !texture_driven(&param("matDiffuseColor")?.value.as_nd()?.as_f64_vec())
     {
         return None;
@@ -723,8 +727,10 @@ fn shared_black_trim_fallback(
             _ => {}
         }
     }
-    diffuse.as_deref() == Some("black")
-        && (selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.]))
+    matches!(
+        diffuse.as_deref(),
+        Some("black" | "dinghyblack" | "vehicle_generic_black_plastic")
+    ) && (selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.]))
         && bump.as_deref().is_none_or(|b| b == "blank_normal")
 }
 
@@ -1189,14 +1195,15 @@ fn emissive_opaque_and_trim_with_shared_spec_map_to_expected_passes() {
     assert_eq!(plan_dark.target.as_deref(), Some("standard_vehicle"));
     assert_eq!(plan_dark.material.unwrap().draw_bucket, 3);
 
-    // 3. vehicle_mesh with shared "black" + shared SpecTex -> standard_vehicle (bucket 3) + native white
-    let mut rec_black = rec_dark;
-    rec_black.textures[0] = slot("black");
-    let plan_black = translate(&rec_black, &names, &reg, false, Some(&local), &HashSet::new(), false, false).unwrap();
-    assert_eq!(plan_black.target.as_deref(), Some("standard_vehicle"));
-    let mat_black = plan_black.material.unwrap();
-    assert_eq!(mat_black.draw_bucket, 3);
-    assert_eq!(mat_black.texture("DiffuseTex").unwrap().unwrap().get("key64").and_then(Value::as_str), Some("5D7A3A87CC19967D"));
+    // 3. vehicle_mesh with shared "black" / "dinghyblack" + shared SpecTex -> standard_vehicle (bucket 3)
+    for shared_dark in ["black", "dinghyblack"] {
+        let mut rec_black = rec_dark.clone();
+        rec_black.textures[0] = slot(shared_dark);
+        let plan_black = translate(&rec_black, &names, &reg, false, Some(&local), &HashSet::new(), false, false).unwrap();
+        assert_eq!(plan_black.target.as_deref(), Some("standard_vehicle"));
+        let mat_black = plan_black.material.unwrap();
+        assert_eq!(mat_black.draw_bucket, 3);
+    }
 }
 
 pub fn is_colour_atlas(pixels: &[u8]) -> bool {
@@ -1704,25 +1711,6 @@ pub(crate) fn translate_with_streams(
                                     act.action = "native".into();
                                     act.confidence = "HY".into();
                                     let msg = format!("Missing {rt} map '{srcv}' replaced by {label}");
-                                    act.result = Value::Str(msg.clone());
-                                    plan.approximations.push(msg);
-                                } else if tgt == Some("standard_vehicle")
-                                    && rt == "DiffuseTex"
-                                    && low == "black"
-                                    && trim.is_none()
-                                    && avail_some
-                                    && !avail_has("black")
-                                    && shared_black_trim_fallback(rec, names, vn, available_textures)
-                                {
-                                    m.set_texture("DiffuseTex", Some("5D7A3A87CC19967D"), "native white", Some(0x5C74C225))?;
-                                    let c = TRIM_BLACK.map(|x| {
-                                        let s = f64::from(x) / 255.;
-                                        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-                                    });
-                                    m.set_value("TintOverride", &[c[0], c[1], c[2], 0.], "shared black trim")?;
-                                    act.action = "native".into();
-                                    act.confidence = "HY".into();
-                                    let msg = "Missing DiffuseTex 'black' replaced by TRIM_BLACK over native white".to_string();
                                     act.result = Value::Str(msg.clone());
                                     plan.approximations.push(msg);
                                 } else if pname.to_lowercase() == "bumptex"

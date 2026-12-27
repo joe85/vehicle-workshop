@@ -1689,7 +1689,21 @@ pub fn materials_and_geometry(
             }
             white_modulation.insert(here);
         }
-        if !custom && shared_trim.is_some() && plan.target.as_deref() == Some("standard_vehicle") {
+        let shared_dark_trim = shared_trim.is_some()
+            || (!custom
+                && plan.v_shader == "vehicle_mesh"
+                && plan.target.as_deref() == Some("standard_vehicle")
+                && plan.actions.iter().any(|a| {
+                    a.source.eq_ignore_ascii_case("DiffuseTex")
+                        && a.action == "native"
+                        && a.source_value.as_str().is_some_and(|n| {
+                            matches!(
+                                n.to_ascii_lowercase().as_str(),
+                                "black" | "dinghyblack" | "vehicle_generic_black_plastic"
+                            )
+                        })
+                }));
+        if !custom && shared_dark_trim && plan.target.as_deref() == Some("standard_vehicle") {
             let m = mat.as_mut().ok_or("Missing trim material")?;
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 crate::materials::finish::bind_black_trim(m, namespace, assets, finishes)?;
