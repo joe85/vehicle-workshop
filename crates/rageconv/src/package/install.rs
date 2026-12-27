@@ -320,6 +320,8 @@ fn generate(
             } else if fixed {
                 report["records"][n]["roof"] = json!("fixed");
             }
+        }
+        if car || layouts[t].group == "motorbikes" {
             if let Some(axles) = wheels::from_manifest(&ini)? {
                 wheels::fit_axles(&mut d, n, axles, None)?;
                 report["records"][n]["wheel_axles"] = json!(axles);

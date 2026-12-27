@@ -572,20 +572,21 @@ pub fn build(
         options.cabin_light = cabin;
     }
     let marine = d.group.starts_with("boats_");
+    let bike = d.group == "motorbikes";
     let own_wheels = wheels::CUSTOM_WHEELS
         && wheel_choice == wheels::Wheels::Own
         && !marine
-        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
+        && !matches!(d.group.as_str(), "flyers" | "military");
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures))
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, bike))
         .flatten();
     if let Some(own) = &assembly {
         options.brake_inset = own.brake_inset;
     }
-    if car {
-        // The car's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
+    if car || assembly.is_some() {
+        // The vehicle's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
         options.tyres = Some(match &assembly {
             Some(own) => rageconv::convert::wheels::TyreFit { widths: Some(own.tyre_widths), scale: wheels::width_scale() },
             None => rageconv::convert::wheels::TyreFit { widths: None, scale },
@@ -727,8 +728,8 @@ pub fn build(
             if let Some(plan) = options.popup_pods.as_ref().filter(|_| popup) {
                 rageconv::convert::model_customizations::lamp_samples(plan, &mut lamps.positions, &mut lamps.strips);
             }
-            // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
-            if car {
+            // Custom wheels replace this fit when they are linked. Cars and motorbikes without a usable rim keep it.
+            if car || bike {
                 axles = wheels::dimensions(&report, scale);
             }
         }

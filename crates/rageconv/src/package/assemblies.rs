@@ -280,10 +280,15 @@ fn axle_sizes(
 }
 /// The levels of detail of the front and of the rear wheel model.
 type Models = [Option<Vec<Split>>; 2];
-/// Reads the wheel models of a car. Most cars have a single one, at the front.
-fn models(f: &Fragment) -> Result<Models> {
+/// Reads the wheel models of a vehicle. Most cars have a single one, at the front; motorbikes have only left-side bones.
+fn models(f: &Fragment, bike: bool) -> Result<Models> {
     let bones = &f.drawable.skeleton.as_ref().ok_or("No wheel rig")?.bones;
-    if !["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
+    let required: &[&str] = if bike {
+        &LEFT_WHEELS
+    } else {
+        &["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
+    };
+    if !required
         .iter()
         .all(|k| bones.iter().any(|b| b.name.eq_ignore_ascii_case(k)))
     {
@@ -652,8 +657,9 @@ impl Assembly {
         source: &Path,
         name: &str,
         paths: &[PathBuf],
+        bike: bool,
     ) -> Option<Self> {
-        generate(vi, source, name, paths)
+        generate(vi, source, name, paths, bike)
             .inspect_err(|e| println!("workshop:Keeping native wheels ({e})"))
             .ok()
     }
@@ -673,19 +679,20 @@ fn generate(
     source: &Path,
     name: &str,
     paths: &[PathBuf],
+    bike: bool,
 ) -> Result<Assembly> {
     let base = name.strip_suffix("_gta5").unwrap();
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
     let f = rageconv::gta5::read_yft(if hi.is_file() { &hi } else { &path })?.fragment;
-    let high = models(&f)?;
+    let high = models(&f, bike)?;
     let other = if hi.is_file() && path.is_file() {
         Some(rageconv::gta5::read_yft(path)?.fragment)
     } else {
         None
     };
     let low = other.as_ref().unwrap_or(&f);
-    let lower = models(low)?;
+    let lower = models(low, bike)?;
     let designs = [0, 1].map(|axle| Design::new([(&f, &high), (low, &lower)], axle));
     let shapes = LEFT_WHEELS.map(|wheel| shape_size(low, wheel).or_else(|| shape_size(&f, wheel)));
     let models = designs.each_ref().map(|d| d.as_ref().map(Design::size));
