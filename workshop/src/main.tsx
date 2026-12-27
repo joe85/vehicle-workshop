@@ -220,7 +220,7 @@ function LanguageOptions(){
     <p>{t("settings.language.description")}</p>
     <div className="rendererChoices" role="radiogroup" aria-labelledby="languageLabel">
       {supportedLanguages.map(({code,label})=>
-        <label key={code}>
+        <label key={code} lang={code}>
           <input type="radio" name="language" checked={i18n.language===code} onChange={()=>void i18n.changeLanguage(code as SupportedLanguage)}/>
           <span>{label}</span>
         </label>)}

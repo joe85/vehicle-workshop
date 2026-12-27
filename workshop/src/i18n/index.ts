@@ -1,22 +1,24 @@
 import i18n from "i18next"
 import { initReactI18next } from "react-i18next"
 import en from "./locales/en.json"
+import esCO from "./locales/es-CO.json"
+import ptBR from "./locales/pt-BR.json"
 import zhCN from "./locales/zh-CN.json"
 
 export const LANGUAGE_STORAGE_KEY = "workshop.language"
 
 export const supportedLanguages = [
   { code: "en", label: "English" },
+  { code: "es-CO", label: "Español (Colombia)" },
+  { code: "pt-BR", label: "Português (Brasil)" },
   { code: "zh-CN", label: "简体中文" },
 ] as const
 
 export type SupportedLanguage = (typeof supportedLanguages)[number]["code"]
 
 function normalizeLanguage(lang?: string | null): SupportedLanguage {
-  if (!lang) return "en"
-  const lower = lang.toLowerCase()
-  if (lower === "zh-cn" || lower.startsWith("zh")) return "zh-CN"
-  return "en"
+  const base = lang?.toLowerCase().split(/[-_]/, 1)[0]
+  return supportedLanguages.find(({ code }) => code.split("-")[0] === base)?.code ?? "en"
 }
 
 function detectInitialLanguage(): SupportedLanguage {
@@ -36,6 +38,8 @@ void i18n
   .init({
     resources: {
       en: { translation: en },
+      "es-CO": { translation: esCO },
+      "pt-BR": { translation: ptBR },
       "zh-CN": { translation: zhCN },
     },
     lng: initialLanguage,
