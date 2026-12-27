@@ -87,6 +87,8 @@ struct Dashboard {
     previews: bool,
     root: PathBuf,
     library: PathBuf,
+    shared_textures: PathBuf,
+    shared_texture_files: usize,
     online: bool,
     cars: Vec<Vehicle>,
 }
@@ -273,6 +275,14 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
     }
     cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
     let runner = setup::runner(&dir);
+    let shared_textures = dir.join("shared_textures");
+    let shared_texture_files = fs::read_dir(&shared_textures)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("ytd")))
+                .count()
+        })
+        .unwrap_or(0);
     Ok(Dashboard {
         vehicle_limit: launcher::vehicle_limit::MAX_INSTALLED,
         limit_warning: launcher::vehicle_limit::warning(),
@@ -287,6 +297,8 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         online: fs::read_dir(&root).is_ok() || setup::target(&dir).as_ref() == Some(&root),
         root,
         library,
+        shared_textures,
+        shared_texture_files,
         cars,
     })
 }
@@ -689,7 +701,11 @@ async fn render_preview(app: tauri::AppHandle, name: String, renderer: Option<St
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        cmd.current_dir(project()).env("RAGECONV_ROOT",project()).arg("gallery").arg(folder)
+        cmd.current_dir(project())
+            .env("RAGECONV_ROOT", project())
+            .env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
+            .arg("gallery")
+            .arg(folder)
             .env("RAGECONV_RENDERER", renderer)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         let output = job.spawn(&mut cmd)?.wait_with_output().map_err(err)?;
@@ -731,6 +747,7 @@ async fn render_mod_previews(
         let workers = threads.unwrap_or(4).clamp(1, 16);
         cmd.current_dir(project())
             .env("RAGECONV_ROOT", project())
+            .env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
             .env("RAGECONV_RENDER_THREADS", workers.to_string())
             .arg("gallery-mods")
             .arg(folder)
@@ -804,6 +821,33 @@ async fn gallery_image(
 }
 
 #[tauri::command]
+fn open_shared_textures(app: tauri::AppHandle) -> Result<String> {
+    let folder = data(&app)?.join("shared_textures");
+    fs::create_dir_all(&folder).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::{null, null_mut};
+        use windows_sys::{core::w, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
+        let wide: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                w!("open"),
+                wide.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err("Could not open shared textures folder".into());
+        }
+    }
+    Ok(folder.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn open_repository() -> Result<()> {
     #[cfg(windows)]
     {
@@ -845,6 +889,7 @@ fn main() {
             setup::install_vise,
             setup::check_vise_update,
             setup::install_plugin,
+            open_shared_textures,
             open_repository,
             updates::check_update,
             updates::install_update,

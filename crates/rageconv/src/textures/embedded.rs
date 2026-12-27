@@ -377,3 +377,88 @@ pub(crate) fn prepare_texture(
     }
     Some(nt)
 }
+
+/// Optional folder of user-supplied GTA V shared `.ytd` files (e.g. `vehshare*.ytd`).
+pub fn shared_textures_dir() -> Option<std::path::PathBuf> {
+    if let Some(v) = std::env::var_os("RAGECONV_SHARED_TEXTURES") {
+        let p = std::path::PathBuf::from(v);
+        if !p.as_os_str().is_empty() && p.is_dir() {
+            return Some(p);
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = std::path::PathBuf::from(local)
+            .join("local.rageconv.workshop")
+            .join("shared_textures");
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn shared_ytd_paths() -> Vec<std::path::PathBuf> {
+    let Some(dir) = shared_textures_dir() else {
+        return vec![];
+    };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut paths: Vec<_> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ytd")))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// Append fallback textures from `shared_textures/*.ytd`, preserving any vehicle-local textures
+/// and skipping generic placeholder names that have dedicated native VI replacements.
+pub fn append_shared_textures(
+    texs: &mut Vec<Texture>,
+    model: Option<&str>,
+    mut report: Option<&mut ConversionReport>,
+) {
+    let paths = shared_ytd_paths();
+    if paths.is_empty() {
+        return;
+    }
+    let mut seen: std::collections::HashSet<String> = texs
+        .iter()
+        .filter_map(|t| t.name.as_deref())
+        .map(str::to_lowercase)
+        .collect();
+    for p in paths {
+        let Ok(ytd) = read_ytd(&p) else { continue };
+        for t in ytd.textures.into_iter().flatten() {
+            let Some(name) = t.name.as_deref().filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let low = name.to_lowercase();
+            if seen.contains(&low) || crate::materials::mapping::generic_v_texture(&low) {
+                continue;
+            }
+            if let Some(nt) = prepare_texture(t, model, report.as_deref_mut()) {
+                seen.insert(low);
+                texs.push(nt);
+            }
+        }
+    }
+}
+
+/// Insert fallback textures from `shared_textures/*.ytd` into a preview asset map.
+pub fn insert_shared_assets(assets: &mut std::collections::HashMap<String, Texture>) {
+    for p in shared_ytd_paths() {
+        let Ok(ytd) = read_ytd(&p) else { continue };
+        for t in ytd.textures.into_iter().flatten() {
+            let Some(name) = t.name.as_deref().filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let low = name.to_lowercase();
+            if !assets.contains_key(&low) && !crate::materials::mapping::generic_v_texture(&low) {
+                assets.insert(low, t);
+            }
+        }
+    }
+}

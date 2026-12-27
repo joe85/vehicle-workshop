@@ -1048,6 +1048,7 @@ fn convert_level(
             texs.push(tx);
         }
     }
+    crate::textures::embedded::append_shared_textures(&mut texs, o.name.as_deref(), Some(&mut report));
     crate::textures::embedded::resolve_mesh_colours(&g5.fragment.drawable.shaders, &mut texs, &mut report);
     // A8 has no RGB channels. Give the solid black placeholder explicit RGB
     // before it is used as diffuse colour. Leave masks with coverage intact.

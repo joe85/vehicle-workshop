@@ -335,6 +335,15 @@
       "title": "Import library",
       "description": "Extracted source files and previews stay separate from your game."
     },
+    "sharedTextures": {
+      "title": "Shared textures folder",
+      "description": "Place GTA V shared .ytd files (such as vehshare*.ytd or vehicle_*.ytd exported from x64e.rpf) here so conversion and previews can use them as fallback textures.",
+      "count": "{{count}} .ytd files found",
+      "empty": "No .ytd files placed yet",
+      "open": "Open folder",
+      "opening": "Opening shared textures folder…",
+      "openedPrompt": "Opened the shared textures folder. Place shared GTA V .ytd files (e.g. vehshare.ytd) here, then rebuild or re-render previews."
+    },
     "notices": {
       "summary": "Stock photo reader · Third-party notices"
     }

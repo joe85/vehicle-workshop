@@ -47,6 +47,7 @@ pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: O
     }
     cmd.current_dir(project())
         .env("RAGECONV_ROOT", project())
+        .env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
         .arg("workshop")
         .arg(root)
         .arg(dir.join("imports"))

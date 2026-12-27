@@ -682,6 +682,7 @@ fn _textured_trim(
     }
     let bump = get("bumptex");
     let dirt = get("dirttex");
+    let trim_selector = selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.]);
     matches!(
         shader,
         "vehicle_interior"
@@ -692,11 +693,39 @@ fn _textured_trim(
             | "vehicle_cloth2"
     ) || (shader == "vehicle_mesh"
         && (bump.is_some_and(|b| supplied_has(supplied, b))
+            || (trim_selector
+                && bump.is_none_or(|b| b == "blank_normal" || generic_v_texture(b)))
             || (matches!(dirt, Some("no_dirt") | Some("nodirt")) && bump == Some("blank_normal"))
             || (matches!(
                 dirt,
                 Some("black") | Some("dinghyblack") | Some("vehicle_generic_black_plastic")
             ) && (bump == Some("blank_normal") || generic_v_texture(bump.unwrap_or(""))))))
+}
+
+fn shared_black_trim_fallback(
+    rec: &ShaderRecord,
+    names: &HashMap<u32, String>,
+    shader: Option<&str>,
+    supplied: Option<&HashSet<String>>,
+) -> bool {
+    if shader != Some("vehicle_mesh") || supplied.is_none_or(|s| s.is_empty() || supplied_has(supplied, "black")) {
+        return false;
+    }
+    let mut diffuse = None;
+    let mut bump = None;
+    let mut selector = Vec::new();
+    for p in &rec.descriptor.params {
+        let k = names.get(&p.hash).map(|s| s.to_ascii_lowercase());
+        match (p.kind(), k.as_deref()) {
+            (3, Some("diffusecolor")) => selector = unpack_f32(rec.value(p)),
+            (0, Some("diffusetex")) => diffuse = tex_name_lower(rec, p.index()),
+            (0, Some("bumptex")) => bump = tex_name_lower(rec, p.index()),
+            _ => {}
+        }
+    }
+    diffuse.as_deref() == Some("black")
+        && (selector.starts_with(&[2., 5., 5.]) || selector.starts_with(&[2., 6., 6.]))
+        && bump.as_deref().is_none_or(|b| b == "blank_normal")
 }
 
 /// Python `lantern_glass(diffuse, supplied)`.
@@ -1107,6 +1136,69 @@ fn bike_livery_matches_only_complete_siblings_of_the_default_skin() {
     assert_eq!(bike_livery("bike_sign_1", &assets, red), None);
 }
 
+#[test]
+fn emissive_opaque_and_trim_with_shared_spec_map_to_expected_passes() {
+    use crate::materials::shadergroup::{ParamDesc, TextureSlot};
+    let reg = ShaderRegistry::load().unwrap();
+    let local = HashSet::from(["dark".to_string()]);
+    let names = HashMap::from([
+        (1, "vehicle_emissive_opaque".to_string()),
+        (2, "vehicle_mesh".to_string()),
+        (joaat("DiffuseTex"), "DiffuseTex".to_string()),
+        (joaat("SpecularTex"), "SpecularTex".to_string()),
+        (joaat("BumpTex"), "BumpTex".to_string()),
+        (joaat("DiffuseColor"), "DiffuseColor".to_string()),
+    ]);
+    let tex_param = |label: &str, idx: u32| ParamDesc::new(joaat(label), idx << 2);
+    let slot = |name: &str| Some(TextureSlot { name: Some(name.to_string()), ..Default::default() });
+    let trim_color = [2.0f32, 5.0, 5.0, 0.0].iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<_>>();
+
+    // 1. vehicle_emissive_opaque with shared carbon_mesh_shader_spec -> bucket 3 + native white on DiffuseTex & EmissiveTex
+    let mut rec_emissive = ShaderRecord {
+        name_hash: 1,
+        draw_bucket: 0,
+        ..Default::default()
+    };
+    rec_emissive.descriptor.params = vec![
+        tex_param("DiffuseTex", 0),
+        tex_param("SpecularTex", 1),
+    ];
+    rec_emissive.textures = vec![slot("carbon_mesh_shader_spec"), slot("vehicle_generic_smallspecmap")];
+    let plan = translate(&rec_emissive, &names, &reg, false, Some(&local), &HashSet::new(), false, false).unwrap();
+    assert_eq!(plan.target.as_deref(), Some("standard_vehicle_emissive_layer"));
+    let mat = plan.material.unwrap();
+    assert_eq!(mat.draw_bucket, 3);
+    assert_eq!(mat.texture("DiffuseTex").unwrap().unwrap().get("key64").and_then(Value::as_str), Some("5D7A3A87CC19967D"));
+    assert_eq!(mat.texture("EmissiveTex").unwrap().unwrap().get("key64").and_then(Value::as_str), Some("5D7A3A87CC19967D"));
+
+    // 2. vehicle_mesh with local diffuse ("dark") + shared SpecTex -> standard_vehicle (bucket 3)
+    let mut rec_dark = ShaderRecord {
+        name_hash: 2,
+        draw_bucket: 0,
+        ..Default::default()
+    };
+    rec_dark.descriptor.params = vec![
+        tex_param("DiffuseTex", 0),
+        tex_param("SpecularTex", 1),
+        tex_param("BumpTex", 2),
+        ParamDesc::new(joaat("DiffuseColor"), (16u32 << 20) | (0u32 << 2) | 3),
+    ];
+    rec_dark.textures = vec![slot("dark"), slot("carbon_mesh_shader_spec"), slot("blank_normal")];
+    rec_dark.buffers = vec![trim_color.clone()];
+    let plan_dark = translate(&rec_dark, &names, &reg, false, Some(&local), &HashSet::new(), false, false).unwrap();
+    assert_eq!(plan_dark.target.as_deref(), Some("standard_vehicle"));
+    assert_eq!(plan_dark.material.unwrap().draw_bucket, 3);
+
+    // 3. vehicle_mesh with shared "black" + shared SpecTex -> standard_vehicle (bucket 3) + native white
+    let mut rec_black = rec_dark;
+    rec_black.textures[0] = slot("black");
+    let plan_black = translate(&rec_black, &names, &reg, false, Some(&local), &HashSet::new(), false, false).unwrap();
+    assert_eq!(plan_black.target.as_deref(), Some("standard_vehicle"));
+    let mat_black = plan_black.material.unwrap();
+    assert_eq!(mat_black.draw_bucket, 3);
+    assert_eq!(mat_black.texture("DiffuseTex").unwrap().unwrap().get("key64").and_then(Value::as_str), Some("5D7A3A87CC19967D"));
+}
+
 pub fn is_colour_atlas(pixels: &[u8]) -> bool {
     let Some(first) = pixels.first_chunk::<4>() else {
         return false;
@@ -1248,6 +1340,7 @@ pub(crate) fn translate_with_streams(
                 | Some("vehicle_blurredrotor_emissive")
                 | Some("vehicle_lightsemissive")
                 | Some("vehicle_dash_emissive_opaque")
+                | Some("vehicle_emissive_opaque")
                 | Some("vehicle_vehglass")
                 | Some("vehicle_vehglass_inner")
         )
@@ -1302,14 +1395,20 @@ pub(crate) fn translate_with_streams(
                 "HY",
                 "night emissive diffuse atlas on the vehicle emissive layer",
             );
-        } else if (lantern || decoration) && registry.contains("standard_vehicle_emissive_layer") {
+        } else if (lantern || decoration || vn == Some("vehicle_emissive_opaque"))
+            && registry.contains("standard_vehicle_emissive_layer")
+        {
             target = Some("standard_vehicle_emissive_layer".into());
             rule = ShaderRule::simple(
                 "",
                 target.as_deref(),
                 Some(3),
                 "HY",
-                "decorative glow using the native exhaust emissive bucket",
+                if vn == Some("vehicle_emissive_opaque") {
+                    "always-on emissive surface using the native bucket-3 emissive layer"
+                } else {
+                    "decorative glow using the native exhaust emissive bucket"
+                },
             );
         } else if _rotor_layer(vn, &base)
             && avail_has(&base)
@@ -1339,7 +1438,9 @@ pub(crate) fn translate_with_streams(
         }
     }
     if target.as_deref() != Some("standard_vehicle")
-        && (trim == Some(TrimFinish::Textured) || _textured_trim(rec, names, vn, available_textures, tank))
+        && (trim == Some(TrimFinish::Textured)
+            || _textured_trim(rec, names, vn, available_textures, tank)
+            || shared_black_trim_fallback(rec, names, vn, available_textures))
         && registry.contains("standard_vehicle")
     {
         target = Some("standard_vehicle".into());
@@ -1580,9 +1681,12 @@ pub(crate) fn translate_with_streams(
                                         Value::Str(format!("'{srcv}' does not hold metal and roughness: {label}"));
                                 } else if tgt == Some("standard_vehicle_emissive_layer")
                                     && ((plan.v_shader.starts_with("vehicle_dash_emissive") && rt == "SpecularTex")
-                                        || (plan.v_shader == "vehicle_lightsemissive"
-                                            && rt == "DiffuseTex"
-                                            && !use_shared_texture(&low, available_textures)))
+                                        || (matches!(
+                                            plan.v_shader.as_str(),
+                                            "vehicle_lightsemissive" | "vehicle_emissive_opaque"
+                                        ) && rt == "DiffuseTex"
+                                            && (!use_shared_texture(&low, available_textures)
+                                                || low == "carbon_mesh_shader_spec")))
                                     && avail_some
                                     && !avail_has(&low)
                                 {
@@ -1594,9 +1698,31 @@ pub(crate) fn translate_with_streams(
                                         LAMP_SPECULAR
                                     };
                                     m.set_texture(rt, Some(key), label, Some(hash))?;
+                                    if rt == "DiffuseTex" && plan.v_shader == "vehicle_emissive_opaque" {
+                                        m.set_texture("EmissiveTex", Some(key), label, Some(hash))?;
+                                    }
                                     act.action = "native".into();
                                     act.confidence = "HY".into();
                                     let msg = format!("Missing {rt} map '{srcv}' replaced by {label}");
+                                    act.result = Value::Str(msg.clone());
+                                    plan.approximations.push(msg);
+                                } else if tgt == Some("standard_vehicle")
+                                    && rt == "DiffuseTex"
+                                    && low == "black"
+                                    && trim.is_none()
+                                    && avail_some
+                                    && !avail_has("black")
+                                    && shared_black_trim_fallback(rec, names, vn, available_textures)
+                                {
+                                    m.set_texture("DiffuseTex", Some("5D7A3A87CC19967D"), "native white", Some(0x5C74C225))?;
+                                    let c = TRIM_BLACK.map(|x| {
+                                        let s = f64::from(x) / 255.;
+                                        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+                                    });
+                                    m.set_value("TintOverride", &[c[0], c[1], c[2], 0.], "shared black trim")?;
+                                    act.action = "native".into();
+                                    act.confidence = "HY".into();
+                                    let msg = "Missing DiffuseTex 'black' replaced by TRIM_BLACK over native white".to_string();
                                     act.result = Value::Str(msg.clone());
                                     plan.approximations.push(msg);
                                 } else if pname.to_lowercase() == "bumptex"

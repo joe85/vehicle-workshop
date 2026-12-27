@@ -335,6 +335,15 @@
       "title": "导入库",
       "description": "解压后的源文件和预览图会与游戏文件分开存放。"
     },
+    "sharedTextures": {
+      "title": "共享贴图目录",
+      "description": "将 GTA 5 共享贴图文件（如从 x64e.rpf 导出的 vehshare*.ytd、vehicle_*.ytd）放入此文件夹，转换与预览时会自动作为后备贴图库读取。",
+      "count": "已检测到 {{count}} 个 .ytd 文件",
+      "empty": "暂未放入 .ytd 文件",
+      "open": "打开共享贴图目录",
+      "opening": "正在打开共享贴图目录…",
+      "openedPrompt": "已打开共享贴图目录，请将 GTA 5 共享 .ytd 文件（如 vehshare.ytd）放入此处，然后重新构建或重新生成预览。"
+    },
     "notices": {
       "summary": "原版图片读取器 · 第三方声明"
     }
