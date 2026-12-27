@@ -335,6 +335,15 @@
       "title": "Biblioteca de importações",
       "description": "Os arquivos de origem extraídos e as prévias ficam separados do jogo."
     },
+    "sharedTextures": {
+      "title": "Pasta de texturas compartilhadas",
+      "description": "Coloque aqui os arquivos .ytd compartilhados do GTA V (como vehshare*.ytd ou vehicle_*.ytd exportados de x64e.rpf) para que a conversão e as prévias possam usá-los como texturas de fallback.",
+      "count": "{{count}} arquivos .ytd encontrados",
+      "empty": "Nenhum arquivo .ytd colocado ainda",
+      "open": "Abrir pasta",
+      "opening": "Abrindo pasta de texturas compartilhadas…",
+      "openedPrompt": "A pasta de texturas compartilhadas foi aberta. Coloque aqui os arquivos .ytd compartilhados do GTA V (por ex. vehshare.ytd) e depois reconstrua ou renderize novamente as prévias."
+    },
     "notices": {
       "summary": "Leitor de fotos originais · Avisos de terceiros"
     }
