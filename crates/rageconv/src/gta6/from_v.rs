@@ -2066,6 +2066,14 @@ pub fn materials_and_geometry(
                 && extras.get("supplied_lamp_atlas").is_some() {
                 mat.set_value("emissivemultiplier", &[30.], "door puddle light")?;
             }
+            if plan.target.as_deref() == Some("standard_vehicle_emissive_layer")
+                && plan.v_shader == "vehicle_lightsemissive"
+                && mat.draw_bucket == 3
+            {
+                let gain = crate::convert::glowing::strength(source);
+                let boosted = (gain * 8.).clamp(20., 30.);
+                mat.set_value("emissivemultiplier", &[boosted], "unattached emissive sign")?;
+            }
         }
         extras.set("source_material", crate::materials::audit::source(index, rec, &names, &plan, assets));
         if plan.v_shader == "vehicle_vehglass"

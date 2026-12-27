@@ -603,6 +603,14 @@ fn switched_faces(
     if !known || palette.is_empty() || v.blend_indices.is_none() || v.blend_weights.is_none() {
         return None;
     }
+    if _diffuse(sh)
+        .ok()
+        .flatten()
+        .and_then(|t| t.get("source_texture").and_then(Value::as_str))
+        .is_some_and(|n| n.ends_with("_rvc_opaque"))
+    {
+        return None;
+    }
     let switches = |name: &str| is_lamp_joint(name) && (headlights || !is_headlight_joint(name));
     let switched: Vec<_> = palette.iter().map(|&b| switches(&bones[b as usize].name.to_ascii_lowercase())).collect();
     let (ids, weights) = dominant(v);
@@ -611,7 +619,57 @@ fn switched_faces(
         let id = ids[face[0]];
         switched[id] && face.iter().all(|&i| weights[i] == 255 && ids[i] == id)
     };
-    let mask: Vec<_> = tris(&g.indices).iter().map(on_joint).collect();
+    let faces = tris(&g.indices);
+    let mut mask: Vec<_> = faces.iter().map(on_joint).collect();
+    if mask.contains(&true) && mask.contains(&false) {
+        // Never split a single edge-connected mesh (such as a two-triangle sign quad) diagonally.
+        let p = v.positions.as_f64_vec();
+        let pos_key = |i: usize| [0, 1, 2].map(|k| (p[3 * i + k] as f32).to_bits());
+        let mut by_edge: HashMap<([u32; 3], [u32; 3]), Vec<usize>> = HashMap::new();
+        for (fi, f) in faces.iter().enumerate() {
+            let ks = f.map(pos_key);
+            if ks[0] == ks[1] || ks[1] == ks[2] || ks[0] == ks[2] {
+                continue;
+            }
+            for (a, b) in [(ks[0], ks[1]), (ks[1], ks[2]), (ks[2], ks[0])] {
+                let edge = if a <= b { (a, b) } else { (b, a) };
+                by_edge.entry(edge).or_default().push(fi);
+            }
+        }
+        let mut seen = vec![false; faces.len()];
+        for start in 0..faces.len() {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut stack = vec![start];
+            let mut island = vec![];
+            while let Some(fi) = stack.pop() {
+                island.push(fi);
+                let ks = faces[fi].map(pos_key);
+                for (a, b) in [(ks[0], ks[1]), (ks[1], ks[2]), (ks[2], ks[0])] {
+                    let edge = if a <= b { (a, b) } else { (b, a) };
+                    if let Some(adj) = by_edge.get(&edge) {
+                        if adj.iter().any(|&o| faces[o].map(pos_key) != ks) {
+                            for &other in adj {
+                                if !seen[other] {
+                                    seen[other] = true;
+                                    stack.push(other);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let any_on = island.iter().any(|&f| mask[f]);
+            let any_off = island.iter().any(|&f| !mask[f]);
+            if any_on && any_off {
+                for f in island {
+                    mask[f] = false;
+                }
+            }
+        }
+    }
     mask.contains(&true).then_some(mask)
 }
 
