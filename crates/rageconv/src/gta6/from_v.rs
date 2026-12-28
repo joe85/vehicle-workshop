@@ -483,6 +483,35 @@ fn decode_rgba_bytes(data: &[u8], w: i64, h: i64, fmt: i64) -> Result<Vec<u8>, S
         .map_err(|e| format!("{e:?}"))
 }
 
+// Read the effective binding after Workshop applies the livery selection.
+// The original drawable still names the model's default skin.
+fn secondary_diffuse(rec: &ShaderRecord) -> Option<&str> {
+    let slot = rec.descriptor.params.iter()
+        .find(|p| p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)?
+        .index();
+    rec.textures.get(slot)?.as_ref()?.name.as_deref()
+}
+
+#[test]
+fn selected_livery_follows_the_secondary_slot_even_when_the_skin_changes() {
+    use crate::materials::shadergroup::{ParamDesc, TextureSlot};
+    let mut rec = ShaderRecord::default();
+    rec.descriptor.params = vec![
+        ParamDesc::new(0xC8E8C282, 0),
+        ParamDesc::new(mapping::SECOND_DIFFUSE, 1 << 2),
+    ];
+    let texture = |name: &str| Some(TextureSlot {
+        name: Some(name.into()),
+        ..Default::default()
+    });
+    rec.textures = vec![texture("body"), texture("dukes_sign_1")];
+    assert_eq!(secondary_diffuse(&rec), Some("dukes_sign_1"));
+    rec.textures[1] = texture("dukes_sign_9");
+    assert_eq!(secondary_diffuse(&rec), Some("dukes_sign_9"));
+    rec.textures[1] = None;
+    assert_eq!(secondary_diffuse(&rec), None);
+}
+
 // A fully transparent livery adds no colour. Only flatten it when we can
 // read the complete surface, so missing assets or partial decals stay layered.
 fn empty_livery(tex: &Texture) -> bool {
@@ -1716,12 +1745,7 @@ pub fn materials_and_geometry(
         });
         if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
-                let second_name = rec.descriptor.params.iter().find_map(|p| {
-                    (p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)
-                        .then(|| rec.textures[p.index()].as_ref().and_then(|t| t.name.as_deref()))
-                        .flatten()
-                });
-                if let Some(n) = second_name {
+                if let Some(n) = secondary_diffuse(rec) {
                     let low = n.to_ascii_lowercase();
                     // A shared specular map in the livery slot is not artwork, so it must not block the colour.
                     let shared = picked.is_some() && low.starts_with("vehicle_generic_");
@@ -1862,11 +1886,9 @@ pub fn materials_and_geometry(
                     .to_lowercase();
                 if o.available_textures.as_ref().unwrap().contains(&st) {
                     white_modulation.insert(here);
-                    if skins.contains(&st) && d5.shaders.get(index).is_some_and(|s| {
-                        s.params.iter().any(|p| p.name.as_deref() == Some("DiffuseSampler2")
-                            && p.value.get("name").and_then(|v| v.as_str())
-                                .is_some_and(|name| name.eq_ignore_ascii_case(&st)))
-                    }) {
+                    if skins.contains(&st)
+                        && secondary_diffuse(rec).is_some_and(|name| name.eq_ignore_ascii_case(&st))
+                    {
                         livery_uv.insert(here);
                         if let Some(name) = o.bike_paint
                             .filter(|_| plan.v_shader == "vehicle_paint3" && has_list_prefix(&plan, [2., 1., 1.]))
