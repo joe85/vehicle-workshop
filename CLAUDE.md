@@ -12,6 +12,7 @@ Vehicle Workshop converts GTA V vehicle mods (`.yft`/`.ytd` plus metadata) into 
 - `plugins/vehicle_browser/`, `plugins/vtol/` — C++ ASI plugins loaded into VISE. Built against the VISE SDK, which `tools/build_workshop.ps1` fetches to `work/vise-sdk` at a pinned revision.
 - `shared/` — no shared crate; modules are pulled into both crates with `#[path]`: `vehicle_limit.rs` (plugin/gameconfig checks), `body_kit.rs`, `roof.rs`, `vehicle_labels.rs`, `vehicle_scripts.rs`, `time_machine.rs`, `psin.rs`, plus the Luau they embed (`clean_spawn.luau`, `tools/delorean/*.luau`). The standard browser raises the pool to at least 512 on startup (327 reserved, 185 available); stock without the plugin allows 23. Keep the DLL capability token in sync with `plugins/vehicle_browser/src/vehicle_pool.cpp`. Custom configs are read-only. The optional file-based fallback requires the pinned export.
 - `rageconv/` (repo root) — runtime data (`materials/data`, `gta6/data`, `validate/data` JSON) and `crates/rageconv/src/package/registry.json` + `wheel-layout.json` for stock-vehicle layouts. `paths.rs` resolves the repo root from `RAGECONV_ROOT`, else the nearest ancestor of CWD/exe containing `rageconv/materials/data`. These data files are copied next to the shipped executables.
+- `tools/` — `build_workshop.ps1` (release packaging), `cycles` (renderer build, patches, OIDN/OCIO downloads), `showroom` (in-game photobooth/regression shots), `delorean` (BTTF OIV import profile), `roof` (offline YCD→ZCD reference converter), `provision_engine_bank.py` (native audio reference data).
 
 ## Commands
 
@@ -61,7 +62,7 @@ ctest --test-dir build -C Release --output-on-failure
 ./tools/build_workshop.ps1
 ```
 
-Runs everything in release mode: fetches the pinned VISE SDK, builds Cycles, builds and `ctest`s both plugins, runs `cargo test --workspace`, builds the frontend and Tauri app, then writes `work/dist/<stamp>/Vehicle-Workshop-windows-x64.zip` plus `.sha256`. Requires Windows x64, VS 2022 C++, CMake 3.24+, Node 22. The release workflow (`.github/workflows/release.yml`) rejects a tag unless it equals the version in `workshop/src-tauri/tauri.conf.json` and publishes notes from `docs/releases/vX.Y.Z.md`.
+Runs everything in release mode: fetches the pinned VISE SDK, builds Cycles, builds and `ctest`s both plugins, runs `cargo test --workspace`, builds the frontend and Tauri app, then writes `work/dist/<stamp>/Vehicle-Workshop-windows-x64.zip` plus `.sha256`. Requires Windows x64, VS 2022 C++, CMake 3.24+, Node 22. **Also required:** `cmake` and `ctest` on PATH (the VS-bundled copies under `<VS>\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin` work) and, for the Cycles step, `nvcc` with `sm_120` — run `./tools/cycles/setup_cuda.ps1 -Destination ./work/cuda` once and put `work/cuda/bin` on PATH in the same session as the build. The release workflow (`.github/workflows/release.yml`) rejects a tag unless it equals the version in `workshop/src-tauri/tauri.conf.json` and publishes notes from `docs/releases/vX.Y.Z.md`.
 
 ## How conversion works
 
