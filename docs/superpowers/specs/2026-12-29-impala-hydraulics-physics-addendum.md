@@ -53,3 +53,18 @@ held the front end raised without deformation, and the user said the mode in use
 (screenshot saved for the PR). Force remains behind the R3 test cycle; clip is discarded because the
 game registers the `.zcd` but `HAS_ANIM_DICT_LOADED` never turns true (`hydraulics: clip unavailable`),
 including from the global `mods/stream/addon` location.
+
+
+## Final evidence (2026-12-29)
+
+- `cargo test -p rageconv --bin rageconv hydraulics::` → 4 passed.
+- `cargo test -p rageconv --bin rageconv package` → 116 passed, 29 ignored.
+- `ctest --test-dir target/vehicle-browser -C Release` → 4/4 passed.
+- Luau strict validator on the rendered controller → 0 errors, 0 warnings.
+- Live `vise.log`: `[workshop-hydraulics] ready`, plugin loaded, last selected mode `rotation`.
+- In game the user confirmed rotation holds the front end raised without deformation; screenshot in
+  `work/pr-assets/impala-hydraulics/rotation-hold.png`. Clip mode cannot load the custom dictionary
+  (`hydraulics: clip unavailable`).
+
+The Options → Spawn Effect → View submenu now selects Rotation/Force/Clip and emits
+`workshop:hydraulics:set_mode`; the script shows the active mode as a toast.
