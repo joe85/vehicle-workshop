@@ -1,0 +1,34 @@
+# Impala hydraulics — physics/plugin addendum
+
+Date: 2026-12-29
+Status: implementation complete, in-game selection pending
+
+## What was added
+
+The float `L3 + analog` now has three selectable hold modes, cycled with **R3** at runtime (the
+active mode is logged as `hydraulics: mode rotation|force|clip`). Jump controls are unchanged:
+L3 tap = four-wheel jump; L3 + analog = directional pitch/roll; PageUp/PageDown = keyboard
+front/rear jump.
+
+1. **rotation** (default) — `SET_ENTITY_ROTATION` each tick, blending current pitch/roll toward the
+   held target. Holds the attitude after the jump; kinematic, no suspension travel.
+2. **force** — `APPLY_FORCE_TO_ENTITY` at opposing front/rear and left/right offsets each tick
+   (`HOLD_FORCE = 4000`). Lets the game physics/suspension react; needs in-game tuning.
+3. **clip** — a regenerated `.zcd` pose: `chassis` translates up while `wheel_*`/`hub_*`
+   counter-translate down by the same amount, so the body rises without separating parts. Played at
+   phase 0.25 (raise) or 0.75 (lower) with rate 0 and stopped on release. This replaces the earlier
+   multi-bone clip that distorted bodywork.
+
+## Findings that change the plan
+
+- GTA VI has no script native to set suspension ride height. `CVehicleECS_C32` (wheels/suspension)
+  exposes only getters (`_ANIMSCRIPT_GET_SUSPENSION_COMPRESSION`, wheel radius), so a C++ plugin
+  would have to reverse and write unknown ECS fields. That is not a guaranteed path and is deferred
+  until the three modes are compared in game.
+- The native data route (V `FLAG_HAS_LOWRIDER_HYDRAULICS`, stat mods, handling flag/travel) remains
+  unproven in VI; the converter still keeps donor suspension for stability.
+
+## Decision still required
+
+The mode that holds the front/rear/side attitude closest to GTA V becomes the default; the others
+stay behind the R3 cycle for testing. The C++ subplugin is only justified if all three modes fail.
