@@ -688,11 +688,6 @@ pub fn build(
             return Err(format!("{stem} has other joints than {name}").into());
         }
         roof::enable_channels(&mut body, table, &roof_channels)?;
-        if hydraulics {
-            if let Some(index) = own.iter().position(|j| j.0 == "bodyshell") {
-                roof::enable_channels(&mut body, table, &[(index, 0x70)])?;
-            }
-        }
         let gpu = data.physical();
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
         if plate.is_some() {
@@ -787,12 +782,6 @@ pub fn build(
         if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, car, tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
-        }
-    }
-    if hydraulics {
-        if let Some(rig) = rig.as_ref() {
-            let dict = format!("va_{name}_hydraulics");
-            write(format!("{dict}.zcd"), hydraulics::bounce(&dict, rig)?)?;
         }
     }
     delta += "end\n";

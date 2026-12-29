@@ -15,14 +15,12 @@ using namespace vise::natives;
 
 struct State {
     std::atomic<bool> active{false};
-    std::atomic<int> mode{0}; // 0 rotation, 1 force
     std::atomic<float> pitch{0.f};
     std::atomic<float> roll{0.f};
 };
 
 constexpr char kEvent[] = "workshop:hydraulics";
 constexpr char kReady[] = "workshop:hydraulics:ready";
-constexpr float kForce = 4000.f;
 
 bool read_number(std::string_view json, const char* key, float& out) {
     const std::string needle = std::string("\"") + key + "\":";
@@ -42,7 +40,6 @@ void on_event(void* user, vise_str_view_t, vise_str_view_t payload) noexcept {
     try {
         const std::string_view json(payload.data ? payload.data : "", payload.len);
         state->active.store(json.find("\"active\":true") != std::string_view::npos);
-        state->mode.store(json.find("\"mode\":\"force\"") != std::string_view::npos ? 1 : 0);
         float value = 0.f;
         if (read_number(json, "pitch", value)) state->pitch.store(value);
         if (read_number(json, "roll", value)) state->roll.store(value);
@@ -50,22 +47,10 @@ void on_event(void* user, vise_str_view_t, vise_str_view_t payload) noexcept {
     }
 }
 
-void apply_force(vise::game::NativeInvoker& inv, vise::NativeHandle car, float x, float y, float dir) {
-    inv.invoke_void(ENTITY::APPLY_FORCE_TO_ENTITY, car, 0, vise::Vec3{0.f, 0.f, kForce * dir},
-                    vise::Vec3{x, y, 0.f}, -1, true, true, true, false, false);
-}
-
 void apply(vise::game::NativeInvoker& inv, vise::NativeHandle car, const State& state) {
     if (!state.active.load()) return;
     const float pitch = state.pitch.load();
     const float roll = state.roll.load();
-    if (state.mode.load() == 1) {
-        if (pitch > 0.f) { apply_force(inv, car, 0.f, 1.5f, 1.f); apply_force(inv, car, 0.f, -1.5f, -1.f); }
-        else if (pitch < 0.f) { apply_force(inv, car, 0.f, 1.5f, -1.f); apply_force(inv, car, 0.f, -1.5f, 1.f); }
-        if (roll > 0.f) { apply_force(inv, car, 0.9f, 0.f, 1.f); apply_force(inv, car, -0.9f, 0.f, -1.f); }
-        else if (roll < 0.f) { apply_force(inv, car, 0.9f, 0.f, -1.f); apply_force(inv, car, -0.9f, 0.f, 1.f); }
-        return;
-    }
     if (pitch == 0.f && roll == 0.f) return;
     const auto rot = inv.call<vise::Vec3>(ENTITY::GET_ENTITY_ROTATION, car, 2);
     inv.invoke_void(ENTITY::SET_ENTITY_ROTATION, car,

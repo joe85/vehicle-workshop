@@ -120,12 +120,6 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         .take_while(|l| l.trim() != "[files]")
         .filter_map(|l| l.split_once('='))
         .any(|(k, v)| k.trim() == "hydraulics" && v.trim() == "true");
-    if hydraulics {
-        if !layouts[&t].group.starts_with("cars_") {
-            return Err("Hydraulics requires a car".into());
-        }
-        expected.push(format!("va_{name}_hydraulics.zcd"));
-    }
     for line in raw
         .lines()
         .skip_while(|l| l.trim() != "[files]")
@@ -1172,23 +1166,6 @@ pub fn change(
         time_machine::stage(mods, stage, dirs.get(name).map(PathBuf::as_path), &mut moves)?;
     }
     stage_controllers(mods, stage, &before.1, &mut moves)?;
-    // A script-played animation dictionary is only found by REQUEST_ANIM_DICT when it
-    // lives in the global stream/addon folder, not inside the vehicle add-on.
-    for n in models.keys() {
-        let clip = format!("va_{n}_hydraulics.zcd");
-        let src = dirs[n].join("addon").join(&clip);
-        if src.try_exists()? {
-            let staged = stage.join(&clip);
-            fs::copy(&src, &staged)?;
-            let global = mods.join("stream/addon");
-            dir(&global)?;
-            let dest = global.join(&clip);
-            if dest.try_exists()? {
-                moves.push((dest.clone(), stage.join(format!("previous-{clip}"))));
-            }
-            moves.push((staged, dest));
-        }
-    }
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))

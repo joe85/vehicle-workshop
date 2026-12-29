@@ -328,7 +328,6 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             hydraulics_models.push(name.to_string());
         }
         let mut animation = false;
-        let mut hydraulics_animation = false;
         let mut section = "";
         let mut identity = false;
         let mut supported = false;
@@ -357,8 +356,6 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                         .ok_or_else(|| invalid("Invalid package file"))?;
                     if (popup || (door && has_roof)) && ext == "zcd" && stem == format!("va_{name}") {
                         animation = true;
-                    } else if has_hydraulics && ext == "zcd" && stem == format!("va_{name}_hydraulics") {
-                        hydraulics_animation = true;
                     } else if !safe_name(stem) || !stem.starts_with(name) || !matches!(ext, "zft" | "zmt") {
                         return Err(invalid("Unexpected add-on resource"));
                     }
@@ -375,9 +372,6 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         }
         if (popup || (door && has_roof)) && !animation {
             return Err(invalid("Missing pop-up headlight animation"));
-        }
-        if has_hydraulics && !hydraulics_animation {
-            return Err(invalid("Missing hydraulics animation"));
         }
         if !identity || !supported || !converted {
             return Err(invalid("Package name mismatch"));
@@ -760,17 +754,15 @@ mod tests {
         fs::write(src.join(REPORT), serde_json::json!({
             "addons":[name], "sha256":sum, "hydraulics_script_sha256":"old"
         }).to_string()).unwrap();
-        let clip = format!("va_{name}_hydraulics.zcd");
         let mut ini = format!("[package]\nname={name}\nconverter=rageconv\ntitle_build=1.0.2.1\nhydraulics = true\n[files]\n");
         for file in [format!("{name}.zft"), format!("{name}_hi.zft"), format!("{name}_mid.zft"),
-                     format!("{name}_vehicleinfostr.zmt"), clip.clone()] {
+                     format!("{name}_vehicleinfostr.zmt")] {
             fs::write(model.join("addon").join(&file), b"demo").unwrap();
             ini.push_str(&format!("{file}={sum}\n"));
         }
         fs::write(model.join("rvr-package.ini"), ini).unwrap();
         fs::write(src.join(hydraulics::SCRIPT), "foreign").unwrap();
         assert_eq!(publish(&src, &root).unwrap(), 1);
-        assert_eq!(root.join(name).join("addon").join(&clip).is_file(), true);
         let script = runner.join("scripts").join(hydraulics::SCRIPT);
         assert_eq!(fs::read_to_string(&script).unwrap(), hydraulics::controller(&[name]).unwrap());
         let info = json(&runner.join("mods").join(REPORT)).unwrap();

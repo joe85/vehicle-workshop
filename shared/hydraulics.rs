@@ -38,12 +38,8 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("jump(car, front and 1 or -1)"));
     assert!(script.contains("holdAttitude"));
     assert!(script.contains("HOLD_PITCH"));
-    assert!(script.contains("APPLY_FORCE_TO_ENTITY"));
-    assert!(script.contains("hold_mode"));
-    assert!(script.contains("RAISE_PHASE"));
-    assert!(script.contains("poseHold"));
     assert!(script.contains("workshop:hydraulics"));
     assert!(script.contains("plugin_ready"));
-    assert!(script.contains("gameui.notice"));
+    assert!(script.contains("attitudeTarget"));
 }
 
