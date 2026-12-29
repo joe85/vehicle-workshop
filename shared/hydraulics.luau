@@ -15,6 +15,8 @@ local hold_mode = 0
 local RAISE_PHASE, LOWER_PHASE = 0.25, 0.75
 local lastPlay, playFailed, clipMissing = 0, false, false
 local poseCar, poseDict, poseTarget, posing = nil, nil, nil, false
+local plugin_ready, plugin_active = false, false
+vise.events.on("workshop:hydraulics:ready", function() plugin_ready = true end)
 local CLIP = vise.joaat("hydraulics")
 
 local function driverCar()
@@ -81,22 +83,38 @@ local function jump(car, forced)
     vise.log("hydraulics: jump")
 end
 
-local function holdAttitude(car, dt)
+local function attitudeTarget()
     local stick_x = vise.input.pad_axis("LX")
     local stick_y = vise.input.pad_axis(STICK)
-    local pitch_target, roll_target = 0, 0
-    local active = false
-    if vise.input.is_down(FRONT_KEY) or stick_y > 0.3 then
-        pitch_target, active = HOLD_PITCH, true
-    elseif vise.input.is_down(REAR_KEY) or stick_y < -0.3 then
-        pitch_target, active = -HOLD_PITCH, true
+    local pitch, roll = 0, 0
+    if vise.input.is_down(FRONT_KEY) or stick_y > 0.3 then pitch = HOLD_PITCH end
+    if vise.input.is_down(REAR_KEY) or stick_y < -0.3 then pitch = -HOLD_PITCH end
+    if stick_x > 0.3 then roll = HOLD_ROLL end
+    if stick_x < -0.3 then roll = -HOLD_ROLL end
+    return pitch, roll
+end
+
+local function emitHold(active, mode, pitch, roll)
+    if not plugin_ready then return end
+    if not active then
+        if plugin_active then
+            plugin_active = false
+            vise.events.emit("workshop:hydraulics", { active = false })
+        end
+        return
     end
-    if stick_x > 0.3 then
-        roll_target, active = HOLD_ROLL, true
-    elseif stick_x < -0.3 then
-        roll_target, active = -HOLD_ROLL, true
-    end
-    if not active then return end
+    plugin_active = true
+    vise.events.emit("workshop:hydraulics", {
+        active = true,
+        mode = mode == 1 and "force" or "rotation",
+        pitch = pitch,
+        roll = roll,
+    })
+end
+
+local function holdAttitude(car, dt)
+    local pitch_target, roll_target = attitudeTarget()
+    if pitch_target == 0 and roll_target == 0 then return end
     local ok, pitch, roll, yaw = pcall(
         call, "ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", car, 2
     )
@@ -230,12 +248,18 @@ vise.on_tick(function(dt)
     if held then
         if hold_mode == 2 then
             poseHold(car, dict, dt)
-        elseif hold_mode == 1 then
-            holdForce(car)
         else
-            holdAttitude(car, dt)
+            local pitch, roll = attitudeTarget()
+            if plugin_ready then
+                emitHold(true, hold_mode, pitch, roll)
+            elseif hold_mode == 1 then
+                holdForce(car)
+            else
+                holdAttitude(car, dt)
+            end
         end
-    elseif posing then
-        stopPose()
+    else
+        if posing then stopPose() end
+        emitHold(false)
     end
 end)
