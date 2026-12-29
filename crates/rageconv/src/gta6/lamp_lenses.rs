@@ -622,7 +622,8 @@ fn switched_faces(
     let faces = tris(&g.indices);
     let mut mask: Vec<_> = faces.iter().map(on_joint).collect();
     if mask.contains(&true) && mask.contains(&false) {
-        // Never split a single edge-connected mesh (such as a two-triangle sign quad) diagonally.
+        // Never split a two-triangle quad (such as a sign quad) diagonally across its shared edge,
+        // while still allowing larger multi-triangle lamp assemblies to split from unswitched trim.
         let p = v.positions.as_f64_vec();
         let pos_key = |i: usize| [0, 1, 2].map(|k| (p[3 * i + k] as f32).to_bits());
         let mut by_edge: HashMap<([u32; 3], [u32; 3]), Vec<usize>> = HashMap::new();
@@ -663,7 +664,7 @@ fn switched_faces(
             }
             let any_on = island.iter().any(|&f| mask[f]);
             let any_off = island.iter().any(|&f| !mask[f]);
-            if any_on && any_off {
+            if island.len() <= 2 && any_on && any_off {
                 for f in island {
                     mask[f] = false;
                 }
@@ -2988,6 +2989,53 @@ mod rear_tests {
         assert_eq!(v.uvs[1].as_ref().unwrap().to_f32(), vec![0.; 4]);
         assert!(mat.texture("EmissiveTex")?.is_none());
         assert!(shared_atlas_uv_repair(&mut v, &mat, |n| n == "vehiclelights")?);
+        Ok(())
+    }
+
+    #[test]
+    fn switched_faces_keeps_multi_triangle_lamps_connected_to_chassis_but_avoids_diagonal_quad_splits() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let sh = mapped(
+            &reg,
+            &Shader {
+                name: Some("vehicle_lightsemissive".into()),
+                ..Default::default()
+            },
+            LAYER_LAMP,
+            3,
+        )?;
+        let bones = vec![
+            Bone { name: "chassis".into(), ..Default::default() },
+            Bone { name: "taillight_l".into(), ..Default::default() },
+        ];
+        // 2-triangle quad split across taillight_l and chassis -> must not split diagonally (returns None).
+        let quad = Geometry {
+            bone_palette: Some(vec![0, 1]),
+            indices: NdArray::from_u16(vec![6], &[0, 1, 2, 0, 2, 3]),
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![4, 3], &[0., 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0.]),
+                blend_indices: Some(NdArray::from_u8(vec![4, 4], &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])),
+                blend_weights: Some(NdArray::from_u8(vec![4, 4], &[255, 0, 0, 0].repeat(4))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(switched_faces(&quad, &bones, true, &sh, &reg).is_none());
+
+        // 4-triangle mesh sharing an edge between taillight_l (2 tris) and chassis (2 tris) -> keeps taillight_l faces.
+        let mesh = Geometry {
+            bone_palette: Some(vec![0, 1]),
+            indices: NdArray::from_u16(vec![12], &[0, 1, 2, 0, 2, 3, 2, 3, 4, 2, 4, 5]),
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![6, 3], &[0., 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0., 1., 2., 0., 0., 2., 0.]),
+                blend_indices: Some(NdArray::from_u8(vec![6, 4], &[1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+                blend_weights: Some(NdArray::from_u8(vec![6, 4], &[255, 0, 0, 0].repeat(6))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mask = switched_faces(&mesh, &bones, true, &sh, &reg).expect("4-tri lamp mesh must keep switched faces");
+        assert_eq!(mask, vec![true, true, false, false]);
         Ok(())
     }
 }
