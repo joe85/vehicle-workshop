@@ -38,7 +38,7 @@ pub(super) fn bounce(dict: &str, rig: &[(String, u32, usize)]) -> Result<Vec<u8>
             keys: (0..frames)
                 .map(|i| {
                     let t = i as f32 / 12.;
-                    [0., 0., 0.12 * (std::f32::consts::TAU * t).sin(), 0.]
+                    [0., 0., 0.06 * (std::f32::consts::TAU * t).sin(), 0.]
                 })
                 .collect(),
         })
