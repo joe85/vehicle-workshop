@@ -215,6 +215,7 @@ local function poseHold(car, dict, dt)
         poseCar, poseDict, poseTarget, posing = car, dict, target, true
         lastPlay = 0.15
         playFailed = false
+        vise.log("hydraulics: clip playing")
     elseif not playFailed then
         playFailed = true
         vise.log("hydraulics: playback failed")
