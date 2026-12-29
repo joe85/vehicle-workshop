@@ -200,7 +200,8 @@ fn material_with(
             1.
         } else if trim == Some(TrimFinish::Textured) {
             // The fallback renderer has a single gloss value per material.
-            decode(&sampler("SpecSampler"))
+            rageconv::materials::mapping::mesh_texture(s, "SpecSampler")
+                .and_then(|name| decode(&name.to_lowercase()))
                 .and_then(|(_, _, pixels)| pixels.get(1).copied())
                 .map_or(0.12, |g| (g as f32 / 255.).min(0.99))
         } else if paint && aircraft {

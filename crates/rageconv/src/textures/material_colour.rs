@@ -12,6 +12,7 @@ use super::solid::solid_colour;
 use crate::convert::pipeline::texture_key_name;
 use crate::hashes::{joaat, name_hash};
 use crate::ir::{ConversionReport, Shader, Texture};
+use crate::materials::mapping::{mesh_selector, mesh_slot, mesh_texture, texture_driven};
 use crate::materials::shadergroup::ShaderRecord;
 use crate::value::{Dict, NdArray, Value};
 use std::collections::HashMap;
@@ -152,7 +153,12 @@ fn is_glass(shader: &Shader) -> bool {
 
 /// The reference to the picture of a material, and the picture's (lowercase) name.
 fn picture(shader: &mut Shader) -> Option<(&mut Dict, String)> {
-    let sampler = shader.params.iter_mut().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?;
+    let sampler = if shader.name.as_deref() == Some("vehicle_mesh") {
+        let slot = mesh_slot(shader, "DiffuseSampler")?;
+        &mut shader.params[slot]
+    } else {
+        shader.params.iter_mut().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
+    };
     let reference = reference(&mut sampler.value)?;
     let name = reference.get("name")?.as_str()?.to_lowercase();
     Some((reference, name))
@@ -177,12 +183,9 @@ fn missing_carbon_spec<'a>(
     lookup: impl Fn(&str) -> Option<&'a Texture>,
 ) -> bool {
     if shader.name.as_deref() != Some("vehicle_mesh") { return false; }
-    let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
-    let sampler = |key| param(key)?.value.get("name")?.as_str();
-    sampler("SpecSampler").is_some_and(|s| s.eq_ignore_ascii_case(CARBON_SPEC))
-        && param("matDiffuseColor").and_then(|p| p.value.as_nd())
-            .is_some_and(|v| crate::materials::mapping::texture_driven(&v.as_f64_vec()))
-        && sampler("DiffuseSampler").is_some_and(|base|
+    mesh_texture(shader, "SpecSampler").is_some_and(|s| s.eq_ignore_ascii_case(CARBON_SPEC))
+        && mesh_selector(shader).is_some_and(|v| texture_driven(&v))
+        && mesh_texture(shader, "DiffuseSampler").is_some_and(|base|
             solid_colour(base).is_some() || lookup(&base.to_lowercase()).is_some())
 }
 
@@ -206,8 +209,8 @@ pub fn draw_plain_meshes<'a>(
     let mut spec = None;
     if lookup(CARBON_SPEC).is_none() {
         for shader in shaders.iter_mut().filter(|s| missing_carbon_spec(s, &lookup)) {
-            let Some(slot) = shader.params.iter_mut().find(|p| p.name.as_deref() == Some("SpecSampler"))
-                .and_then(|p| reference(&mut p.value)) else { continue };
+            let Some(index) = mesh_slot(shader, "SpecSampler") else { continue };
+            let Some(slot) = reference(&mut shader.params[index].value) else { continue };
             let tex = spec.get_or_insert_with(|| {
                 named_copy(flat([90, 205, 33, 255]), model, &private_name(CARBON_SPEC))
             });
@@ -313,8 +316,7 @@ pub(crate) fn clear_textures(record: &mut ShaderRecord, shader: &Shader, names: 
 
 /// Apply the resolved references to the shader record read from the source file.
 pub(crate) fn bind_copy(record: &mut ShaderRecord, shader: &Shader, names: &HashMap<u32, String>) {
-    if let Some(copy) = shader.params.iter().find(|p| p.name.as_deref() == Some("SpecSampler"))
-        .and_then(|p| p.value.get("name")?.as_str())
+    if let Some(copy) = mesh_texture(shader, "SpecSampler")
         .filter(|n| *n != CARBON_SPEC && source_name(n) == CARBON_SPEC)
     {
         let slot = record.descriptor.params.iter()
@@ -327,8 +329,7 @@ pub(crate) fn bind_copy(record: &mut ShaderRecord, shader: &Shader, names: &Hash
             }
         }
     }
-    let picture = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"));
-    let Some(copy) = picture.and_then(|p| p.value.get("name")?.as_str()).filter(|n| source_name(n) != *n) else {
+    let Some(copy) = mesh_texture(shader, "DiffuseSampler").filter(|n| source_name(n) != *n) else {
         return;
     };
     let Some(slot) = picture_slot(record, names) else { return };
@@ -371,6 +372,27 @@ mod tests {
 
     fn run(shaders: &mut [Shader], textures: &mut Vec<Texture>) {
         multiply_material_colours(shaders, textures, "car", &mut ConversionReport::default());
+    }
+
+    #[test]
+    fn enhanced_carbon_uses_the_texture_slot_and_keeps_its_weave() {
+        let mut s = shader("carbon", [2., 5., 5., 0.]);
+        s.name = Some("vehicle_mesh".into());
+        s.params[0].name = Some("DiffuseTex".into());
+        s.params[1].name = Some("DiffuseColor".into());
+        let mut spec = shader(CARBON_SPEC, [1.; 4]).params.remove(0);
+        spec.name = Some("SpecularTex".into());
+        s.params.push(spec);
+        s.params.insert(0, ShaderParam { name: Some("DiffuseSampler".into()), ..Default::default() });
+        let mut supplied = s.clone();
+        let weave = flat([16, 16, 16, 255]);
+        let copies = draw_plain_meshes(std::slice::from_mut(&mut s), "car", |key| (key == "carbon").then_some(&weave));
+        assert_eq!(copies.len(), 1);
+        assert_eq!(mesh_texture(&s, "DiffuseSampler"), Some("carbon"));
+        assert_eq!(mesh_texture(&s, "SpecSampler"), copies[0].name.as_deref());
+        assert_eq!(copies[0].mips[0], [90, 205, 33, 255].repeat(16));
+        assert!(draw_plain_meshes(std::slice::from_mut(&mut supplied), "car", |_| Some(&weave)).is_empty());
+        assert_eq!(mesh_texture(&supplied, "SpecSampler"), Some(CARBON_SPEC));
     }
 
     #[test]

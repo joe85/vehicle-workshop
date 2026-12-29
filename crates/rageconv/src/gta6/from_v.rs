@@ -2163,6 +2163,10 @@ pub fn materials_and_geometry(
         if two_lyr && (chrome || chrome_base) {
             mapping::_panel_defaults(&mut mat)?;
             extras.set("explicit_chrome", true);
+            let mut finish = Dict::new();
+            finish.set("method", "native chrome preset");
+            finish.set("preset", 11);
+            extras.set("finish", Value::Dict(finish));
             let reason = if chrome { "reflective trim" } else { "shared chrome swatch" };
             report.add("approximation", "materials", format!("shader {here}: {reason} mapped to preset 11"));
         }
