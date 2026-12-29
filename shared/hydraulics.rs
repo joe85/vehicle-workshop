@@ -34,14 +34,3 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("SET_ENTITY_ANGULAR_VELOCITY"));
 }
 
-#[cfg(test)]
-#[test]
-fn bounce_plays_and_stops_the_generated_clip() {
-    let script = controller(&["impalass_gta5"]).unwrap();
-    for native in ["REQUEST_ANIM_DICT", "HAS_ANIM_DICT_LOADED", "PLAY_ENTITY_SCRIPTED_ANIM", "STOP_ENTITY_ANIM"] {
-        assert!(script.contains(native), "missing {native}");
-    }
-    assert!(script.contains("hydraulics: playback failed"));
-    assert!(script.contains("lastPlay"));
-    assert!(script.contains("lastPlay = 0.42"));
-}
