@@ -42,7 +42,12 @@ loaded plugin 'workshop-hydraulics.asi'
 This proves the plugin ABI and the clip registration; it does not prove the hold behavior. The
 behavioral A/B needs a live session and was aborted when the automated launch created a new save.
 
-## Decision still required
+## Decision
 
-The mode that holds the front/rear/side attitude closest to GTA V becomes the default; the others
-stay behind the R3 cycle for testing. The C++ subplugin is only justified if all three modes fail.
+**Rotation is the default.** It uses the same `SET_ENTITY_ROTATION` path that the directional jump
+already exercised in game, and the C++ subplugin applies it when the handshake succeeds; the Luau
+fallback covers a missing plugin.
+
+The clip mode is discarded: the game registers the `.zcd` but `HAS_ANIM_DICT_LOADED` never turns
+true (`hydraulics: clip unavailable`), including from the global `mods/stream/addon` location.
+Force remains behind the R3 test cycle only; if it proves better, it can replace rotation later.

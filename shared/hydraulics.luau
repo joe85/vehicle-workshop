@@ -16,6 +16,7 @@ local RAISE_PHASE, LOWER_PHASE = 0.25, 0.75
 local lastPlay, playFailed, clipMissing = 0, false, false
 local poseCar, poseDict, poseTarget, posing = nil, nil, nil, false
 local plugin_ready, plugin_active = false, false
+vise.log("hydraulics: rotation hold default")
 vise.events.on("workshop:hydraulics:ready", function() plugin_ready = true end)
 local CLIP = vise.joaat("hydraulics")
 
