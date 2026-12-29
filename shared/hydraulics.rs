@@ -34,5 +34,7 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("GET_ENTITY_ROTATION"));
     assert!(script.contains("SET_ENTITY_ROTATION"));
     assert!(script.contains("pad_axis(\"LX\")"));
+    assert!(script.contains("just_pressed(FRONT_KEY)"));
+    assert!(script.contains("jump(car, front and 1 or -1)"));
 }
 
