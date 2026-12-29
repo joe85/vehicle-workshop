@@ -10,6 +10,8 @@ local KEY, PAD = "LCTRL", "L3"
 local FRONT_KEY, REAR_KEY, STICK = "PAGEUP", "PAGEDOWN", "LY"
 local cooldown = 0
 local HOLD_PITCH, HOLD_ROLL = 0.22, 0.22
+local HOLD_FORCE = 4000
+local force_mode = false
 
 local function driverCar()
     local ped = call("PLAYER::GET_PLAYER_PED", "i32->h", 0)
@@ -109,6 +111,45 @@ local function holdAttitude(car, dt)
     )
 end
 
+local function holdForce(car)
+    local stick_x = vise.input.pad_axis("LX")
+    local stick_y = vise.input.pad_axis(STICK)
+    local pitch_dir, roll_dir = 0, 0
+    if vise.input.is_down(FRONT_KEY) or stick_y > 0.3 then pitch_dir = 1 end
+    if vise.input.is_down(REAR_KEY) or stick_y < -0.3 then pitch_dir = -1 end
+    if stick_x > 0.3 then roll_dir = 1 end
+    if stick_x < -0.3 then roll_dir = -1 end
+    local function push(off_x, off_y, dir)
+        pcall(
+            call,
+            "ENTITY::APPLY_FORCE_TO_ENTITY",
+            "h,i32,v3,v3,i32,b,b,b,b,b->",
+            car,
+            0,
+            0,
+            0,
+            HOLD_FORCE * dir,
+            off_x,
+            off_y,
+            0,
+            -1,
+            true,
+            true,
+            true,
+            false,
+            false
+        )
+    end
+    if pitch_dir ~= 0 then
+        push(0, 1.5, pitch_dir)
+        push(0, -1.5, -pitch_dir)
+    end
+    if roll_dir ~= 0 then
+        push(0.9, 0, roll_dir)
+        push(-0.9, 0, -roll_dir)
+    end
+end
+
 vise.on_tick(function(dt)
     cooldown = math.max(0, cooldown - dt)
     if not vise.native.available() then return end
@@ -122,7 +163,15 @@ vise.on_tick(function(dt)
     end
     local pressed = vise.input.just_pressed(KEY) or vise.input.pad_just_pressed(PAD)
     if pressed and cooldown <= 0 then jump(car) end
+    if vise.input.pad_just_pressed("R3") then
+        force_mode = not force_mode
+        vise.log("hydraulics: force mode " .. tostring(force_mode))
+    end
     if vise.input.is_down(KEY) or vise.input.pad_is_down(PAD) then
-        holdAttitude(car, dt)
+        if force_mode then
+            holdForce(car)
+        else
+            holdAttitude(car, dt)
+        end
     end
 end)
