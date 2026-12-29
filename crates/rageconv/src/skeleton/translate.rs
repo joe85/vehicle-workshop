@@ -258,6 +258,7 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
     }
     let walk = tag_resolution_order(src);
     let mut shadowed: Vec<usize> = Vec::new();
+    let mut survivor = vec![None; n];
     for (name, idx) in dups {
         let hits: Vec<usize> = match &walk {
             Some(w) => w.iter().copied().filter(|i| idx.contains(i)).collect(),
@@ -275,6 +276,7 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
             if !shadowed.contains(&i) {
                 shadowed.push(i);
             }
+            survivor[i] = Some(keep);
         }
         add(&mut report, "approximation", format!(
             "bone name {} is used by {} source bones {}; GTA V resolves it to bone {keep} ({how}). Shadowed bone(s) \
@@ -323,7 +325,14 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
         }
         let p = eff_parent[i];
         if p < 0 {
-            return Err(format!("shadowed bone {} has no surviving ancestor", src.bones[i].name));
+            let Some(keep) = survivor[i] else {
+                return Err(format!("shadowed bone {} has no surviving ancestor", src.bones[i].name));
+            };
+            add(&mut report, "approximation", format!(
+                "shadowed bone {} has no surviving ancestor; folded into its surviving same-named bone {}",
+                py_repr_str(&src.bones[i].name), py_repr_str(&src.bones[keep].name)));
+            fold[i] = new_of[keep];
+            continue;
         }
         let p = p as usize;
         fold[i] = new_of[p];
@@ -441,6 +450,17 @@ fn bone_controls_are_removed_before_hashing_and_collisions_still_fail() {
     assert!(translate_skeleton(&src, None, None).unwrap_err().contains("tags collide"));
 }
 
+
+#[test]
+fn parentless_shadowed_bone_folds_into_its_survivor() {
+    let src = Skeleton {
+        bones: vec![named_bone("chassis", -1), named_bone("chassis", -1)],
+        ..Default::default()
+    };
+    let (out, fold) = fold_shadowed_bones(&src, None).unwrap();
+    assert_eq!(out.bones.len(), 1);
+    assert_eq!(fold[0], 0);
+}
 
 #[cfg(test)]
 fn named_bone(name: &str, parent: i64) -> crate::ir::Bone {

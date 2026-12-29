@@ -20,6 +20,12 @@ use crate::value::{DType, Dict, NdArray, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+fn printable_name(name: String) -> String {
+    name.chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { '_' })
+        .collect()
+}
+
 // ------------------------------------------------------------------------------------------------ specs
 
 spec!(
@@ -1071,10 +1077,11 @@ pub fn read_skeleton(ctx: &mut Ctx, ptr: u64) -> RResult<Skeleton> {
         let b = ctx
             .res
             .fields(bones_ptr + (i * bone_spec().size) as u64, bone_spec(), None)?;
-        let name = ctx
-            .res
-            .string(b.u("name_ptr"), "bone name")?
-            .unwrap_or_default();
+        let name = printable_name(
+            ctx.res
+                .string(b.u("name_ptr"), "bone name")?
+                .unwrap_or_default(),
+        );
         let mut ex = Dict::new();
         ex.set("raw", Value::Dict(b.clone()));
         ex.set("next_sibling", b.int("next_sibling"));
@@ -1811,4 +1818,17 @@ fn read_drawable_inner(
         unknown: vec![],
         extras,
     })
+}
+
+#[cfg(test)]
+mod printable_name_tests {
+    use super::printable_name;
+
+    #[test]
+    fn bone_names_become_printable() {
+        assert_eq!(printable_name("chassis".into()), "chassis");
+        assert_eq!(printable_name("wheel_lf".into()), "wheel_lf");
+        assert_eq!(printable_name("name\u{1}bad".into()), "name_bad");
+        assert_eq!(printable_name("x\u{7f}y".into()), "x_y");
+    }
 }
