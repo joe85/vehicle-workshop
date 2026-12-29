@@ -15,6 +15,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <string>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
@@ -71,10 +72,11 @@ struct Browser {
     size_t index{};
     std::string position;
     bool scanning = true, open = false, hidden = false, spawnInside = false;
+    int hydraulics{};
     HMODULE module{};
     const Menu* menu{};
     GetState state{};
-    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{};
+    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{}, hydraulicsRow{};
     std::string lastStatus;
     std::array<char, 32768> snapshot{};
 
@@ -171,6 +173,22 @@ struct Browser {
         updateSelection();
     }
 
+    void setHydraulics(int32_t value) {
+        if (!resident() || scanning) return;
+        const int next = std::clamp(int(value) - 1, 0, 2);
+        if (next == hydraulics) return;
+        hydraulics = next;
+        static const char* names[] = {"Rotation", "Force", "Clip"};
+        if (menu->set_description)
+            menu->set_description(hydraulicsRow, (std::string("Hydraulics: ") + names[hydraulics]).c_str());
+        if (host->emit_event) {
+            const std::string payload = std::format(R"({{"mode":"{}"}})",
+                hydraulics == 0 ? "rotation" : hydraulics == 1 ? "force" : "clip");
+            host->emit_event(host->ctx, vise::view("workshop:hydraulics:set_mode"),
+                             vise::view(payload), 0u);
+        }
+    }
+
     void toggle() {
         if (!resident() || scanning) return;
         hidden = !hidden;
@@ -186,7 +204,7 @@ struct Browser {
     }
 
     bool rows() {
-        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside}) {
+        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside, &hydraulicsRow}) {
             if (*row) menu->unregister_item(*row);
             *row = 0;
         }
@@ -211,6 +229,10 @@ struct Browser {
             if (menu->register_toggle && menu->register_toggle(pageId, "Spawn inside",
                     "Enter the driver or pilot seat of the vehicle you spawn.", spawnInside,
                     &dispatch<&Browser::setSpawnInside, int32_t>, this, &inside) != VISE_OK) return false;
+            if (menu->register_int(pageId, "Hydraulics",
+                    "0 Rotation, 1 Force, 2 Clip. Left / Right to change.",
+                    hydraulics + 1, 1, 3, 1,
+                    &dispatch<&Browser::setHydraulics, int32_t>, this, &hydraulicsRow) != VISE_OK) return false;
             if (canPreview()) {
                 if (menu->register_action(pageId, hidden ? "Open gallery" : "Close gallery",
                         "Show or hide the preview until you leave Vehicle Workshop.",
