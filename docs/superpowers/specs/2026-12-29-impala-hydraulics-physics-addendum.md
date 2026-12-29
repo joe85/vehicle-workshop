@@ -28,6 +28,20 @@ front/rear jump.
 - The native data route (V `FLAG_HAS_LOWRIDER_HYDRAULICS`, stat mods, handling flag/travel) remains
   unproven in VI; the converter still keeps donor suspension for stability.
 
+## In-game evidence collected
+
+A 1.0.2.1 session log (temporary test save) shows the subplugin loading and the generated clip
+registering with the streaming store:
+
+```
+[workshop-hydraulics] ready, hold events via workshop:hydraulics
+loaded plugin 'workshop-hydraulics.asi'
+[vise-vfs] [stream:registered_addon] ...\va_impalass_gta5_hydraulics.zcd (... rsc=1)
+```
+
+This proves the plugin ABI and the clip registration; it does not prove the hold behavior. The
+behavioral A/B needs a live session and was aborted when the automated launch created a new save.
+
 ## Decision still required
 
 The mode that holds the front/rear/side attitude closest to GTA V becomes the default; the others
