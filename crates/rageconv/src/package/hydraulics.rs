@@ -21,7 +21,8 @@ pub(super) fn detect(source: &Path, base: &str) -> Result<bool> {
 
 /// A gentle body-on-wheels bounce for the converted rig.
 pub(super) fn bounce(dict: &str, rig: &HashMap<String, (u32, String)>) -> Result<Vec<u8>> {
-    let bone = rig.get("bodyshell").ok_or("Missing bodyshell joint")?.0;
+    rig.get("bodyshell").ok_or("Missing bodyshell joint")?;
+    let bone = rageconv::hashes::joaat("bodyshell");
     let frames = 13;
     let keys = (0..frames)
         .map(|i| {
@@ -65,7 +66,11 @@ fn bounce_targets_the_converted_bodyshell() {
     let rig = HashMap::from([("bodyshell".to_string(), (0xABCD_1234u32, "chassis".to_string()))]);
     let bytes = bounce("va_impalass_gta5_hydraulics", &rig).unwrap();
     assert!(!bytes.is_empty());
+    let joint = rageconv::hashes::joaat("bodyshell");
     assert!(bytes
+        .windows(4)
+        .any(|w| u32::from_le_bytes(w.try_into().unwrap()) == joint));
+    assert!(!bytes
         .windows(4)
         .any(|w| u32::from_le_bytes(w.try_into().unwrap()) == 0xABCD_1234));
 }

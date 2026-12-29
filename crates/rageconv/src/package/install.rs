@@ -121,6 +121,9 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         .filter_map(|l| l.split_once('='))
         .any(|(k, v)| k.trim() == "hydraulics" && v.trim() == "true");
     if hydraulics {
+        if !layouts[&t].group.starts_with("cars_") {
+            return Err("Hydraulics requires a car".into());
+        }
         expected.push(format!("va_{name}_hydraulics.zcd"));
     }
     for line in raw

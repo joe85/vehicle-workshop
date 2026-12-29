@@ -4,11 +4,12 @@ local models = {
     -- WORKSHOP_MODELS
 }
 
-local JUMP_IMPULSE_MPS = 11.5
+local JUMP_IMPULSE_MPS = 5.0
 local JUMP_COOLDOWN_S = 0.6
 local KEY, PAD = "LCTRL", "L3"
 local CLIP = vise.joaat("hydraulics")
 local cooldown = 0
+local lastPlay, playFailed = 0, false
 local activeCar, activeDict, bouncing, clipMissing = nil, nil, false, false
 
 local function driverCar()
@@ -52,6 +53,7 @@ local function jump(car)
     if not ok or not on_wheels then return end
     local ok_v, vx, vy, vz = pcall(call, "ENTITY::GET_ENTITY_SPEED_VECTOR", "h,b->v3", car, false)
     if not ok_v then return end
+    local vz_next = math.min(math.max(vz + JUMP_IMPULSE_MPS, JUMP_IMPULSE_MPS), 6.0)
     local ok_jump = pcall(
         call,
         "ENTITY::SET_ENTITY_VELOCITY",
@@ -59,7 +61,7 @@ local function jump(car)
         car,
         vx,
         vy,
-        math.max(vz + JUMP_IMPULSE_MPS, JUMP_IMPULSE_MPS)
+        vz_next
     )
     if ok_jump then
         cooldown = JUMP_COOLDOWN_S
@@ -69,6 +71,7 @@ end
 
 vise.on_tick(function(dt)
     cooldown = math.max(0, cooldown - dt)
+    lastPlay = math.max(0, lastPlay - dt)
     if not vise.native.available() then return end
     local car, dict = driverCar()
     if not car then
@@ -96,9 +99,17 @@ vise.on_tick(function(dt)
                 )
                 playing = ok_p and is_playing
             end
-            if not playing then
+            if not playing and lastPlay <= 0 then
                 local ok_play = pcall(call, "TASK::PLAY_ENTITY_SCRIPTED_ANIM", "h,buf->", car, params(dict))
-                bouncing = ok_play
+                if ok_play then
+                    bouncing, playFailed, lastPlay = true, false, 0.25
+                else
+                    bouncing = false
+                    if not playFailed then
+                        playFailed = true
+                        vise.log("hydraulics: playback failed")
+                    end
+                end
             end
         elseif not clipMissing then
             clipMissing = true

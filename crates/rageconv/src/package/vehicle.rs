@@ -610,7 +610,8 @@ pub fn build(
         fs::write(addon.join(file), data)?;
         Ok(())
     };
-    if car && hydraulics::detect(source, base)? && rig.contains_key("bodyshell") {
+    let hydraulics = car && hydraulics::detect(source, base)? && rig.contains_key("bodyshell");
+    if hydraulics {
         let dict = format!("va_{name}_hydraulics");
         write(format!("{dict}.zcd"), hydraulics::bounce(&dict, &rig)?)?;
     }
@@ -691,6 +692,11 @@ pub fn build(
             return Err(format!("{stem} has other joints than {name}").into());
         }
         roof::enable_channels(&mut body, table, &roof_channels)?;
+        if hydraulics {
+            if let Some(index) = own.iter().position(|j| j.0 == "bodyshell") {
+                roof::enable_channels(&mut body, table, &[(index, 0x70)])?;
+            }
+        }
         let gpu = data.physical();
         let report = read_json(&tmp.join(format!("{stem}.report.json")))?;
         if plate.is_some() {
@@ -829,7 +835,7 @@ pub fn build(
     if options.popup_door.is_some() {
         ini.push_str("popup_headlights = door_dside_r\n");
     }
-    if hydraulics::detect(source, base)? {
+    if hydraulics {
         ini.push_str("hydraulics = true\n");
     }
     if handling == "private" {
