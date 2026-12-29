@@ -1,6 +1,8 @@
 //! Build scripts from local templates only, including for collection imports.
 #[path = "popups.rs"]
 pub mod popups;
+#[path = "hydraulics.rs"]
+pub mod hydraulics;
 
 pub const CLEAN_SCRIPT: &str = "vehicle-workshop-clean-spawn.luau";
 pub const CLEAN_DIGEST: &str = "clean_spawn_script_sha256";

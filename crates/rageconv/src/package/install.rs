@@ -239,6 +239,7 @@ fn generate(
     let mut rhd = std::collections::BTreeSet::new();
     let mut tracks = BTreeMap::new();
     let mut popup_models = Vec::new();
+    let mut hydraulics_models = Vec::new();
     let mut clean_models = Vec::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
@@ -359,6 +360,10 @@ fn generate(
                 report["records"][n]["popup_headlights"] = json!(true);
                 popup_models.push((n.as_str(), door));
             }
+            if option("hydraulics", "true") {
+                report["records"][n]["hydraulics"] = json!(true);
+                hydraulics_models.push(n.as_str());
+            }
             if convertible {
                 report["records"][n]["roof"] = json!("convertible");
             } else if fixed {
@@ -382,6 +387,11 @@ fn generate(
         let script = popups::controller(&popup_models)?;
         report["popup_script_sha256"] = json!(digest(script.as_bytes()));
         fs::write(stage.join(popups::SCRIPT), script)?;
+    }
+    if !hydraulics_models.is_empty() {
+        let script = hydraulics_script::controller(&hydraulics_models)?;
+        report["hydraulics_script_sha256"] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(hydraulics_script::SCRIPT), script)?;
     }
     if aircraft || !rhd.is_empty() {
         let streams = transport::overlays(vi, aircraft, &rhd)?;
@@ -675,6 +685,7 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
 fn stage_controllers(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     for (file, key) in [
         (popups::SCRIPT, "popup_script_sha256"),
+        (hydraulics_script::SCRIPT, "hydraulics_script_sha256"),
         (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST),
     ] {
         stage_controller(mods, stage, file, before.get(key), moves)?;
