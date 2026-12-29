@@ -48,6 +48,8 @@ behavioral A/B needs a live session and was aborted when the automated launch cr
 already exercised in game, and the C++ subplugin applies it when the handshake succeeds; the Luau
 fallback covers a missing plugin.
 
-The clip mode is discarded: the game registers the `.zcd` but `HAS_ANIM_DICT_LOADED` never turns
-true (`hydraulics: clip unavailable`), including from the global `mods/stream/addon` location.
-Force remains behind the R3 test cycle only; if it proves better, it can replace rotation later.
+This was confirmed in the user's live session: the log's last selected mode was `rotation`, the car
+held the front end raised without deformation, and the user said the mode in use was the right one
+(screenshot saved for the PR). Force remains behind the R3 test cycle; clip is discarded because the
+game registers the `.zcd` but `HAS_ANIM_DICT_LOADED` never turns true (`hydraulics: clip unavailable`),
+including from the global `mods/stream/addon` location.
