@@ -43,5 +43,6 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("attitudeTarget"));
     assert!(script.contains("hydraulics_enabled"));
     assert!(script.contains("workshop:hydraulics:set_mode"));
+    assert!(script.contains("SET_CAN_ADJUST_GROUND_CLEARANCE"));
 }
 

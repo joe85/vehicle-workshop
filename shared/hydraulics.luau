@@ -11,6 +11,7 @@ local FRONT_KEY, REAR_KEY, STICK = "PAGEUP", "PAGEDOWN", "LY"
 local HOLD_PITCH, HOLD_ROLL = 0.22, 0.22
 local cooldown = 0
 local plugin_ready, plugin_active, hydraulics_enabled = false, false, true
+local clearanceCar = nil
 vise.log("hydraulics: rotation hold default")
 vise.events.on("workshop:hydraulics:ready", function() plugin_ready = true end)
 
@@ -109,6 +110,9 @@ end
 
 vise.events.on("workshop:hydraulics:set_mode", function(data)
     hydraulics_enabled = not (data and data.mode == "off")
+    if clearanceCar then
+        pcall(call, "VEHICLE::SET_CAN_ADJUST_GROUND_CLEARANCE", "h,b->", clearanceCar, hydraulics_enabled)
+    end
     if not hydraulics_enabled then emitHold(false) end
     vise.log("hydraulics: " .. (hydraulics_enabled and "rotation" or "off"))
 end)
@@ -141,6 +145,10 @@ vise.on_tick(function(dt)
     if not car then
         emitHold(false)
         return
+    end
+    if car ~= clearanceCar then
+        pcall(call, "VEHICLE::SET_CAN_ADJUST_GROUND_CLEARANCE", "h,b->", car, hydraulics_enabled)
+        clearanceCar = car
     end
     if not hydraulics_enabled then
         emitHold(false)
