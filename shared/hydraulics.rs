@@ -36,8 +36,8 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("SET_ENTITY_ROTATION"));
     assert!(script.contains("pad_axis(\"LX\")"));
     assert!(script.contains("just_pressed(FRONT_KEY)"));
-    assert!(script.contains("pending_jump, pending_forced = true, front and 1 or -1"));
-    assert!(script.contains("jump(car, pending_forced)"));
+    assert!(script.contains("jump(car, front and 1 or -1)"));
+    assert!(script.contains("if pressed and cooldown <= 0 and not aiming then jump(car) end"));
     assert!(script.contains("roll_delta = -HOLD_ROLL"));
     assert!(script.contains("roll_delta = HOLD_ROLL"));
     assert!(script.contains("HOLD_PITCH"));
@@ -47,9 +47,7 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("hydraulics_enabled"));
     assert!(script.contains("workshop:hydraulics:set_mode"));
     assert!(script.contains("mode = \"suspension\""));
-    assert!(script.contains("slam_on"));
-    assert!(script.contains("DOUBLE_TAP_S"));
-    assert!(script.contains("emitHold(true, pitch, roll, slam_on)"));
+    assert!(script.contains("emitHold(true, aim_pitch, aim_roll)"));
     assert!(!script.contains("SET_CAN_ADJUST_GROUND_CLEARANCE"));
     assert!(!script.contains("holdAttitude"));
 }

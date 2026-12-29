@@ -35,15 +35,17 @@ constexpr std::array<uint32_t, 4> kWheelIds = {30u, 31u, 32u, 33u};
 // body about the opposite axle, so the lever is the full distance.
 constexpr float kWheelbase = 2.90f;
 constexpr float kTrack = 1.54f;
-constexpr float kMaxLift = 0.30f;    // GTA V lowrider travel, not the 1.0 m rig limit
+constexpr float kMaxLift = 0.18f;    // equals the rig's 0.18 m droop: wheels stay down
 constexpr float kMaxSlam = -0.16f;   // lower limit of the rig
 constexpr float kSlamDrop = -0.12f;  // double-tap L3 ride height
 constexpr float kTargetEps = 0.004f; // target moved: write physics + visual
-constexpr float kDriftEps = 0.002f;  // engine drifted: re-write physics only
+constexpr float kDriftEps = 0.02f;   // engine drifted: re-write physics only
 constexpr float kMaxAngle = 0.6f;    // rad, ~34 deg
 
 constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
                             PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+constexpr DWORD kWriteMask =
+    PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 constexpr DWORD kExecMask =
     PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
@@ -79,6 +81,17 @@ bool read_mem(uintptr_t addr, T& out) {
     if (!in_region(addr, sizeof(T), kReadMask)) return false;
     __try {
         std::memcpy(&out, reinterpret_cast<const void*>(addr), sizeof(T));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+template <typename T>
+bool write_mem(uintptr_t addr, const T& val) {
+    if (!in_region(addr, sizeof(T), kWriteMask)) return false;
+    __try {
+        std::memcpy(reinterpret_cast<void*>(addr), &val, sizeof(T));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -122,10 +135,12 @@ bool verify_prologues(uintptr_t base) {
 struct Wheel {
     uintptr_t wheel = 0u;
     uintptr_t runtime = 0u;
-    float stock = 0.0f;  // untouched +0x48
-    float last = 0.0f;   // last height we asked for
-    float target = 0.0f; // last applied offset
-    unsigned hold = 0u;  // ticks to wait before the next drift re-enforcement
+    float stock = 0.0f;        // untouched +0x48
+    float last = 0.0f;         // last height we asked for
+    float target = 0.0f;       // last applied offset
+    float extra = 0.0f;        // untouched +0x38 extra lower travel
+    float extra_written = 0.0f;
+    unsigned hold = 0u;        // ticks to wait before the next drift re-enforcement
 };
 
 struct Binding {
@@ -196,16 +211,26 @@ bool resolve(uintptr_t base, vise::NativeHandle handle, Binding& out) {
             uintptr_t owner = 0u;
             uintptr_t runtime = 0u;
             float stock = 0.0f;
+            float extra = 0.0f;
             if (!read_mem(wheel + 0x1160u, owner) || owner != vehicle) return false;
             if (!read_mem(wheel + 0x1180u, runtime) || runtime == 0u) return false;
             if (!read_mem(runtime + 0x48u, stock) || !std::isfinite(stock) ||
                 std::fabs(stock) > 1.0f) {
                 return false;
             }
+            if (!read_mem(runtime + 0x38u, extra) || !std::isfinite(extra)) return false;
             for (size_t j = 0u; j < i; ++j) {
                 if (out.wheels[j].wheel == wheel || out.wheels[j].runtime == runtime) return false;
             }
-            out.wheels[i] = Wheel{wheel, runtime, stock, stock};
+            auto& slot = out.wheels[i];
+            slot.wheel = wheel;
+            slot.runtime = runtime;
+            slot.stock = stock;
+            slot.last = stock;
+            slot.target = 0.0f;
+            slot.extra = extra;
+            slot.extra_written = extra;
+            slot.hold = 0u;
         }
         out.handle = handle;
         out.vehicle = vehicle;
@@ -485,9 +510,6 @@ void on_tick(void* user, double dt) noexcept {
             restore(*s);
             return;
         }
-        // In the air a suspension write turns into an impulse; hold the last
-        // height instead and resume when the car is back on its wheels.
-        if (!s->inv.call<bool>(VEHICLE::IS_VEHICLE_ON_ALL_WHEELS, car)) return;
 
         Binding observed{};
         if (!resolve(s->base, car, observed)) {

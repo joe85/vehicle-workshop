@@ -30,8 +30,9 @@ drive `CSuspension` on 1.0.2.1, which is the mechanism this design follows. See 
    body about the opposite axle, so `offset = tan(angle) * wheelbase` (2.90 m) and
    `tan(angle) * track` (1.54 m). Lowering the opposite side needs droop travel the stock car does
    not have and was the reason the axle ends "did not go down".
-3. **Cap the per-corner lift at 0.30 m and scale all four corners together for diagonals.** 0.65 m
-   left the wheels visually detached from the arches; a uniform scale preserves the requested plane.
+3. **Cap the per-corner lift at 0.18 m and scale all four corners together for diagonals.** 0.18 m is
+   the car's stock droop limit; anything above it lifts the wheel off the ground and the all-wheels
+   state oscillates. A uniform scale preserves the requested plane.
 4. **Write suspension only when `VEHICLE::IS_VEHICLE_ON_ALL_WHEELS` is true.** In the air a height
    write becomes an impulse, which flipped the car and nearby vehicles.
 5. **Gate the write paths by cost.** Physics is re-enforced at 2 mm drift; the visual matrix and
@@ -41,14 +42,11 @@ drive `CSuspension` on 1.0.2.1, which is the mechanism this design follows. See 
 6. **Bind on vehicle + `CVehicleECS_C32` + model hash, and restore only after re-resolving the stored
    handle.** Wheel pointers are re-checked each tick; a rebuilt rig drops the binding without writing
    through stale pointers. A live height that is neither ours nor stock is left alone.
-7. **Input: jump stays immediate; the double tap rides the jump cooldown.** The first L3 tap jumps in
-   the same tick with 5.0/6.0. A second tap within 0.28 s is inside the 0.6 s cooldown, so it cannot
-   jump; it toggles the slam state emitted with every hold event.
-8. **Restore the suspension before the impulse.** Taking off with one side raised gives the spring an
-   asymmetric load, which rolls the car (the reported kickflip). On jump input the controller emits
-   `active=false` and the impulse is applied on the next tick, so the car launches from stock ride
-   height. This adds one controller tick of latency, not a change to the impulse.
-9. **Edge-detect L3 and throttle drift re-enforcement.** The pad reported repeat presses while L3 was
+7. **Input: L3 jumps only with the stick centred.** With a direction held, L3 raises and holds
+   without jumping; `PageUp`/`PageDown` jump on press and keep holding while pressed. A deferred or
+   double-tap jump path was tried and removed because it either added input latency or fired the jump
+   with one side loaded, which launched the car.
+8. **Edge-detect L3 and throttle drift re-enforcement.** The pad reported repeat presses while L3 was
    held, producing repeated `hydraulics: jump` lines; the controller now tracks the L3 down-state and
    only jumps on a rising edge. Re-writing physics every tick also made the hold tremble and cost
    ~20 ms per bind; each wheel now waits 4 ticks between drift-only re-enforcements while target
@@ -60,8 +58,8 @@ drive `CSuspension` on 1.0.2.1, which is the mechanism this design follows. See 
 - The engine controller can drift `+0x48` → physics-only re-enforcement at 2 mm.
 - Slam lower travel may be clamped by the rig's droop limit → clamp the target to -0.16 m; verify the
   live value in `vise.log`.
-- At 0.30 m the wheels show a visible arch gap, which is inherent to a lifted suspension → the user
-  accepted the current look; lower the cap only with a measured request.
+- At 0.18 m the wheels stay inside their droop; a larger cap lifted them and produced the launch and
+  the all-wheels oscillation. Raise the cap only after adding droop travel in the data.
 - `CSuspension_SetHeight` cost is not free → if hitches return, throttle physics re-enforcement
   instead of re-enabling bounds updates.
 
@@ -74,5 +72,4 @@ previous ASI plus a rebuild of the vehicle package.
 
 ## Open Questions
 
-None that change the specification. In-game feel (slam depth, 0.30 m cap) remains a tuning parameter,
-not a design change.
+None that change the specification. In-game feel remains a tuning parameter, not a design change.

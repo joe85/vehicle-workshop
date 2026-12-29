@@ -39,6 +39,16 @@ extending its suspension and SHALL leave the opposite corner group at stock ride
 - **THEN** the front-right corner rises, the other three corners stay at stock, and the requested
   pitch/roll plane is preserved
 
+#### Scenario: Held PageUp raises the front
+
+- **WHEN** the player holds `PageUp`
+- **THEN** the front stays raised until the key is released
+
+#### Scenario: Held PageDown raises the rear
+
+- **WHEN** the player holds `PageDown`
+- **THEN** the rear stays raised until the key is released
+
 ### Requirement: Releasing restores stock ride height
 
 The system SHALL restore every captured stock suspension height on release, exit, vehicle change,
@@ -49,46 +59,22 @@ native-lowered mode and plugin shutdown.
 - **WHEN** the player releases L3
 - **THEN** the four suspension heights return to their captured stock values
 
-### Requirement: No suspension writes while airborne
-
-The system SHALL NOT write suspension heights while the vehicle is not on all wheels.
-
-#### Scenario: Jump
-
-- **WHEN** the vehicle leaves the ground
-- **THEN** the plugin stops writing and resumes only after the vehicle is back on all wheels
-
 ### Requirement: Jump input is unchanged
 
-A single L3 tap SHALL jump on the next controller tick with the original 5.0 m/s impulse and
-6.0 m/s cap; `PageUp`/`PageDown` SHALL keep their directional jump.
+A single L3 tap SHALL jump in the same tick with the original 5.0 m/s impulse and 6.0 m/s cap when
+the stick is centred; with a direction held, L3 SHALL only raise. `PageUp`/`PageDown` SHALL jump on
+press.
 
 #### Scenario: Single L3 tap
 
-- **WHEN** the player taps L3 while on wheels and outside cooldown
-- **THEN** the vehicle jumps on the next controller tick, with no multi-tick delay
-
-#### Scenario: Directional jump does not roll the body
-
-- **WHEN** the player jumps while a direction is held
-- **THEN** the suspension is restored to stock before the impulse, so the vehicle does not
-  roll/kickflip
+- **WHEN** the player taps L3 while on wheels, outside cooldown and with the stick centred
+- **THEN** the vehicle jumps in the same tick, with no added input delay
 
 #### Scenario: Holding L3 does not repeat the jump
 
 - **WHEN** the player holds L3 down
 - **THEN** exactly one jump is triggered on the rising edge, and the hold continues without further
   jumps
-
-### Requirement: Double-tap toggles whole-car slam
-
-A second L3 tap within 0.28 s of the first SHALL toggle a -0.12 m whole-car ride height without
-changing the first tap's jump behaviour.
-
-#### Scenario: Slam on and off
-
-- **WHEN** the player taps L3 twice within 0.28 s
-- **THEN** the whole car lowers 0.12 m; repeating the gesture returns it to stock
 
 ### Requirement: Safe memory access
 

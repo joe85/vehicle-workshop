@@ -13,20 +13,18 @@ the body pitched but an axle left the ground, and force-based attempts spun the 
 - Lift only the requested axle/side (one-sided), with the opposite side left at stock ride height.
 - Map L3 + stick: forward raises the front, back raises the rear, right raises the right side, left
   raises the left side; diagonals add.
-- Cap the per-corner lift at 0.30 m and never write suspension while the vehicle is airborne.
+- Cap the per-corner lift at 0.18 m, the rig's droop limit, so the raised wheels stay on the ground.
 - Restore captured stock heights on release, exit, vehicle change and plugin shutdown.
 - Keep the directional jump (`PageUp`/`PageDown`, L3 + direction) with the original 5.0 m/s impulse
-  and 6.0 m/s cap.
-- Add a whole-car slam toggle: a second L3 tap within 0.28 s toggles -0.12 m without delaying or
-  cancelling the first tap's jump (the second tap is inside the 0.6 s jump cooldown).
+  and 6.0 m/s cap. L3 only jumps with the stick centred; with a direction held it only raises.
 - Keep the VISE Workshop menu row limited to `Rotation`/`Off` (behaviour unchanged).
 
 ## Capabilities
 
 ### New Capabilities
 
-- `vehicle-hydraulics`: lowrider suspension articulation, input mapping, jump/slam toggles and safe
-  restore for converted hydraulics vehicles.
+- `vehicle-hydraulics`: lowrider suspension articulation, input mapping, jump and hold inputs and
+  safe restore for converted hydraulics vehicles.
 
 ### Modified Capabilities
 
