@@ -127,6 +127,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             return VISE_ERR_UNAVAILABLE;
         }
         active = session.release();
+        vise::Host(host).log(VISE_LOG_INFO, "[workshop-hydraulics] ready, hold events via workshop:hydraulics");
         if (host->emit_event) host->emit_event(host->ctx, vise::view(kReady), vise::view("{}"), 0u);
         return VISE_OK;
     } catch (...) {
