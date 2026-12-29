@@ -9,6 +9,7 @@ local JUMP_COOLDOWN_S = 0.6
 local KEY, PAD = "LCTRL", "L3"
 local FRONT_KEY, REAR_KEY, STICK = "PAGEUP", "PAGEDOWN", "LY"
 local cooldown = 0
+local HOLD_PITCH, HOLD_ROLL = 0.22, 0.22
 
 local function driverCar()
     local ped = call("PLAYER::GET_PLAYER_PED", "i32->h", 0)
@@ -74,6 +75,40 @@ local function jump(car, forced)
     vise.log("hydraulics: jump")
 end
 
+local function holdAttitude(car, dt)
+    local stick_x = vise.input.pad_axis("LX")
+    local stick_y = vise.input.pad_axis(STICK)
+    local pitch_target, roll_target = 0, 0
+    local active = false
+    if vise.input.is_down(FRONT_KEY) or stick_y > 0.3 then
+        pitch_target, active = HOLD_PITCH, true
+    elseif vise.input.is_down(REAR_KEY) or stick_y < -0.3 then
+        pitch_target, active = -HOLD_PITCH, true
+    end
+    if stick_x > 0.3 then
+        roll_target, active = HOLD_ROLL, true
+    elseif stick_x < -0.3 then
+        roll_target, active = -HOLD_ROLL, true
+    end
+    if not active then return end
+    local ok, pitch, roll, yaw = pcall(
+        call, "ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", car, 2
+    )
+    if not ok then return end
+    local blend = math.min(1, dt * 12)
+    pcall(
+        call,
+        "ENTITY::SET_ENTITY_ROTATION",
+        "h,v3,i32,b->",
+        car,
+        pitch + (pitch_target - pitch) * blend,
+        roll + (roll_target - roll) * blend,
+        yaw,
+        2,
+        true
+    )
+end
+
 vise.on_tick(function(dt)
     cooldown = math.max(0, cooldown - dt)
     if not vise.native.available() then return end
@@ -87,4 +122,7 @@ vise.on_tick(function(dt)
     end
     local pressed = vise.input.just_pressed(KEY) or vise.input.pad_just_pressed(PAD)
     if pressed and cooldown <= 0 then jump(car) end
+    if vise.input.is_down(KEY) or vise.input.pad_is_down(PAD) then
+        holdAttitude(car, dt)
+    end
 end)
