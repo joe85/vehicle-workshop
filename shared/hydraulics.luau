@@ -10,7 +10,7 @@ local KEY, PAD = "LCTRL", "L3"
 local FRONT_KEY, REAR_KEY, STICK = "PAGEUP", "PAGEDOWN", "LY"
 local HOLD_PITCH, HOLD_ROLL = 0.22, 0.22
 local cooldown = 0
-local plugin_ready, plugin_active = false, false
+local plugin_ready, plugin_active, hydraulics_enabled = false, false, true
 vise.log("hydraulics: rotation hold default")
 vise.events.on("workshop:hydraulics:ready", function() plugin_ready = true end)
 
@@ -107,6 +107,12 @@ local function emitHold(active, pitch, roll)
     })
 end
 
+vise.events.on("workshop:hydraulics:set_mode", function(data)
+    hydraulics_enabled = not (data and data.mode == "off")
+    if not hydraulics_enabled then emitHold(false) end
+    vise.log("hydraulics: " .. (hydraulics_enabled and "rotation" or "off"))
+end)
+
 local function holdAttitude(car, dt)
     local pitch_target, roll_target = attitudeTarget()
     if pitch_target == 0 and roll_target == 0 then return end
@@ -133,6 +139,10 @@ vise.on_tick(function(dt)
     if not vise.native.available() then return end
     local car = driverCar()
     if not car then
+        emitHold(false)
+        return
+    end
+    if not hydraulics_enabled then
         emitHold(false)
         return
     end
