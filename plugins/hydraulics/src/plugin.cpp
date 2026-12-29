@@ -47,22 +47,15 @@ void on_event(void* user, vise_str_view_t, vise_str_view_t payload) noexcept {
     }
 }
 
-constexpr float kForce = 2600.f;
-
-void push(vise::game::NativeInvoker& inv, vise::NativeHandle car, float x, float y, float dir) {
-    inv.invoke_void(ENTITY::APPLY_FORCE_TO_ENTITY, car, 0,
-                    vise::Vec3{0.f, 0.f, kForce * dir}, vise::Vec3{x, y, 0.f}, -1,
-                    true, true, true, false, false);
-}
-
 void apply(vise::game::NativeInvoker& inv, vise::NativeHandle car, const State& state) {
     if (!state.active.load()) return;
     const float pitch = state.pitch.load();
     const float roll = state.roll.load();
-    if (pitch > 0.f) { push(inv, car, 0.f, 1.5f, 1.f); push(inv, car, 0.f, -1.5f, -1.f); }
-    else if (pitch < 0.f) { push(inv, car, 0.f, 1.5f, -1.f); push(inv, car, 0.f, -1.5f, 1.f); }
-    if (roll > 0.f) { push(inv, car, 0.9f, 0.f, 1.f); push(inv, car, -0.9f, 0.f, -1.f); }
-    else if (roll < 0.f) { push(inv, car, 0.9f, 0.f, -1.f); push(inv, car, -0.9f, 0.f, 1.f); }
+    if (pitch == 0.f && roll == 0.f) return;
+    const auto rot = inv.call<vise::Vec3>(ENTITY::GET_ENTITY_ROTATION, car, 2);
+    inv.invoke_void(ENTITY::SET_ENTITY_ROTATION, car,
+                    vise::Vec3{rot.x + (pitch - rot.x) * 0.2f, rot.y + (roll - rot.y) * 0.2f, rot.z},
+                    2, true);
 }
 
 struct Session {
