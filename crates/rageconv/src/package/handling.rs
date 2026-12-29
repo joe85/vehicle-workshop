@@ -71,6 +71,10 @@ pub fn create(
     }
     let base = name.strip_suffix("_gta5").unwrap_or(name);
     let mut ground = tuning::profile(source, base, id, car)?.values;
+    if car && super::hydraulics::detect(source, base)? {
+        ground.extend(tuning::suspension_profile(source, base, id)?);
+        ground.insert("__hydraulics".into(), 1.0);
+    }
     tuning::validate(tune)?;
     ground.extend(tune.clone());
     if ground.is_empty() {

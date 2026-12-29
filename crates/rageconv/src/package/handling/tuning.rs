@@ -27,6 +27,7 @@ enum Component {
     Body,
     Driving,
     Engine,
+    Suspension,
 }
 use Component::*;
 
@@ -36,6 +37,7 @@ impl Component {
             Body => (65, 208),
             Driving => (86, 528),
             Engine => (93, 352),
+            Suspension => (96, 72),
         }
     }
 }
@@ -153,6 +155,53 @@ pub fn load(source: &Path) -> Result<Settings> {
     Ok(tune)
 }
 
+const AXLE_SIZE: usize = 240;
+const AXLE_POOL: usize = 105;
+fn axles<'a>(p: &'a Pools, data: &[u8]) -> Result<&'a [u8]> {
+    let (pool, start) = loc(q(data, 8));
+    let n = u16at(data, 16);
+    if pool != AXLE_POOL || n == 0 || n != u16at(data, 18) {
+        return Err("Unexpected suspension array".into());
+    }
+    p[pool]
+        .get(start..start + n * AXLE_SIZE)
+        .ok_or_else(|| "Invalid suspension array".into())
+}
+
+// Applied only for cars whose source declares hydraulics. Not exposed as a user tune.
+const SUSPENSION: &[Field] = &[
+    Field::new("fSuspensionCompDamp", Suspension, 8, 0., 20., 0.1),
+    Field::new("fSuspensionReboundDamp", Suspension, 12, 0., 20., 0.1),
+    Field::new("fSuspensionUpperLimit", Suspension, 140, 0., 1., 1.),
+    Field::new("fSuspensionLowerLimit", Suspension, 144, -1., 0., 1.),
+    Field::new("fSuspensionRaise", Suspension, 156, -0.5, 0.5, 1.),
+    Field::new("fAntiRollBarForce", Suspension, 172, 0., 10., 1.),
+];
+
+pub(super) fn suspension_profile(source: &Path, base: &str, id: &str) -> Result<Tune> {
+    let path = source.join("handling.meta");
+    let mut values = Tune::new();
+    if !path.try_exists()? {
+        return Ok(values);
+    }
+    let xml = fs::read_to_string(&path)?;
+    let xml = rageconv::gta5::meta_xml(&xml);
+    let doc = roxmltree::Document::parse(&xml)?;
+    let key = if id.is_empty() { base } else { id };
+    let row = doc.descendants().find(|n| {
+        n.has_tag_name("Item") && text(*n, "handlingName").eq_ignore_ascii_case(key)
+    });
+    let Some(row) = row else { return Ok(values) };
+    for f in SUSPENSION {
+        if let Some((tag, attr)) = f.xml() {
+            if let Some(v) = row.children().find(|n| n.has_tag_name(tag)).and_then(|n| number(n, attr)) {
+                values.insert(f.key.to_string(), v);
+            }
+        }
+    }
+    Ok(values)
+}
+
 fn link_index(links: &[u64], pool: usize) -> Result<usize> {
     links
         .iter()
@@ -184,6 +233,29 @@ pub(super) fn apply(p: &mut Pools, links: &mut [u64], params: &Value) -> Result<
         // Native three-component vectors repeat X in the fourth SIMD lane.
         if f.key.ends_with(".x") {
             put(&mut p[pool], start + f.offset + 12, bits)
+        }
+    }
+    if params["__hydraulics"].as_f64().is_none() {
+        return Ok(());
+    }
+    for f in SUSPENSION {
+        let Some(value) = params[f.key].as_f64() else { continue };
+        if !f.accepts(value) {
+            return Err(format!("Out of range handling setting {}", f.key).into());
+        }
+        let (pool, size) = f.component.layout();
+        let idx = link_index(links, pool)?;
+        if cloned.insert(pool) {
+            let mut data = read(p, links[idx], size);
+            let copy = axles(p, &data)?.to_vec();
+            set(&mut data, 8, push(p, AXLE_POOL, &copy, 16));
+            links[idx] = push(p, pool, &data, 16);
+        }
+        let start = loc(links[idx]).1;
+        let bits = ((value * f.scale) as f32).to_bits();
+        let base = loc(q(&p[pool], start + 8)).1;
+        for axle in 0..u16at(&p[pool], start + 16) {
+            put(&mut p[AXLE_POOL], base + axle * AXLE_SIZE + f.offset, bits);
         }
     }
     Ok(())
