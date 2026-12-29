@@ -6,7 +6,7 @@ use rageconv::{
     gta6::synth::Gta6Synthesizer,
     ir::*,
     materials::shadergroup as sg,
-    textures::solid::SOLID_TEXTURES,
+    textures::solid::{solid_texture, SOLID_TEXTURES},
     value::{Dict, NdArray, Value as V},
 };
 /// The front and the rear wheel that a car's wheel models hang on.
@@ -872,30 +872,6 @@ fn add_solids(name: &str, textures: &mut BTreeMap<String, Texture>) {
             .or_insert_with(|| solid_texture(name, texture, rgb));
     }
 }
-/// A 4x4 single-colour sRGB texture in the add-on's texture namespace.
-pub(super) fn solid_texture(model: &str, texture: &str, [r, g, b]: [u8; 3]) -> Texture {
-    const BC1_SRGB: i64 = 72;
-    let quantize = |v: u8, max: u16| (u16::from(v) * max + 127) / 255;
-    let colour = quantize(r, 31) << 11 | quantize(g, 63) << 5 | quantize(b, 31);
-    let mut block = vec![0; 8];
-    block[..2].copy_from_slice(&colour.to_le_bytes());
-    Texture {
-        name: Some(texture.into()),
-        width: 4,
-        height: 4,
-        mip_count: 1,
-        dxgi_format: BC1_SRGB,
-        depth: 1,
-        dimension: 2,
-        mips: vec![block],
-        key64: Some(h(&rageconv::convert::pipeline::texture_key_name(
-            model, texture,
-        ))),
-        name_hash: Some(i64::from(j(texture))),
-        extras: Dict::new(),
-    }
-}
-
 /// Bring UVs into the range the wheel vertex format stores. A whole-tile shift per axis is lossless with
 /// repeating textures; a span too wide for that is wrapped per vertex (only seen on solid-colour hub pieces).
 fn fit_uv_range(uv: &NdArray) -> NdArray {

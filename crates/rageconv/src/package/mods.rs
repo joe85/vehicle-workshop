@@ -336,15 +336,7 @@ pub(super) fn parse_selection(bytes: &[u8]) -> Result<Selection> {
     Ok(map)
 }
 
-fn parse_sign_name(name: &str) -> Option<(&str, u32)> {
-    let idx = name.rfind("_sign_")?;
-    let suffix = &name[idx + 6..];
-    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let num = suffix.parse::<u32>().ok()?;
-    Some((&name[..idx], num))
-}
+use rageconv::materials::mapping::sign_name as parse_sign_name;
 
 pub(crate) fn livery_textures(source: &Path) -> Result<Vec<String>> {
     let mut by_lower: HashMap<String, String> = HashMap::new();

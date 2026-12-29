@@ -167,6 +167,68 @@ fn is_named(texture: &Texture, name: &str) -> bool {
     texture.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))
 }
 
+const CARBON_SPEC: &str = "carbon_mesh_shader_spec";
+
+/// Approximate the shared linear intensity/gloss swatch. The median opaque
+/// pixel in 21 supplied 4x4 versions was [90, 205, 33, 255]. Keep V gloss here:
+/// the game finish pass converts green to roughness, the preview reads gloss.
+fn missing_carbon_spec<'a>(
+    shader: &Shader,
+    lookup: impl Fn(&str) -> Option<&'a Texture>,
+) -> bool {
+    if shader.name.as_deref() != Some("vehicle_mesh") { return false; }
+    let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
+    let sampler = |key| param(key)?.value.get("name")?.as_str();
+    sampler("SpecSampler").is_some_and(|s| s.eq_ignore_ascii_case(CARBON_SPEC))
+        && param("matDiffuseColor").and_then(|p| p.value.as_nd())
+            .is_some_and(|v| crate::materials::mapping::texture_driven(&v.as_f64_vec()))
+        && sampler("DiffuseSampler").is_some_and(|base|
+            solid_colour(base).is_some() || lookup(&base.to_lowercase()).is_some())
+}
+
+/// Give each fallback a private binding. A global "black" or specular entry
+/// would also change unrelated masks, paint, chrome, and interior materials.
+pub fn draw_plain_meshes<'a>(
+    shaders: &mut [Shader],
+    model: &str,
+    lookup: impl Fn(&str) -> Option<&'a Texture>,
+) -> Vec<Texture> {
+    use crate::materials::mapping::{shared_solid_trim, TrimFinish};
+    let private_name = |base: &str| {
+        let mut name = copy_name(base, "mesh");
+        let mut suffix = 0;
+        while lookup(&name).is_some() {
+            suffix += 1;
+            name = copy_name(base, &format!("mesh_{suffix}"));
+        }
+        name
+    };
+    let mut spec = None;
+    if lookup(CARBON_SPEC).is_none() {
+        for shader in shaders.iter_mut().filter(|s| missing_carbon_spec(s, &lookup)) {
+            let Some(slot) = shader.params.iter_mut().find(|p| p.name.as_deref() == Some("SpecSampler"))
+                .and_then(|p| reference(&mut p.value)) else { continue };
+            let tex = spec.get_or_insert_with(|| {
+                named_copy(flat([90, 205, 33, 255]), model, &private_name(CARBON_SPEC))
+            });
+            rename(slot, tex.name.as_deref().unwrap());
+        }
+    }
+    let mut generated = Vec::new();
+    for shader in shaders {
+        let resolve = |n: &str| lookup(n).or_else(|| spec.as_ref().filter(|t| is_named(t, n)));
+        let Some((base, TrimFinish::Textured)) = shared_solid_trim(shader, resolve) else { continue };
+        let Some((reference, _)) = picture(shader) else { continue };
+        let name = private_name(&base);
+        if !generated.iter().any(|t| is_named(t, &name)) {
+            generated.push(super::solid::solid_texture(model, &name, solid_colour(&base).unwrap()));
+        }
+        rename(reference, &name);
+    }
+    generated.extend(spec);
+    generated
+}
+
 /// Draws the plain pictures that the glass of a car uses and that do not come with it, such as `black`. Other materials
 /// have rules of their own for these names, so the glass gets a name of its own.
 pub(crate) fn draw_plain_glass(shaders: &mut [Shader], textures: &mut Vec<Texture>, model: &str) {
@@ -335,8 +397,22 @@ pub(crate) fn clear_textures(record: &mut ShaderRecord, shader: &Shader, names: 
     record.textures.iter_mut().enumerate().filter(|(slot, _)| Some(*slot) != kept).for_each(|(_, t)| *t = None);
 }
 
-/// Binds the coloured copy of a material's picture in the record of the same material, which comes straight from the file.
+/// Apply the resolved references to the shader record read from the source file.
 pub(crate) fn bind_copy(record: &mut ShaderRecord, shader: &Shader, names: &HashMap<u32, String>) {
+    if let Some(copy) = shader.params.iter().find(|p| p.name.as_deref() == Some("SpecSampler"))
+        .and_then(|p| p.value.get("name")?.as_str())
+        .filter(|n| *n != CARBON_SPEC && source_name(n) == CARBON_SPEC)
+    {
+        let slot = record.descriptor.params.iter()
+            .find(|p| p.kind() == 0 && names.get(&p.hash).is_some_and(|s| s.eq_ignore_ascii_case("SpecularTex")))
+            .map(|p| p.index());
+        if let Some(Some(t)) = slot.and_then(|i| record.textures.get_mut(i)) {
+            if t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(CARBON_SPEC)) {
+                t.name = Some(copy.into());
+                t.name_hash = Some(joaat(copy));
+            }
+        }
+    }
     let picture = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"));
     let Some(copy) = picture.and_then(|p| p.value.get("name")?.as_str()).filter(|n| source_name(n) != *n) else {
         return;
@@ -381,6 +457,82 @@ mod tests {
 
     fn run(shaders: &mut [Shader], textures: &mut Vec<Texture>) {
         multiply_material_colours(shaders, textures, "car", &mut ConversionReport::default());
+    }
+
+    #[test]
+    fn carbon_finish_is_private_to_eligible_meshes_and_never_replaces_a_supplied_map() {
+        let mesh = |base: &str, spec: &str| {
+            let mut s = shader(base, [2., 5., 5., 0.]);
+            s.name = Some("vehicle_mesh".into());
+            let mut p = shader(spec, [1.; 4]).params.remove(0);
+            p.name = Some("SpecSampler".into());
+            s.params.push(p);
+            s
+        };
+        let spec_of = |s: &Shader| s.params[2].value.get("name").unwrap().as_str().unwrap().to_owned();
+        let base = flat([16, 16, 16, 255]);
+        let mut shaders = [
+            mesh("carbon", CARBON_SPEC), mesh("black", "CARBON_MESH_SHADER_SPEC"),
+            mesh("carbon", CARBON_SPEC), mesh("carbon", CARBON_SPEC),
+            mesh("missing", CARBON_SPEC), mesh("carbon", "carbon_spec"),
+        ];
+        shaders[2].name = Some("vehicle_badges".into());
+        shaders[3].params[1].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.]));
+        let mut local = shaders.clone();
+        let maps = draw_plain_meshes(&mut shaders, "car", |n| (n == "carbon").then_some(&base));
+        assert_eq!(maps.len(), 2);
+        let name = spec_of(&shaders[0]);
+        assert_ne!(name, CARBON_SPEC);
+        assert_eq!(spec_of(&shaders[1]), name);
+        let spec = maps.iter().find(|t| is_named(t, &name)).unwrap();
+        assert_eq!(spec.dxgi_format, RGBA8_UNORM);
+        assert_eq!(spec.mips[0], [90, 205, 33, 255].repeat(16));
+        assert_eq!(picture_of(&shaders[0]), "carbon");
+        assert_eq!(picture_of(&shaders[1]), "black_rvc_mesh");
+        for i in 2..shaders.len() {
+            assert_eq!(spec_of(&shaders[i]), spec_of(&local[i]));
+        }
+        let maps = draw_plain_meshes(&mut local, "car", |n| matches!(n, "carbon" | CARBON_SPEC).then_some(&base));
+        assert_eq!(spec_of(&local[0]), CARBON_SPEC);
+        assert!(maps.iter().all(|t| is_named(t, "black_rvc_mesh")));
+    }
+
+    #[test]
+    fn shared_mesh_colours_are_local_to_diffuse_and_keep_supplied_finishes() {
+        let mesh = |base, spec, colour| {
+            let mut s = shader(base, colour);
+            s.name = Some("vehicle_mesh".into());
+            for (slot, name) in [("SpecSampler", spec), ("DirtSampler", "black")] {
+                let mut param = shader(name, colour).params.remove(0);
+                param.name = Some(slot.into());
+                s.params.push(param);
+            }
+            s
+        };
+        let trim = [2., 5., 5., 0.];
+        let mut shaders = [
+            mesh("Black", "#31", trim), mesh("black", "#31", trim),
+            mesh("gray", "#31", trim), mesh("grey", "#31", trim), mesh("white", "#31", trim),
+            mesh("black", "mirror", trim), mesh("black", "#31", [2., 1., 1., 0.]),
+            mesh("black", "missing", trim), mesh("unknown", "#31", trim),
+        ];
+        let maps = HashMap::from([
+            ("#31", picture("#31", 28, [90, 204, 90, 255].repeat(16))),
+            ("mirror", picture("mirror", 28, [126, 255, 126, 255].repeat(16))),
+            ("black_rvc_mesh", picture("black_rvc_mesh", 28, vec![9; 64])),
+        ]);
+        let generated = draw_plain_meshes(&mut shaders, "car", |n| maps.get(n));
+        assert_eq!(generated.len(), 4);
+        assert_eq!(shaders.each_ref().map(picture_of), [
+            "black_rvc_mesh_1","black_rvc_mesh_1","gray_rvc_mesh","grey_rvc_mesh","white_rvc_mesh",
+            "black","black","black","unknown",
+        ]);
+        assert_eq!(generated[0].mips[0], [0; 8]);
+        assert_eq!(shaders[0].params[2].value.get("name").unwrap().as_str(), Some("#31"));
+        assert_eq!(shaders[0].params[3].value.get("name").unwrap().as_str(), Some("black"));
+        let mut local = [mesh("Black", "#31", trim)];
+        assert!(draw_plain_meshes(&mut local, "car", |_| maps.get("#31")).is_empty());
+        assert_eq!(picture_of(&local[0]), "Black");
     }
 
     #[test]

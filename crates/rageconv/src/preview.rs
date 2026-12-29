@@ -86,8 +86,8 @@ fn material_with(
                 Some(&supplied),
                 &selector,
             ));
-    let glass = key.contains("glass")
-        && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied));
+    let glass = rageconv::materials::mapping::flake_lens(s, assets)
+        || (key.contains("glass") && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied)));
     let secondary = s.params.iter().any(|p| {
         p.name.as_deref() == Some("matDiffuseColor")
             && p.value
@@ -99,7 +99,8 @@ fn material_with(
     use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
     let trim = shared_black_trim(s, assets)
         .or_else(|| extra_assets.and_then(|m| shared_black_trim(s, m)));
-    let chrome = trim == Some(TrimFinish::Chrome) || !paint
+    let chrome = rageconv::materials::mapping::polished_hardware(s, assets)
+        || trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -126,9 +127,8 @@ fn material_with(
     // without a _sign_ name. Keep supplied bases, masks and swatches intact.
     let overlay = if paint {
         let second = sampler("DiffuseSampler2");
-        if second.contains("_sign_")
-            || (key == "vehicle_paint4" && second == "blank"
-                && paint_layer == Some(rageconv::convert::mods::KIT_TEXTURE))
+        if rageconv::materials::mapping::sign_name(&second).is_some()
+            || (!second.is_empty() && paint_layer.is_some())
         {
             if paint_layer == Some("") {
                 None
@@ -146,6 +146,10 @@ fn material_with(
             decode(&second).filter(|(w, h, pixels)| {
                 *w >= 64 && *h >= 64 && rageconv::materials::mapping::is_colour_atlas(pixels)
             })
+        } else if key.starts_with("vehicle_paint") && !second.is_empty() {
+            decode(&second).filter(|(_, _, pixels)| {
+                rageconv::materials::mapping::unnumbered_artwork(s, &second, pixels)
+            })
         } else {
             None
         }
@@ -156,7 +160,7 @@ fn material_with(
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
     } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
-        if paint && overlay.is_none() && paint_layer.is_none() {
+        if paint && overlay.is_none() && paint_layer.is_none_or(str::is_empty) {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -636,6 +640,11 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     rageconv::textures::embedded::insert_shared_assets(&mut assets);
+    for tex in rageconv::textures::draw_plain_meshes(&mut d.shaders, model, |key| assets.get(key)) {
+        if let Some(name) = &tex.name {
+            assets.insert(name.clone(), tex);
+        }
+    }
     let layers = rageconv::materials::mapping::paint_layers(d, &assets);
     let removed = rageconv::convert::extras::resolve_paint_overlap(d, &layers);
     if removed > 0 { eprintln!("Omitted {removed} duplicate faces under painted panels"); }
@@ -650,10 +659,19 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
-    let local = style::local_finish(folder, model, d, &assets);
+    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
+    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
+    let local = style::selected_finish(folder, model, d, &assets, selected_livery.as_deref());
     let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
-    let mut paints = style::paints(folder, model, None, &names);
-    let [authored, mut secondary] = style::fixed_car_paints(folder, model);
+    let mut paints = if let Some([p, s]) = local.factory_pair {
+        let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
+        (hex(p), hex(s))
+    } else {
+        style::paints(folder, model, None, &names)
+    };
+    let dashboard = style::dashboard_paint(folder, model);
+    let [authored, mut secondary] = local.factory_pair.map(|pair| pair.map(Some))
+        .unwrap_or_else(|| style::fixed_car_paints(folder, model));
     if let Some([r, g, b]) = picked {
         let hex = format!("{r:02x}{g:02x}{b:02x}");
         if paints.0 == paints.1 {
@@ -666,8 +684,6 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
-    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
-    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
     let mats: Vec<_> = d
         .shaders
         .iter()
@@ -680,13 +696,25 @@ pub fn run(folder: &Path) -> Result<()> {
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
-            let layer = rageconv::convert::mods::kit_layer(d, s)
-                .or(selected_livery.as_deref())
-                .or_else(|| local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str));
+            let layer = local.bindings.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
-            if style::secondary_mesh(s) {
-                if let (Some(tint), Some((_, _, data))) = (secondary, &mut m.tex) {
+            let tint = style::mesh_tint(s, secondary, dashboard);
+            let panel = m.tex.as_ref().filter(|_| m.uses_livery_uv).and_then(|(w,h,rgba)| {
+                rageconv::materials::livery::compose_panel(d, i, &assets, (*w,*h,rgba),
+                    tint.unwrap_or_else(|| m.color.map(|c| c as u8)))
+            });
+            if let Some(panel) = panel {
+                m.tex = Some(panel);
+                m.uses_livery_uv = false;
+            } else if let Some(tint) = tint {
+                if let Some((_, _, data)) = &mut m.tex {
                     style::tint_secondary(data, tint);
+                } else if style::secondary_mesh(s) && s.params.iter().any(|p| {
+                    p.name.as_deref() == Some("DiffuseSampler")
+                        && p.value.get("name").and_then(|v| v.as_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_smallspecmap"))
+                }) {
+                    m.color = tint.map(f32::from);
                 }
             }
             if !assets.contains_key("vehicle_generic_smallspecmap") && m.tex.is_some() {

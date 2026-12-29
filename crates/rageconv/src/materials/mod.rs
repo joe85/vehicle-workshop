@@ -3,6 +3,7 @@ pub mod audit;
 pub mod database;
 pub(crate) mod finish;
 pub mod legacy_names;
+pub mod livery;
 pub mod mapping;
 pub mod names;
 pub mod registry;

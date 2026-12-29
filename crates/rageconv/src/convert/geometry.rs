@@ -69,20 +69,25 @@ pub fn repair_mesh_normals(
     result
 }
 
-/// When the secondary livery becomes the base texture, bring its UV set
-/// along. Some models include a dummy all-zero second stream.
-pub fn use_livery_uv(v: &mut VertexData) -> bool {
-    let Some(Some(uv)) = v.uvs.get(1) else { return false };
+/// Some models include a dummy all-zero second stream.
+pub(crate) fn livery_coords(v: &VertexData) -> Option<Vec<[f32; 2]>> {
+    let uv = v.uvs.get(1)?.as_ref()?;
     if uv.shape != [v.count(), 2] || v.count() < 3 {
-        return false;
+        return None;
     }
     let coords = rows_f32::<2>(uv);
     if !coords.iter().flatten().all(|x| x.is_finite())
         || !(0..2).all(|k| coords.iter().any(|row| row[k] != coords[0][k]))
     {
-        return false;
+        return None;
     }
-    v.uvs[0] = Some(uv.clone());
+    Some(coords)
+}
+
+/// When the secondary livery becomes the base texture, bring its UV set along.
+pub fn use_livery_uv(v: &mut VertexData) -> bool {
+    if livery_coords(v).is_none() { return false; }
+    v.uvs[0] = v.uvs[1].clone();
     v.tangents = None;
     true
 }

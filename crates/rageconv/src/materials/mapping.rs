@@ -544,34 +544,146 @@ fn chrome_requires_a_dedicated_opaque_uniform_specular_swatch() {
     assert!(!chrome_swatch("polish", &map));
 }
 
+// Require actual uniform pixels, not a colour inferred from a filename.
+fn uniform_pixel(t: &ir::Texture) -> Option<[u8; 4]> {
+    if !(1..=64).contains(&t.width) || !(1..=64).contains(&t.height) || t.depth > 1 { return None; }
+    let rgba = crate::textures::decode::decode_rgba(t.mips.first()?, t.width as usize,
+        t.height as usize, t.dxgi_format).ok()?.data;
+    let pixel = *rgba.first_chunk::<4>()?;
+    rgba.chunks_exact(4).all(|p| p == pixel).then_some(pixel)
+}
+
+pub fn polished_hardware(s: &ir::Shader, assets: &HashMap<String, ir::Texture>) -> bool {
+    if s.name.as_deref() != Some("vehicle_mesh") || s.draw_bucket != 0 { return false; }
+    let param = |key: &str| s.params.iter().find(|p| p.name.as_deref() == Some(key));
+    let name = |key: &str| param(key)?.value.get("name")?.as_str().map(str::to_lowercase);
+    let pixel = |key| uniform_pixel(assets.get(&name(key)?)?);
+    if !param("matDiffuseColor").and_then(|p| p.value.as_nd())
+        .is_some_and(|v| v.as_f64_vec().starts_with(&[2., 5., 5.]))
+        || name("SpecSampler").as_deref() != Some("vehicle_generic_smallspecmap")
+        || assets.contains_key("vehicle_generic_smallspecmap")
+    {
+        return false;
+    }
+    match pixel("DiffuseSampler") {
+        // GTA V chrome can use a black base with the default car dirt and
+        // shared specular map. Allow a flat normal quantized by BC compression.
+        Some([0, 0, 0, 255]) =>
+            name("DirtSampler").as_deref() == Some("vehicle_genericmud_car")
+                && matches!(pixel("BumpSampler"), Some([124..=132, 124..=132, 255, 255])),
+        // Neutral metal hardware with a disabled dirt mask.
+        Some([r @ 64..=192, g, b, 255]) if r == g && g == b =>
+            pixel("DirtSampler") == Some([0, 0, 0, 255])
+                && matches!(pixel("BumpSampler"), Some([126..=130, 126..=130, 255, 255])),
+        _ => false,
+    }
+}
+
+// Some authors use a translucent badge as the lens and a flake normal
+// for sparkle. The alpha shader exaggerates that grain into ripples.
+pub fn flake_lens(s: &ir::Shader, assets: &HashMap<String, ir::Texture>) -> bool {
+    if s.name.as_deref() != Some("vehicle_badges") { return false; }
+    let name = |key: &str| s.params.iter().find(|p| p.name.as_deref() == Some(key))?
+        .value.get("name")?.as_str().map(str::to_lowercase);
+    name("BumpSampler").is_some_and(|n| n.contains("flake"))
+        && name("DiffuseSampler").is_some_and(|n| {
+            (n.contains("glass") || n.contains("lens"))
+                && matches!(assets.get(&n).and_then(uniform_pixel), Some([_, _, _, 1..=254]))
+        })
+}
+
+#[test]
+fn hardware_and_lenses_require_specific_sampler_combinations() {
+    use crate::value::{Dict, NdArray, Value};
+    let sampler = |key: &str, name: &str| {
+        let mut data = Dict::new();
+        data.set("name", name);
+        ir::ShaderParam { name: Some(key.into()), value: Value::Dict(data), ..Default::default() }
+    };
+    let swatch = |pixel: [u8; 4]| ir::Texture {
+        width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)], ..Default::default()
+    };
+    let mut assets = HashMap::from([
+        ("grey".into(), swatch([90, 90, 90, 255])),
+        ("clean".into(), swatch([0, 0, 0, 255])),
+        ("flat".into(), swatch([128, 128, 255, 255])),
+        ("glass".into(), swatch([0, 0, 0, 140])),
+    ]);
+    let mesh = ir::Shader { name: Some("vehicle_mesh".into()), draw_bucket: 0, params: vec![
+        sampler("DiffuseSampler", "grey"), sampler("SpecSampler", "vehicle_generic_smallspecmap"),
+        sampler("DirtSampler", "clean"), sampler("BumpSampler", "flat"),
+        ir::ShaderParam { name: Some("matDiffuseColor".into()),
+            value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])), ..Default::default() }
+    ], ..Default::default() };
+    assert!(polished_hardware(&mesh, &assets));
+    assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
+    assert!(!polished_hardware(&mesh, &assets));
+    assets.remove("vehicle_generic_smallspecmap");
+    assets.get_mut("grey").unwrap().mips[0][0] = 0;
+    assert!(!polished_hardware(&mesh, &assets));
+    assets.insert("grey".into(), swatch([0, 0, 0, 255]));
+    assert!(!polished_hardware(&mesh, &assets));
+
+    let mut ring = mesh;
+    ring.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
+    assets.insert("flat".into(), swatch([132, 125, 255, 255]));
+    assert!(polished_hardware(&ring, &assets));
+    assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
+    assert!(!polished_hardware(&ring, &assets));
+    assets.remove("vehicle_generic_smallspecmap");
+    ring.params[1] = sampler("SpecSampler", "mesh_spec");
+    assert!(!polished_hardware(&ring, &assets));
+    ring.params[1] = sampler("SpecSampler", "vehicle_generic_smallspecmap");
+    assets.get_mut("flat").unwrap().mips[0][0] = 128;
+    assert!(!polished_hardware(&ring, &assets));
+    assets.insert("flat".into(), swatch([128, 128, 255, 255]));
+    assets.get_mut("grey").unwrap().mips[0][0] = 1;
+    assert!(!polished_hardware(&ring, &assets));
+
+    let lens = ir::Shader { name: Some("vehicle_badges".into()), params: vec![
+        sampler("DiffuseSampler", "glass"), sampler("BumpSampler", "paint_flake")
+    ], ..Default::default() };
+    assert!(flake_lens(&lens, &assets));
+    assets.get_mut("glass").unwrap().mips[0][3] = 0;
+    assert!(!flake_lens(&lens, &assets));
+}
+
 pub fn shared_black_trim(
     shader: &ir::Shader,
     assets: &HashMap<String, ir::Texture>,
 ) -> Option<TrimFinish> {
+    let (base, finish) = shared_solid_trim(shader, |n| assets.get(n))?;
+    (base == "black").then_some(finish)
+}
+
+/// Inspect the original samplers before adding any stand-ins. A black base
+/// with a mirror swatch must still select the native chrome material.
+pub(crate) fn shared_solid_trim<'a>(
+    shader: &ir::Shader,
+    lookup: impl Fn(&str) -> Option<&'a ir::Texture>,
+) -> Option<(String, TrimFinish)> {
     if shader.name.as_deref() != Some("vehicle_mesh") {
         return None;
     }
     let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
     let sampler = |key: &str| param(key)?.value.get("name")?.as_str();
-    let diffuse = sampler("DiffuseSampler")?.to_lowercase();
-    if !matches!(
-        diffuse.as_str(),
-        "black" | "dinghyblack" | "vehicle_generic_black_plastic"
-    ) || assets.contains_key(&diffuse)
+    let base = sampler("DiffuseSampler")?.to_ascii_lowercase();
+    if crate::textures::solid::solid_colour(&base).is_none() || lookup(&base).is_some()
         || !texture_driven(&param("matDiffuseColor")?.value.as_nd()?.as_f64_vec())
     {
         return None;
     }
     let name = sampler("SpecSampler")?.to_lowercase();
-    let spec = assets.get(&name)?;
+    let spec = lookup(&name)?;
     let flat = sampler("BumpSampler").is_none_or(|b| {
-        b.eq_ignore_ascii_case("blank_normal") && !assets.contains_key("blank_normal")
+        b.eq_ignore_ascii_case("blank_normal") && lookup("blank_normal").is_none()
     });
-    Some(if flat && chrome_swatch(&name, spec) {
+    let finish = if base == "black" && flat && chrome_swatch(&name, spec) {
         TrimFinish::Chrome
     } else {
         TrimFinish::Textured
-    })
+    };
+    Some((base, finish))
 }
 
 // A flat normal doesn't imply matte trim. The two-layer shader has no
@@ -1142,6 +1254,26 @@ fn bike_livery_matches_only_complete_siblings_of_the_default_skin() {
     assert_eq!(bike_livery("bike_sign_1", &assets, red), None);
 }
 
+pub fn sign_name(name: &str) -> Option<(&str, u32)> {
+    let (family, suffix) = name.rsplit_once("_sign_")?;
+    if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((family, suffix.parse().ok()?))
+}
+
+/// Non-numbered second samplers can carry authored decals or complete atlases,
+/// but also constant masks and generic shader inputs. A uniform swatch cannot
+/// supply artwork. Explicit selections and numbered liveries bypass this test.
+pub fn unnumbered_artwork(shader: &ir::Shader, name: &str, rgba: &[u8]) -> bool {
+    let base = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))
+        .and_then(|p| p.value.get("name")?.as_str());
+    base.is_some_and(|n| !generic_v_texture(&n.to_lowercase()))
+        && !generic_v_texture(name) && rgba.first_chunk::<4>().is_some_and(|first| {
+        rgba.chunks_exact(4).any(|p| p != first)
+    })
+}
+
 #[test]
 fn emissive_opaque_and_trim_with_shared_spec_map_to_expected_passes() {
     use crate::materials::shadergroup::{ParamDesc, TextureSlot};
@@ -1471,7 +1603,7 @@ pub(crate) fn translate_with_streams(
         let panel = if lowest_detail { "standard_vehicle_2lyr_lod" } else { "standard_vehicle_2lyr" };
         target = Some(panel.into());
         rule = ShaderRule::simple("", Some(panel), Some(0), "HY",
-            "shared black base with a uniform reflective swatch mapped to chrome preset 11");
+            "reflective trim mapped to chrome preset 11");
     } else if let Some(choice) = matcher::select(rec, names, registry, available_textures,
         vn.unwrap_or(""), target.as_deref(), lowest_detail, streams)
     {
