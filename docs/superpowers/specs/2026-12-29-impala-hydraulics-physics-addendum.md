@@ -48,11 +48,11 @@ behavioral A/B needs a live session and was aborted when the automated launch cr
 already exercised in game, and the C++ subplugin applies it when the handshake succeeds; the Luau
 fallback covers a missing plugin.
 
-This was confirmed in the user's live session: the log's last selected mode was `rotation`, the car
-held the front end raised without deformation, and the user said the mode in use was the right one
-(screenshot saved for the PR). Force remains behind the R3 test cycle; clip is discarded because the
-game registers the `.zcd` but `HAS_ANIM_DICT_LOADED` never turns true (`hydraulics: clip unavailable`),
-including from the global `mods/stream/addon` location.
+This was confirmed in the user's live session: `rotation` held the front end raised without
+deformation and is the only mode kept. Force and Clip were removed at the user's request; the clip
+pipeline (`.zcd`, global addon copy and menu row) was deleted because the custom dictionary never
+loaded (`hydraulics: clip unavailable`). There is no mode selector anymore: the script always uses
+rotation, and the C++ subplugin applies it through the event handshake.
 
 
 ## Final evidence (2026-12-29)
@@ -66,5 +66,5 @@ including from the global `mods/stream/addon` location.
   `work/pr-assets/impala-hydraulics/rotation-hold.png`. Clip mode cannot load the custom dictionary
   (`hydraulics: clip unavailable`).
 
-The Options → Spawn Effect → View submenu now selects Rotation/Force/Clip and emits
-`workshop:hydraulics:set_mode`; the script shows the active mode as a toast.
+The mode rows were removed together with Force/Clip. The script no longer emits a mode selector
+event; only `workshop:hydraulics` (the rotation target) and the readiness handshake remain.
