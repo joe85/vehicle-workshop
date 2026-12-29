@@ -241,9 +241,13 @@ fn faces_sideways(lamp: &[&Lamp]) -> bool {
         let side = |p: [f64; 3]| [0, 1, 2].map(|k| p[k] - a[k]);
         (cross(side(b), side(c)), a[0].signum())
     };
-    let add = |[out, all]: [f64; 2], (n, side): ([f64; 3], f64)| [out + (side * n[0]).max(0.), all + length(n)];
-    let [out, all] = lamp.iter().map(normal).fold([0.; 2], add);
-    out > SIDEWAYS * all
+    let add = |[out, fwd, all]: [f64; 3], (n, side): ([f64; 3], f64)| {
+        [out + (side * n[0]).max(0.), fwd + n[1].max(0.), all + length(n)]
+    };
+    let [out, fwd, all] = lamp.iter().map(normal).fold([0.; 3], add);
+    // A flat side marker exceeds SIDEWAYS * all; a 3D side marker housing has top/bottom/end faces
+    // that dilute `out / all`, yet still has negligible forward (+Y) area compared to its outward face.
+    out > SIDEWAYS * all || (out > 0. && fwd < 0.25 * out)
 }
 
 /// Always-on strips next to the headlights.
@@ -971,6 +975,30 @@ pub(super) mod tests {
         assert_eq!(place_signals(&mut frag, Beams::LowAndHigh), Ok(vec![("indicator_lf", 2), ("drlight_lf", 2)]));
         let after = [("indicator_lf", 5), ("drlight_lf", 0), ("chassis", 0)].map(|(n, k)| (n.to_string(), k));
         assert_eq!(lamps_of(&frag), after);
+    }
+
+    #[test]
+    fn side_marker_box_is_not_a_daytime_light() {
+        let mut frag = car(&[(SIGNAL, 5, [-0.8, 2., 0.4], 0.05, 0.05), (CHASSIS, 0, [-1.3, 2.1, 0.4], 0.02, 0.14)]);
+        let marker = &mut frag.drawable.lods[0].as_mut().unwrap().models[0].geometries[1];
+        // A 3D box on the left side: outer X face (2 tris) + top/bottom/back faces (6 tris).
+        // Outward area is ~0.007, forward area is 0 (or tiny), total area > 0.013 -> out / all < 0.87.
+        let pos = [
+            -1.34f32, 2.00, 0.35, -1.34, 2.14, 0.35, -1.34, 2.14, 0.40, -1.34, 2.00, 0.40, // outer -X
+            -1.32, 2.00, 0.40, -1.32, 2.14, 0.40, // top
+            -1.32, 2.00, 0.35, -1.32, 2.14, 0.35, // bottom
+        ];
+        marker.vertices.positions = NdArray::from_f32(vec![8, 3], &pos);
+        marker.indices = NdArray::from_u16(vec![18], &[
+            0, 2, 1, 0, 3, 2, // outer -X
+            3, 4, 5, 3, 5, 2, // top +Z
+            0, 1, 7, 0, 7, 6, // bottom -Z
+        ]);
+        marker.vertices.colors = vec![Some(NdArray::from_u8(vec![8, 4], &[0; 32]))];
+        marker.vertices.blend_indices = Some(NdArray::from_u8(vec![8, 4], &[0; 32]));
+        marker.vertices.blend_weights = Some(NdArray::from_u8(vec![8, 4], &[255, 0, 0, 0].repeat(8)));
+        assert_eq!(place_signals(&mut frag, Beams::LowAndHigh), Ok(vec![("indicator_lf", 2)]));
+        assert_eq!(lamps_of(&frag), [("indicator_lf".into(), 5), ("chassis".into(), 0)]);
     }
 
     #[test]
