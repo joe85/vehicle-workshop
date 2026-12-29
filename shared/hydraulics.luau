@@ -244,7 +244,10 @@ vise.on_tick(function(dt)
     if vise.input.pad_just_pressed("R3") then
         hold_mode = (hold_mode + 1) % 3
         stopPose()
-        vise.log("hydraulics: mode " .. ({ "rotation", "force", "clip" })[hold_mode + 1])
+        local names = { "rotation", "force", "clip" }
+        vise.log("hydraulics: mode " .. names[hold_mode + 1])
+        pcall(vise.gameui.notice, "toast", "Hydraulics",
+            "Mode: " .. names[hold_mode + 1], nil, 2)
     end
     local held = vise.input.is_down(KEY) or vise.input.pad_is_down(PAD)
     if held then
