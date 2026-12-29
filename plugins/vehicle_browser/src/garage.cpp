@@ -145,11 +145,6 @@ void Garage::accepted(const std::string& id) {
 }
 
 Command Garage::action(Command cmd) const {
-    if (hydraulicsOpen_) {
-        if (cmd==Command::Close || cmd==Command::Up || cmd==Command::Down || cmd==Command::Spawn)
-            return cmd;
-        return Command::None;
-    }
     if (section_==Section::Vehicles) {
         if (cmd==Command::Close && detail_) return Command::LeavePhoto;
         if (cmd==Command::Close && grid_) return Command::LeaveGrid;
@@ -163,7 +158,6 @@ Command Garage::action(Command cmd) const {
     if (cmd==Command::PrevSection ||
         cmd==Command::NextSection || cmd==Command::Close ||
         cmd==Command::Up || cmd==Command::Down) return cmd;
-    if (section_==Section::Options && option_==3 && cmd==Command::View) return cmd;
     if (section_==Section::Options && (cmd==Command::Previous ||
         cmd==Command::Next || cmd==Command::Spawn))
         return option_==0 ? Command::Inside : option_==1 ? Command::View :
@@ -180,31 +174,12 @@ Cue Garage::navigate(Command cmd, Worker& worker) {
         section_ = Section((int(section_)+(cmd==Command::NextSection ? 1 : 2))%3);
         return cue(motion);
     }
-    if (hydraulicsOpen_) {
-        if (cmd==Command::Up || cmd==Command::Down) {
-            hydraulics_=(hydraulics_+(cmd==Command::Down ? 1 : 2))%3;
-            return cue(motion);
-        }
-        if (cmd==Command::Spawn) {
-            hydraulicsOpen_=false;
-            hydraulicsChanged_=true;
-            return cue(Cue::Accept);
-        }
-        if (cmd==Command::Close) {
-            hydraulicsOpen_=false;
-            return cue(Cue::Back);
-        }
-        return Cue::Silent;
-    }
     if (section_==Section::Options) {
         if (cmd==Command::Up || cmd==Command::Down) {
             option_=(option_+(cmd==Command::Down ? 1 : 3))%4;
             return cue(motion);
         }
-        if (cmd==Command::View) {
-            if (option_==3) hydraulicsOpen_=true;
-            else showMake_=!showMake_;
-        }
+        if (cmd==Command::View) showMake_=!showMake_;
         else if (cmd==Command::NextEffect || cmd==Command::PreviousEffect)
             effect_=SpawnEffect((int(effect_)+(cmd==Command::NextEffect ? 1 : 2))%3);
         else if (cmd==Command::ToggleSound) sound_=!sound_;

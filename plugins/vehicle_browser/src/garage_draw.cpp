@@ -420,23 +420,6 @@ void Garage::paint(const Draw& d, Worker& worker, bool scanning, bool pad, bool 
              "Transporter builds the vehicle from sparks.",
              "Lightning strikes with a bright flash."}
         };
-        if (options && hydraulicsOpen_) {
-            const char* modes[]={"Rotation","Force","Clip"};
-            s.box(x,181,w,236,surface,0,.95f);
-            s.text(x+27,218,"Hydraulics",38,paper,w-54,left,bold);
-            s.box(x+27,254,w-54,2,pink,0,.72f);
-            for (int i=0;i<3;++i) {
-                const float y=288+i*44.f;
-                if (i==hydraulics_) {
-                    s.box(x+27,y-18,w-54,36,0xf9f9f9);
-                    s.text(x+40,y,"• "+std::string(modes[i]),31,ink,w-80);
-                } else {
-                    s.text(x+40,y,modes[i],31,paper,w-80);
-                }
-            }
-            s.text(x+27,428,"Select to apply. Back cancels.",28,paper,w-54);
-            return;
-        }
         const auto& lines=detail[current+(options?4:0)];
         s.box(x,181,w,236,surface,0,.91f);
         s.text(x+27,218,label(current),38,paper,w-54,left,bold);

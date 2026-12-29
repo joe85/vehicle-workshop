@@ -514,16 +514,7 @@ struct Browser {
                 spawnInside=!spawnInside;
                 if (inside && menu->set_toggle_state) menu->set_toggle_state(inside,spawnInside);
                 if (list) updateSelection();
-            } else if (cmd!=Command::None) {
-                const auto cue=garage.navigate(cmd,worker);
-                if (garage.takeHydraulicsChange() && host->emit_event) {
-                    static const char* modes[]={"rotation","force","clip"};
-                    const std::string payload=std::format(R"({{"mode":"{}"}})",modes[garage.hydraulics()]);
-                    host->emit_event(host->ctx, vise::view("workshop:hydraulics:set_mode"),
-                                     vise::view(payload), 0u);
-                }
-                worker.play(cue);
-            }
+            } else if (cmd!=Command::None) worker.play(garage.navigate(cmd,worker));
         }
         const auto style=input.prompts(prompts);
         garage.paint(d,worker,scanning,style!=PromptStyle::Keys,spawnInside,spawn.status(),style==PromptStyle::PlayStation);
