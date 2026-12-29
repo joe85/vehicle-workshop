@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::Manager;
+#[path = "../../../shared/time_machine.rs"]
+mod time_machine;
 mod archive;
 mod stock;
 mod references;
@@ -16,6 +18,9 @@ type PendingArchive = std::sync::Mutex<Option<archive::Catalog>>;
 mod jobs;
 mod converter;
 mod launcher;
+use launcher::vehicle_limit;
+#[path = "../../../shared/psin.rs"]
+mod psin;
 mod setup;
 mod updates;
 
@@ -76,6 +81,9 @@ struct Vehicle {
 #[derive(Serialize)]
 struct Dashboard {
     vehicle_limit: usize,
+    current_limit: usize,
+    gameconfig: vehicle_limit::Gameconfig,
+    expanded_limit: usize,
     limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
@@ -283,9 +291,13 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
                 .count()
         })
         .unwrap_or(0);
+    let (gameconfig, current_limit) = setup::capacity(&dir, &root);
     Ok(Dashboard {
-        vehicle_limit: launcher::vehicle_limit::MAX_INSTALLED,
-        limit_warning: launcher::vehicle_limit::warning(),
+        vehicle_limit: gameconfig.limit(),
+        current_limit,
+        gameconfig,
+        expanded_limit: vehicle_limit::EXPANDED_LIMIT,
+        limit_warning: gameconfig.warning(),
         launcher: setup::target(&dir),
         browser: setup::Plugin::Browser.state(runner.as_deref()),
         vtol: setup::Plugin::Vtol.state(runner.as_deref()),
@@ -480,13 +492,16 @@ async fn change_package(
     };
     tauri::async_runtime::spawn_blocking(move || {
         // Preparing or deleting an uninstalled import leaves the live game files alone.
-        if matches!(action.as_str(), "install" | "rebuild" | "uninstall")
-            || (action == "delete" && root.join(&name).try_exists().map_err(err)?)
-        {
+        let changes_fleet = matches!(action.as_str(), "install" | "rebuild" | "uninstall")
+            || (action == "delete" && root.join(&name).try_exists().map_err(err)?);
+        if changes_fleet {
             launcher::ensure_game_closed().map_err(err)?;
         }
         if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
             launcher::initialize(&root).map_err(err)?;
+        }
+        if action == "install" {
+            setup::prepare_pool(&dir, &root)?;
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
         let mut cmd = converter::package(&root, &dir, &name, &action, tune.as_ref())?;
@@ -577,7 +592,10 @@ async fn change_package(
             return Err(msg.into());
         }
         Ok(if matches!(action.as_str(), "install" | "rebuild") {
-            setup::flight_plugin(&dir, &root, Some(&name))
+            let _ = progress.send("Preparing Workshop menu and arrival effects".to_owned());
+            setup::vehicle_plugins(&dir, &root, Some(&name))
+        } else if changes_fleet && setup::target(&dir).as_ref() == Some(&root) {
+            converter::arrivals(&dir, &root).err()
         } else {
             None
         })
@@ -596,6 +614,23 @@ fn use_launcher(app: tauri::AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
+async fn install_gameconfig(app: tauri::AppHandle, root: PathBuf) -> Result<bool> {
+    let dir = data(&app)?;
+    let Some(export) = rfd::AsyncFileDialog::new()
+        .set_title("Select the GTA VI 1.0.2.1 gameconfig binary export")
+        .pick_file().await else { return Ok(false) };
+    tauri::async_runtime::spawn_blocking(move || {
+        if vehicles_root(&dir) != root || !root.ends_with("mods/stream/vehicles") {
+            return Err("Refresh Workshop after changing VISE folders.".into());
+        }
+        launcher::ensure_game_closed().map_err(err)?;
+        let mods = root.parent().and_then(Path::parent).ok_or("Missing VISE mods folder")?;
+        vehicle_limit::install(mods, export.path()).map_err(err)?;
+        Ok(true)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Option<(usize, Option<String>)>> {
     if vehicles_root(&data(&app)?) != root {
         return Err("Refresh Workshop after changing folders.".into());
@@ -605,8 +640,9 @@ async fn install_collection(app: tauri::AppHandle, root: PathBuf) -> Result<Opti
         .pick_folder().await else { return Ok(None) };
     tauri::async_runtime::spawn_blocking(move || {
         if setup::target(&data(&app)?).as_ref() != Some(&root) { return Err("Launcher target changed.".into()); }
+        setup::prepare_pool(&data(&app)?, &root)?;
         let count = launcher::install_selected(source.path(), &root).map_err(err)?;
-        Ok(Some((count, setup::flight_plugin(&data(&app)?, &root, None))))
+        Ok(Some((count, setup::vehicle_plugins(&data(&app)?, &root, None))))
     }).await.map_err(err)?
 }
 
@@ -629,7 +665,7 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
         Ok(None)
     } else {
         Ok(dialog
-            .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+            .add_filter("Vehicle archive", &["zip", "oiv", "7z", "rar"])
             .pick_file()
             .await
             .map(|f| f.path().into()))
@@ -639,8 +675,8 @@ async fn choose(app: tauri::AppHandle, folder: bool) -> Result<Option<PathBuf>> 
 #[tauri::command]
 async fn choose_import_files() -> Result<Option<Vec<PathBuf>>> {
     Ok(rfd::AsyncFileDialog::new()
-        .add_filter("Vehicle files", &["zip", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
-        .add_filter("Vehicle archive", &["zip", "7z", "rar"])
+        .add_filter("Vehicle files", &["zip", "oiv", "7z", "rar", "rpf", "yft", "ytd", "ycd", "meta"])
+        .add_filter("Vehicle archive", &["zip", "oiv", "7z", "rar"])
         .add_filter("Loose vehicle files", &["rpf", "yft", "ytd", "ycd", "meta"])
         .pick_files()
         .await
@@ -894,6 +930,7 @@ fn main() {
             updates::check_update,
             updates::install_update,
             install_collection,
+            install_gameconfig,
             converter::remove_import,
             stock::stock_image,
             stock::stock_store,

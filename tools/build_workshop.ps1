@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([switch]$SkipNpmInstall, [string]$CyclesDirectory)
+param([switch]$SkipNpmInstall, [string]$CyclesDirectory, [switch]$SkipLatest)
 $ErrorActionPreference = 'Stop'
 function Invoke-WorkshopBuildStep {
     param([string]$Program, [string[]]$Arguments)
@@ -24,7 +24,7 @@ try {
     }
     # A reused renderer must meet the same requirements as a fresh build.
     & "$PSScriptRoot/cycles/verify_cuda.ps1" -Directory $CyclesDirectory
-    # Build both plugins against the VISE 0.9.1 SDK. Never distribute the test menu.
+    # Build the plugins against the VISE 0.9.1 SDK. Never distribute the test menu.
     $sdk = Join-Path $root 'work/vise-sdk'
     $rev = '9fea479fcf67e9f4b1d04b67640e50acb59873b8'
     if (!(Test-Path "$sdk/.git")) {
@@ -41,6 +41,7 @@ try {
     Invoke-WorkshopBuildStep cmake @('-S','plugins/vtol','-B',$vtol,'-A','x64',"-DVISE_SOURCE=$sdk",'-DBUILD_TESTING=ON')
     Invoke-WorkshopBuildStep cmake @('--build',$vtol,'--config','Release')
     Invoke-WorkshopBuildStep ctest @('--test-dir',$vtol,'-C','Release','--output-on-failure')
+    Invoke-WorkshopBuildStep pwsh @('-NoProfile','-File',"$PSScriptRoot/delorean/build-fold.ps1",'-OutputDirectory',"$cli/dmc-fold")
     $app = Join-Path $root 'workshop/src-tauri/target'
     Invoke-WorkshopBuildStep cargo @('build','--release','--locked','--target-dir',$cli)
     Invoke-WorkshopBuildStep cargo @('test','--release','--locked','--workspace','--target-dir',$cli)
@@ -64,7 +65,8 @@ try {
         }
     }
     Copy-Item -LiteralPath 'LICENSE','MESHOPTIMIZER-LICENSE.md','workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md' -Destination $folder
-    Copy-Item -LiteralPath "$browser/Release/workshop-browser.asi","$vtol/Release/workshop-vtol.asi" -Destination "$folder/rageconv/"
+    Copy-Item -LiteralPath "$browser/Release/workshop-browser.asi","$vtol/Release/workshop-vtol.asi","$cli/dmc-fold/dmc-fold.asi" -Destination "$folder/rageconv/"
+    Copy-Item -LiteralPath "$sdk/LICENSE" -Destination "$folder/VISE-LICENSE.txt"
     $zip = "$output/Vehicle-Workshop-windows-x64.zip"
     Compress-Archive -LiteralPath $folder -DestinationPath $zip
     (Get-FileHash -LiteralPath $zip).Hash + '  Vehicle-Workshop-windows-x64.zip' |
@@ -74,6 +76,11 @@ try {
     # previous app with its own ZIP, and never merge stale files into a build.
     $latest = Join-Path $root 'work/latest'
     Split-Path $output -Leaf | Set-Content -Encoding ascii -LiteralPath "$folder/.workshop-build"
+    if ($SkipLatest) {
+        Write-Host "Workshop app: $folder/vehicle-workshop.exe"
+        Write-Output $zip
+        return
+    }
     $archive = $null
     if (Test-Path -LiteralPath $latest) {
         $stamp = (Get-Content -LiteralPath "$latest/.workshop-build" -Raw).Trim()

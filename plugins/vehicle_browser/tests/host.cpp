@@ -2,6 +2,7 @@
 #include "plugin_menu_registry.hpp"
 #include "menu_abi.hpp"
 #include "shortcut.hpp"
+#include "spawn.hpp"
 #include <vise_game.hpp>
 #include <bit>
 #include <chrono>
@@ -38,6 +39,9 @@ void selectVehicle(int index) {
 }
 
 struct Host {
+    vise_pause_entry_desc_v1 pause{};
+    bool paused{}, ownsPage{}, legacy{};
+    int attempts{};
     vise_tick_fn tick{};
     vise_hud_fn render{};
     void* user{};
@@ -54,7 +58,16 @@ struct Host {
     uint64_t playerGeneration = 7;
     std::string log;
     int sets{}, destroyedSets{}, warps{}, vehicles = 1;
-    bool occupied{}, seated{}, lookupFailed{};
+    bool occupied{}, seated{}, lookupFailed{}, road{}, wet{};
+    int grounded{}, hiddenCars{}, restoredCars{};
+    bool highDetail=true;
+    bool visible=true;
+    int alpha=255;
+    float sparkle{};
+    int lights{};
+    int layers{}, removed{}, moved{};
+    std::array<uint64_t,5> objects{};
+    bool wetFront{}, steep{}, badBounds{};
 
     vise_status_t invoke(uint64_t native, vise_native_ctx_v1& call) {
         using namespace vise::natives;
@@ -62,11 +75,41 @@ struct Host {
         valid &= inTick;
         call.return_count = 1;
         call.returns[0] = 1;
-        if (native == PLAYER::PLAYER_PED_ID) {
+        if (native==MISC::_FORCE_LIGHTNING_STRIKE_AT_COORDS || native==FIRE::ADD_EXPLOSION) valid=false;
+        if (layers) {
+            // Exercise world rendering independently of the vehicle streaming mock.
+            using vise::game::model_hash64;
+            if (native==STREAMING::IS_MODEL_VALID) {
+                call.returns[0]=layers==5 || layers==1 || call.args[0]==model_hash64("vw_sparkshaft0")
+                    || call.args[0]==model_hash64("vw_sparkshaft1");
+            } else if (native==STREAMING::REQUEST_MODEL) {
+                if (requests==2) valid &= call.args[0]==model_hash64("vw_0b14a13458ee9bf5_0");
+                ++requests;
+            } else if (native==0x5649534543524F31ull) {
+                objects.at(creates++)=call.args[0];
+            } else if (native==OBJECT::GET_CLOSEST_OBJECT_OF_TYPE) {
+                call.return_count=2;
+                call.returns[0]=call.returns[1]=0;
+                for (int i=0;i<creates;++i) if (objects[i]==call.args[3]) call.returns[0]=i+1;
+            } else if (native==ENTITY::GET_ENTITY_MODEL) {
+                call.returns[0]=objects.at(call.args[0]-1);
+            } else if (native==ENTITY::SET_ENTITY_COORDS_NO_OFFSET) ++moved;
+            else if (native==ENTITY::SET_ENTITY_COLLISION) valid &= call.args[2]==0;
+            else if (native==OBJECT::DELETE_OBJECT) ++removed;
+            else if (native==STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED) ++releases;
+            else if (native==GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD) valid=false;
+            return VISE_OK;
+        }
+        if (native == MISC::_GET_PAUSE_STATE_FLAGS) {
+            call.returns[0] = paused;
+        } else if (native == PLAYER::PLAYER_PED_ID) {
             call.return_count = 2;
             call.returns[1] = playerGeneration;
         } else if (native == STREAMING::IS_MODEL_VALID || native == STREAMING::IS_MODEL_A_VEHICLE) {
             valid &= call.arg_count == 1;
+            if (call.args[0]==vise::game::model_hash64("vw_sparkshaft0") ||
+                call.args[0]==vise::game::model_hash64("vw_forked_lightning") ||
+                call.args[0]==vise::game::model_hash64("vw_strike_embers")) call.returns[0]=0;
         } else if (native == STREAMING::REQUEST_MODEL) {
             requested = call.args[0];
             ++requests;
@@ -92,9 +135,50 @@ struct Host {
             call.returns[1] = pos.ctx.args[1];
         } else if (native == ENTITY::GET_ENTITY_HEADING) {
             call.returns[0] = 0;
+        } else if (native == VEHICLE::IS_THIS_MODEL_A_CAR || native == VEHICLE::IS_THIS_MODEL_A_BIKE ||
+                   native == VEHICLE::IS_THIS_MODEL_A_BICYCLE || native == VEHICLE::IS_THIS_MODEL_A_QUADBIKE) {
+            call.returns[0]=road;
+        } else if (native == MISC::GET_MODEL_DIMENSIONS) {
+            valid &= call.arg_count==3 && call.args[0]==requested;
+            reinterpret_cast<float*>(call.args[1])[2]=badBounds ? 0.f : -.45f;
+            reinterpret_cast<float*>(call.args[2])[2]=1.f;
+        } else if (native == MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD) {
+            valid &= call.arg_count==4;
+            *reinterpret_cast<float*>(call.args[2])=29.f;
+            reinterpret_cast<float*>(call.args[3])[2]=steep ? .1f : 1.f;
+        } else if (native == WATER::GET_WATER_HEIGHT_NO_WAVES) {
+            *reinterpret_cast<float*>(call.args[2])=30.f;
+            // Only the front axle of the first candidate crosses the waterline.
+            vise::NativeCall front;
+            front.push_vec3({10,28.6f,33});
+            call.returns[0]=wet || (wetFront && call.args[0]==front.ctx.args[0]);
+        } else if (native == VEHICLE::REQUEST_VEHICLE_HIGH_DETAIL_MODEL || native == VEHICLE::IS_VEHICLE_HIGH_DETAIL) {
+            valid &= call.arg_count==2 && call.args[0]==42 && call.args[1]==102;
+            call.returns[0]=highDetail;
+        } else if (native == ENTITY::SET_ENTITY_VISIBLE) {
+            valid &= call.arg_count==3 && call.args[0]==42 && call.args[1]==102;
+            visible=call.args[2]!=0;
+        } else if (native == ENTITY::SET_ENTITY_ALPHA) {
+            valid &= call.arg_count==4 && call.args[0]==42 && call.args[1]==102 && call.args[2]<=255;
+            alpha=int(call.args[2]);
+            if (!alpha) ++hiddenCars;
+        } else if (native == ENTITY::RESET_ENTITY_ALPHA) {
+            valid &= call.arg_count==2 && call.args[0]==42 && call.args[1]==102;
+            ++restoredCars;
+            alpha=255;
+        } else if (native == GRAPHICS::DRAW_LIGHT_WITH_RANGE) {
+            ++lights;
+            valid &= call.arg_count==7;
+        } else if (native == GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD) {
+            valid &= call.arg_count==4;
+            *reinterpret_cast<float*>(call.args[2])=.5f;
+            *reinterpret_cast<float*>(call.args[3])=.5f;
+        } else if (native == VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY) {
+            valid &= call.arg_count==5 && call.args[0]==42 && call.args[1]==102;
+            ++grounded;
         } else if (native == 0x5649534543525631ULL) {
             vise::NativeCall expected;
-            expected.push_vec3({10, 28, 30.5f});
+            expected.push_vec3({wetFront ? 14.f : 10.f, wetFront ? 27.f : 28.f, road ? 29.5f : 30.5f});
             valid &= loaded && call.arg_count == 4 && requested == call.args[0]
                 && call.args[1] == expected.ctx.args[0] && call.args[2] == expected.ctx.args[1]
                 && call.args[3] == 0;
@@ -148,7 +232,34 @@ struct Host {
             static_cast<Host*>(ctx)->log.append(msg.data, msg.len).push_back('\n');
         };
         api.query_capability = [](void*, vise_str_view_t key, int32_t* present) {
-            *present = std::string_view(key.data, key.len) == "natives";
+            std::string_view name(key.data,key.len);
+            *present = name=="natives" || name=="pause_menu";
+            return VISE_OK;
+        };
+        api.register_pause_entry = [](void* ctx, const vise_pause_entry_desc_v1* desc, vise_handle_t* row) {
+            auto& self=*static_cast<Host*>(ctx);
+            ++self.attempts;
+            if (self.legacy && desc->flags) return VISE_ERR_INVALID_ARG;
+            self.valid &= desc->flags==(self.legacy?0u:1u) && desc->on_select && desc->on_command &&
+                std::string_view(desc->label.data,desc->label.len)=="Vehicle Workshop";
+            self.pause=*desc;
+            *row={3,1};
+            return VISE_OK;
+        };
+        api.unregister_pause_entry = [](void* ctx, vise_handle_t row) {
+            auto& self=*static_cast<Host*>(ctx);
+            self.valid &= row.id==3 && self.pause.on_select;
+            self.pause={};
+            return VISE_OK;
+        };
+        api.set_pause_page_active = [](void* ctx,vise_handle_t row,int32_t active) {
+            auto& self=*static_cast<Host*>(ctx);
+            self.valid &= row.id==3;
+            self.ownsPage=active!=0;
+            return VISE_OK;
+        };
+        api.return_to_pause_entry = [](void* ctx,vise_handle_t) {
+            static_cast<Host*>(ctx)->ownsPage=false;
             return VISE_OK;
         };
         api.invoke_native = [](void* ctx, uint64_t native, vise_native_ctx_v1* call) {
@@ -208,7 +319,8 @@ struct Host {
             ++self.drawn;
             return 1;
         };
-        draw.draw_rect = [](void* ctx, float, float, float, float, float, float, float, float, float) {
+        draw.draw_rect = [](void* ctx, float, float, float, float, float, float, float, float opacity, float) {
+            if (!static_cast<Host*>(ctx)->rectangles) static_cast<Host*>(ctx)->sparkle=opacity;
             ++static_cast<Host*>(ctx)->rectangles;
         };
         draw.draw_text_px = [](void* ctx, float, float, vise_str_view_t text, float, int32_t,
@@ -241,8 +353,141 @@ struct Host {
     }
 };
 
+void checkWorldTransporter(int layers) {
+    Host host;
+    host.layers=layers;
+    host.inTick=true;
+    host.draw.draw_line=[](void*,float,float,float,float,float,float,float,float,float){};
+    workshop::Transporter beam;
+    beam.start(&host.api,vise::game::model_hash64("focusrs_gta5"),{10,20,30},0.f);
+    beam.update(&host.api,.2f,.2f);
+    beam.update(&host.api,.4f,.2f);
+    beam.draw(host.draw);
+    CHECK(host.requests==layers && host.creates==layers && host.moved==layers);
+    CHECK(host.rectangles==0 && host.valid);
+    if (layers==5) beam.update(&host.api,3.f,.1f);
+    beam.stop(&host.api);
+    beam.stop(&host.api);
+    CHECK(host.removed==layers && host.releases==layers && host.valid);
+}
+
+void checkLightning() {
+    Host props;
+    props.layers=1;
+    props.inTick=true;
+    workshop::Lightning effect;
+    effect.prepare(&props.api,{10,28,29.5f},0);
+    effect.update(&props.api,.1);
+    effect.update(&props.api,.2);
+    CHECK(props.creates==2 && !props.moved);
+    effect.strike(&props.api,{10,28,29},.8);
+    CHECK(props.moved==2 && !effect.ready(.85) && effect.ready(.93));
+    effect.update(&props.api,1.4);
+    effect.stop(&props.api);
+    CHECK(props.removed==2 && props.releases==2 && props.valid);
+    Host host;
+    host.road=true;
+    host.highDetail=false;
+    host.inTick=true;
+    workshop::Spawn spawn;
+    CHECK(spawn.request("c8c_gta5",false,workshop::SpawnEffect::Lightning));
+    auto advance=[&](double dt) { spawn.tick(&host.api,dt); CHECK(host.valid); };
+    advance(.01);
+    advance(.01);
+    CHECK(host.creates==1);
+    host.vehicles=3;
+    advance(.1);
+    advance(.4);
+    CHECK(!host.visible && !host.lights && !spawn.takeSound());
+    host.highDetail=true;
+    advance(.1);
+    advance(.64);
+    CHECK(host.lights>0 && !host.visible);
+    const auto strike=spawn.takeSound();
+    CHECK(strike && strike->effect==workshop::SpawnEffect::Lightning);
+    CHECK(strike->origin.x==10 && strike->origin.y==28 && strike->origin.z==29);
+    CHECK(!spawn.takeSound());
+    advance(.13);
+    CHECK(host.alpha==255 && host.visible && host.restoredCars==1);
+    const auto lights=host.lights;
+    CHECK(!spawn.request("dmc12_gta5",false,workshop::SpawnEffect::Lightning));
+    advance(.65);
+    advance(1.5);
+    CHECK(host.lights==lights && host.releases==1 && !spawn.takeSound());
+
+    // A new vehicle can be submitted after the previous effect is released.
+    host.vehicles=1;
+    CHECK(spawn.request("dmc12_gta5",false,workshop::SpawnEffect::Lightning));
+    advance(.01);
+    advance(.01);
+    CHECK(host.creates==2 && host.requested==vise::game::model_hash64("dmc12_gta5"));
+    host.vehicles=3;
+    advance(.1);
+    advance(.64);
+    advance(.13);
+    CHECK(host.visible && host.restoredCars==2 && host.lights>lights);
+    CHECK(spawn.takeSound() && !spawn.takeSound());
+    advance(2.2);
+    CHECK(host.requests==2 && host.releases==2);
+}
+
+void checkTransporter() {
+    Host host;
+    host.road=true;
+    host.highDetail=false;
+    host.draw.draw_line=[](void*,float,float,float,float,float,float,float,float,float){};
+    workshop::Spawn spawn;
+    auto advance=[&](double dt) {
+        host.inTick=true;
+        spawn.tick(&host.api,dt);
+        host.inTick=false;
+        host.rectangles=0;
+        spawn.draw(host.draw);
+        CHECK(host.valid);
+    };
+    CHECK(spawn.request("focusrs_gta5",false,workshop::SpawnEffect::Transporter));
+    advance(.01);
+    advance(.01);
+    const auto shimmer=spawn.takeSound();
+    CHECK(shimmer && shimmer->effect==workshop::SpawnEffect::Transporter);
+    CHECK(shimmer->origin.x==10 && shimmer->origin.y==28 && shimmer->origin.z==29.5f);
+    advance(.30);
+    CHECK(host.creates==0 && !spawn.takeSound());
+    advance(.06);
+    CHECK(spawn.submitted() && host.creates==1);
+    host.vehicles=3;
+    advance(.1);
+    CHECK(!host.visible && host.alpha==0 && host.rectangles>0);
+    advance(.6);
+    CHECK(!host.visible && host.alpha==0 && host.rectangles>0);
+    const auto sparkle=host.sparkle;
+    advance(.1);
+    CHECK(host.alpha==0 && host.rectangles>0 && sparkle!=host.sparkle);
+    host.highDetail=true;
+    advance(.1);
+    advance(.45);
+    CHECK(!host.visible && host.alpha==0);
+    advance(.2);
+    CHECK(host.visible && host.alpha==0);
+    advance(.45);
+    CHECK(host.alpha>0 && host.alpha<128 && host.rectangles>0);
+    auto partial=host.alpha;
+    advance(.5);
+    CHECK(host.alpha>partial && host.alpha<255);
+    advance(.05);
+    CHECK(host.restoredCars==1 && host.alpha==255 && host.rectangles>0);
+    advance(.7);
+    CHECK(host.rectangles==0 && !spawn.takeSound());
+    advance(1);
+    CHECK(host.releases==1);
+}
+
 int wmain(int argc, wchar_t** argv) try {
     CHECK(argc == 3);
+    checkTransporter();
+    checkLightning();
+    checkWorldTransporter(2);
+    checkWorldTransporter(5);
     static_assert(vise::game::model_hash64("focusrs_gta5") == 0x0b14a13458ee9bf5ULL);
     workshop::SpawnShortcut button;
     CHECK(!button.sample(false, true));
@@ -293,7 +538,10 @@ int wmain(int argc, wchar_t** argv) try {
     CHECK(registry.find_submenu(id)->title == "Vehicle Workshop");
     CHECK(!host.drawn);
 
-    for (int i = 100; i < 166; ++i) f.package("fixture_" + std::to_string(i));
+    for (int i = 100; i < 166; ++i) {
+        auto dir = f.package("fixture_" + std::to_string(i));
+        std::ofstream(dir / "rvr-installed.txt") << 1000 - i;
+    }
     png(images / "fixture_100.png", red);
     png(images / "fixture_101.png", red);
     png(images / "fixture_164.png", green);
@@ -449,6 +697,29 @@ int wmain(int argc, wchar_t** argv) try {
 #endif
     shutdown(&host.api);
     CHECK(!host.tick && !host.render && !registry.find_submenu(id));
+    CHECK(!host.pause.on_select && host.attempts==1 && host.valid);
+
+    // Earlier VISE hosts reject the top-level flag. Verify the individual
+    // row fallback, command ownership and resume without a spawn request.
+    Host legacy;
+    legacy.legacy=true;
+    legacy.draw.draw_line=[](void*,float,float,float,float,float,float,float,float,float){};
+    legacy.draw.draw_canvas=[](void*,uint32_t,float,float,float,float,float,float,float,float){return 1;};
+    legacy.draw.update_canvas=[](void*,uint32_t,const uint8_t*,size_t,uint32_t){return 1;};
+    legacy.draw.destroy_canvas=[](void*,uint32_t){};
+    CHECK(init(&legacy.api,&info)==VISE_OK);
+    legacy.frame();
+    CHECK(legacy.attempts==2 && legacy.pause.on_select);
+    legacy.paused=true;
+    CHECK(legacy.pause.on_select(legacy.pause.user,{3,1})==1 && legacy.ownsPage);
+    CHECK(legacy.pause.on_command(legacy.pause.user,{3,1},nullptr)==1);
+    legacy.frame();
+    CHECK(legacy.labels>4 && !legacy.requests);
+    legacy.paused=false;
+    legacy.frame();
+    CHECK(!legacy.ownsPage && legacy.requests==0);
+    shutdown(&legacy.api);
+    CHECK(!legacy.pause.on_select && legacy.valid);
 
     host.api.register_hud = nullptr;
     CHECK(init(&host.api, &info) == VISE_OK);
@@ -512,6 +783,61 @@ int wmain(int argc, wchar_t** argv) try {
     beginSpawn(10);
     CHECK(row("Spawn").info_text.starts_with("Vehicle lookup unavailable"));
     CHECK(host.warps == 1 && host.sets == host.destroyedSets && host.releases == released + 6);
+    CHECK(host.grounded==0);
+    host.lookupFailed=false;
+    host.road=true;
+    host.wet=true;
+    const int beforeWater=host.creates;
+    beginSpawn(11);
+    CHECK(host.creates==beforeWater && row("Spawn").info_text.starts_with("No suitable ground"));
+    host.wet=false;
+    host.steep=true;
+    beginSpawn(11);
+    CHECK(host.creates==beforeWater);
+    host.steep=false;
+    host.badBounds=true;
+    beginSpawn(11);
+    CHECK(host.creates==beforeWater);
+    host.badBounds=false;
+    beginSpawn(12);
+    host.frame(.2);
+    CHECK(host.grounded==1 && host.warps==2);
+    host.frame(3.1);
+    CHECK(registry.invoke_toggle(row("Spawn inside").handle, false));
+    host.wetFront=true;
+    beginSpawn(13);
+    host.frame(.2);
+    host.frame(.2);
+    CHECK(host.grounded==2 && host.warps==2 && host.valid);
+    host.frame(3.1);
+    host.highDetail=false;
+    host.wetFront=false;
+    beginSpawn(14);
+    host.frame(.1);
+    host.frame(.2);
+    CHECK(host.hiddenCars==1 && !host.restoredCars);
+    host.highDetail=true;
+    host.frame(.2);
+    CHECK(!host.visible && host.restoredCars==0);
+    host.frame(.65);
+    CHECK(host.visible && host.restoredCars==1);
+    host.frame(3.1);
+    host.highDetail=false;
+    beginSpawn(15);
+    host.frame(.2);
+    host.frame(1.1);
+    CHECK(!host.visible);
+    host.frame(.8);
+    CHECK(host.visible && host.hiddenCars==2 && host.restoredCars==2 && host.valid);
+    host.frame(3.1);
+    // Losing the player partway through streaming must unhide the vehicle.
+    beginSpawn(16);
+    host.frame(.1);
+    CHECK(!host.visible && host.alpha==0);
+    ++host.playerGeneration;
+    host.frame(.1);
+    CHECK(host.visible && host.alpha==255 && host.restoredCars==3);
+    CHECK(host.sets==host.destroyedSets);
     shutdown(&host.api);
     CHECK(!registry.find_submenu(id));
     FreeLibrary(plugin);

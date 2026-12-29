@@ -49,9 +49,17 @@ Workshop checks prepared files when you install a vehicle. If the saved conversi
 
 ## Import and install a vehicle
 
-> **Temporary limit of 23 installed vehicles.** A bug causes GTA VI to crash on launch with more than 23 Workshop vehicles. We're working on a fix. Workshop blocks further installs at 23. You can still import, preview and rebuild vehicles. If you already have more than 23 installed, reduce the count to 23 before launching. Only uninstall vehicles you haven't registered in-game.
+**The Workshop menu automatically raises GTA VI 1.0.2.1's vehicle model pool from 350 to 512 slots at startup.** Workshop reserves 327 slots for the game, leaving room for **185 installed Workshop vehicles**. Check **Settings → Vehicle limit** for the selected installation.
+
+- Close the game and install a vehicle or collection in your selected VISE runner with the VISE menu. Workshop updates the plugin during installation, even if you already have 23 vehicles. You can also update the menu from Setup. Start the game with the plugin enabled. No gameconfig export is needed.
+- The plugin preserves larger pools and leaves existing files untouched. Other mods can consume slots and large fleets may hit other game limits. See [startup verification](plugins/vehicle_browser/README.md#vehicle-model-pool) if you use a different VISE setup.
+- Without the updated plugin, Workshop uses the destination's `mods/platform/data/gameconfig.zmt` or the stock allowance of 23. A 400-slot override allows 73 vehicles. If the file is unreadable, Workshop warns and falls back to 23. With no override or plugin available, **Settings → Vehicle limit → Choose gameconfig** can install a verified 512-slot override from your original 1.0.2.1 binary export.
+
+Keep **vise-vfs** and the Workshop menu enabled. If your fleet exceeds the detected capacity, restore the plugin or a compatible override before launching GTA VI. Only uninstall vehicles you haven't registered in-game. Collections use the destination's capacity. Imports and previews don't count toward the limit.
 
 On **Import vehicle**, drop a trusted ZIP, 7z or RAR archive onto the window or choose **Browse files**. Look for matching files like `demo.yft` and `demo.ytd`. If the archive contains several vehicles, select the ones you want and click **Import**.
+
+For the [DeLorean time machine](tools/delorean/README.md), drop the original Back to the Future V 2.3.2 OIV or a ZIP containing it into Workshop and install `dmc12_gta5`. Enable the VISE Luau plugin before driving.
 
 If the archive contains a separate ZIP for each vehicle, drop the outer archive directly. Workshop reads one level of nested ZIPs and keeps each vehicle package's files separate. For deeper nesting, extract the individual vehicle ZIPs and open them one at a time.
 
@@ -153,13 +161,19 @@ Workshop removes the donor's loose cabin, seat and door props when registering a
 
 You can spawn by name without installing the Workshop extension. Launch the game, open VISE and enter the spawn ID shown in the Workshop gallery, such as `a80_gta5` for the Supra above.
 
-### Spawn with the optional Workshop menu
+### Spawn with the Workshop menu
 
 **One-time setup** requires VISE with the VISE menu. **Settings → Runner and VISE** checks for updates when you open Settings. Close GTA VI and choose **Upgrade** to install a newer stable release. Workshop verifies the Windows runner bundle against GitHub’s SHA-256 digest and keeps your menu selection. If Workshop can’t identify your installation, use the [official VISE installer](https://github.com/letilav0/VISE/releases/latest).
 
-1. Close the game. In Vehicle Workshop, choose **Settings → Open setup → Install Workshop menu**. If you have an older copy, choose **Update Workshop menu**. Workshop only replaces an existing plugin when you choose to update it.
-2. Launch the game and open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
-3. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle eight metres ahead.
+1. Close the game. Workshop installs the menu with a new VISE setup. When you install or rebuild a vehicle or install a collection in the selected runner, Workshop updates the menu and any installed VTOL switch. It overwrites differing copies, including custom builds, with the bundled plugins without saving backups. To update the menu without installing a vehicle, choose **Settings → Open setup → Install Workshop menu** or **Update Workshop menu**.
+2. In free roam, open **Pause → Vehicle Workshop**. Use **L1/R1**, **LB/RB** or **Q/E** for Vehicles, Options and Help. Choose a category with Up/Down, press Right to enter the grid and highlight a vehicle. Press **Enter**, **Xbox A** or **PlayStation ×** to resume and spawn it. Older VISE builds may prompt you to resume manually. See [pause controls](plugins/vehicle_browser/README.md#pause-menu) for camera angles and seat selection.
+
+3. Under **Options → Spawn Effect**, choose **Transporter** (default), **Lightning** or **Instant**. Workshop generates both effects from the installed game and vehicles. Existing vehicles get their own sparkle silhouettes without a new import. Keep the entire extracted ZIP together.
+
+The original trainer menu remains available in VISE.
+
+1. Open **Main > Extensions & Custom Menus > Vehicle Workshop** in VISE.
+2. Use **Left/Right** on the first row to browse previews. Press **Enter**, **Xbox A** or **PlayStation ×** to spawn the selected vehicle. Cars and bikes try dry ground eight metres ahead first, then nearby spots.
 
 Turn on **Spawn inside** before spawning to start in the driver's or pilot's seat. It defaults to off each session. Leave plenty of space for large aircraft. If Workshop can't confirm entry, check the **Spawn** line before trying again.
 
@@ -173,7 +187,7 @@ See the [menu guide](plugins/vehicle_browser/README.md) for manual installation,
 
 Workshop supports vertical takeoff and landing (VTOL) for the **Osprey**, **X-Wing**, **Millennium Falcon**, and many more aircraft that define both forward and vertical flight in `handling.meta`. For aircraft installed with an earlier build, choose **Rebuild and reinstall** to import both modes.
 
-Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. To install it separately or update an existing copy, close the game, then choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
+Workshop installs the [VTOL switch for VISE](plugins/vtol/README.md) with new VISE installations and when you install or rebuild a supported aircraft. Once installed, the switch updates automatically when you install or rebuild any vehicle. You can also close the game and choose **Settings → Open setup → Install VTOL switch** or **Update VTOL switch**.
 
 In the pilot's seat, tap **E** or hold **L3** for 0.65 seconds to switch flight modes. A short **L3** tap still operates the landing gear.
 

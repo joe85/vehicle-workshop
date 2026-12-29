@@ -339,6 +339,45 @@ fn declared_parts(folder: &Path, model: &str) -> std::collections::BTreeMap<Stri
     body_kit::body_parts(model, &read("carvariations.meta"), &read("carcols.meta"))
 }
 
+// The supplied vent inserts are in rear bumper space. Only a translation
+// is needed on this model. Refuse other rigs instead of misplacing the vents.
+fn position_vents(base: &Drawable, part: &mut Drawable) -> Option<()> {
+    let bone = base
+        .skeleton
+        .as_ref()?
+        .bones
+        .iter()
+        .find(|b| b.name == "bumper_r")?;
+    if bone.parent != 0
+        || bone.rotation.size() != 4
+        || bone.translation.size() != 3
+        || !((bone.rotation.get_f64(3).abs() - 1.).abs() < 1e-6)
+        || !(0..3).all(|i| {
+            bone.rotation.get_f64(i).abs() < 1e-6 && bone.translation.get_f64(i).is_finite()
+        })
+    {
+        return None;
+    }
+    for model in part
+        .lods
+        .iter_mut()
+        .flatten()
+        .flat_map(|lod| &mut lod.models)
+    {
+        for geometry in &mut model.geometries {
+            let p = &mut geometry.vertices.positions;
+            if p.shape.last() != Some(&3) {
+                return None;
+            }
+            let moved: Vec<f32> = (0..p.size())
+                .map(|i| (p.get_f64(i) + bone.translation.get_f64(i % 3)) as f32)
+                .collect();
+            *p = NdArray::from_f32(p.shape.clone(), &moved);
+        }
+    }
+    Some(())
+}
+
 /// Both render paths use the same acceptance checks, even for the raw shader
 /// records used only by conversion. Keep their indices in parsed shader order.
 pub fn attach_shells(
@@ -359,7 +398,12 @@ pub fn attach_shells(
         .or_else(|| stem.strip_suffix("_mid"))
         .unwrap_or(stem);
     let allowed = declared_parts(folder, model);
-    let partial = if has_body_shell(base) {
+    let kit_dir = folder.join("bttf-kit");
+    let kit = model.eq_ignore_ascii_case("dmc12")
+        && paths
+            .iter()
+            .all(|path| path.parent() == Some(kit_dir.as_path()));
+    let partial = if !kit && has_body_shell(base) {
         let Some(lod) = first_lod(&base.drawable) else {
             return records;
         };
@@ -387,7 +431,7 @@ pub fn attach_shells(
         {
             continue;
         }
-        let part = match crate::gta5::read_yft(shell) {
+        let mut part = match crate::gta5::read_yft(shell) {
             Ok(part) => part,
             Err(e) => {
                 report.add(
@@ -398,6 +442,22 @@ pub fn attach_shells(
                 continue;
             }
         };
+        if kit
+            && shell
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("bttf_vents.yft"))
+            && position_vents(&base.drawable, &mut part.fragment.drawable).is_none()
+        {
+            report.add(
+                "unsupported",
+                "geometry",
+                format!(
+                    "{}: incompatible rear bumper or vent geometry",
+                    shell.display()
+                ),
+            );
+            continue;
+        }
         let fills = if let Some((bb, original)) = &partial {
             let Some(candidate) = coverage(&part.fragment.drawable, *bb) else {
                 continue;
@@ -445,7 +505,7 @@ pub fn attach_shells(
                 );
                 records.extend(group.shaders);
                 remaining &= !fills;
-                if remaining == 0 {
+                if remaining == 0 && !kit {
                     break;
                 }
             }
@@ -462,6 +522,21 @@ pub fn attach_shells(
 
 /// Prefer explicit kit entries. Older replacement packs only provide file names.
 pub fn find_shells(folder: &Path, model: &str) -> Vec<PathBuf> {
+    if model.eq_ignore_ascii_case("dmc12") {
+        if let Ok(parts) = std::fs::read_dir(folder.join("bttf-kit")) {
+            let mut kit: Vec<_> = parts
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("yft")) && p.is_file()
+                })
+                .collect();
+            if !kit.is_empty() {
+                kit.sort();
+                return kit;
+            }
+        }
+    }
     let declared = declared_parts(folder, model);
     let mut linked = vec![];
     let mut chassis = None;
@@ -603,6 +678,21 @@ mod tests {
             .geometries
             .last()
             .unwrap()
+    }
+
+    #[test]
+    fn time_machine_kit_is_opt_in_and_ordered() {
+        let dir = tempfile::tempdir().unwrap();
+        let kit = dir.path().join("bttf-kit");
+        std::fs::create_dir(&kit).unwrap();
+        for f in ["bttf_vents.yft", "bttf_coils.yft", "paint.ytd"] {
+            std::fs::write(kit.join(f), b"").unwrap();
+        }
+        assert!(super::find_shells(dir.path(), "voyage").is_empty());
+        assert_eq!(
+            super::find_shells(dir.path(), "dmc12"),
+            vec![kit.join("bttf_coils.yft"), kit.join("bttf_vents.yft")]
+        );
     }
 
     #[test]

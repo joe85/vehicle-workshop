@@ -1,6 +1,8 @@
 //! Model-specific conversions. Match the source name and verify the
 //! expected layout before changing a vehicle. Never replace a roof clip.
+pub(super) mod delorean;
 mod ruiner;
+
 
 use super::popup::{Hinge, Pods, Point, Reflectors};
 use crate::ir::Drawable;

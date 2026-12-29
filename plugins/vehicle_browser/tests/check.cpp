@@ -6,6 +6,21 @@ using namespace workshop;
 
 void fixtures() {
     Fixture f;
+    SetEnvironmentVariableW(L"LARP_PROMPTS",nullptr);
+    SetEnvironmentVariableW(L"LARP_MNK_BINDINGS",nullptr);
+    CHECK(promptStyle(f.root)==PromptStyle::Auto);
+    std::ofstream(f.root/"bindings.ini")<<"Prompts = playstation\n";
+    CHECK(promptStyle(f.root)==PromptStyle::PlayStation);
+    auto overridePath=f.root/"keys.ini";
+    std::ofstream(overridePath)<<"prompts=KB # Test\n";
+    SetEnvironmentVariableW(L"LARP_MNK_BINDINGS",overridePath.c_str());
+    CHECK(promptStyle(f.root)==PromptStyle::Keys);
+    SetEnvironmentVariableW(L"LARP_PROMPTS",L"xbox");
+    CHECK(promptStyle(f.root)==PromptStyle::Xbox);
+    SetEnvironmentVariableW(L"LARP_PROMPTS",L"auto");
+    CHECK(promptStyle(f.root)==PromptStyle::Auto);
+    SetEnvironmentVariableW(L"LARP_PROMPTS",nullptr);
+    SetEnvironmentVariableW(L"LARP_MNK_BINDINGS",nullptr);
     CHECK(locate(f.root / "plugins/workshop-browser.asi").runner == f.root);
     CHECK(locate(f.root / "plugins/.vise-hot/workshop-browser.5.123.asi").runner == f.root);
     Sources s{f.root, f.root / "imports", f.root / "moved"};
@@ -24,8 +39,15 @@ void fixtures() {
                       "f:stream", "a b", "LPT0", "c:\\drive", "aux.png"}) CHECK(!safe_component(name));
     CHECK(!safe_component(std::string(129, 'a')));
 
-    f.package("zero");
-    f.package("a_b_gta5_gta5");
+    const auto zero = f.package("zero");
+    const auto other = f.package("a_b_gta5_gta5");
+    CHECK(catalog(s).cars.front().installedAt > 0);
+    std::ofstream(zero / "rvr-installed.txt") << "2000";
+    std::ofstream(other / "rvr-installed.txt") << "1000";
+    CHECK((discover(f.root) == Models{"zero", "a_b_gta5_gta5"}));
+    std::ofstream(other / "rvr-installed.txt") << "invalid";
+    CHECK(catalog(s).cars.front().installedAt > 2000);
+    std::ofstream(other / "rvr-installed.txt") << "2000";
     CHECK((discover(f.root) == Models{"a_b_gta5_gta5", "zero"}));
     const auto dir = s.imports / "a_b_gta5";
     constexpr auto id = "a_b_gta5_gta5";
@@ -58,10 +80,11 @@ int wmain(int argc, wchar_t** argv) try {
     if (argc == 1) {
         fixtures();
     } else {
-        CHECK(argc == 2 || argc == 3);
+        CHECK(argc >= 2 && argc <= 4);
         auto s = locate(fs::path(argv[1]) / "plugins/workshop-browser.asi");
         s.fallback.clear();
-        if (argc == 3) s.imports = argv[2];
+        if (argc >= 3) s.imports = argv[2];
+        if (argc == 4) s.fallback = argv[3];
         const auto ids = discover(s.runner);
         size_t ok = 0;
         for (const auto& id : ids) {

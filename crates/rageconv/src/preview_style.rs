@@ -536,6 +536,23 @@ pub fn pearl_finish(shader: &crate::ir::Shader, colour: Option<[u8; 3]>) -> Opti
     Some(PearlFinish { colour, reflectivity, roughness: (2. / (falloff + 2.)).sqrt() })
 }
 
+/// Some plastic trim selects the primary colour on vehicle_mesh with a
+/// shared spec map in the diffuse slot. A supplied texture takes precedence.
+pub fn plain_primary_trim(s: &crate::ir::Shader, supplied: impl FnOnce(&str) -> bool) -> bool {
+    const PLACEHOLDER: &str = "vehicle_generic_smallspecmap";
+    s.name.as_deref() == Some("vehicle_mesh")
+        && s.params.iter().any(|p| {
+            p.name.as_deref() == Some("matDiffuseColor")
+                && p.value.as_nd().is_some_and(|v| v.as_f64_vec().starts_with(&[2., 1., 1.]))
+        })
+        && s.params.iter().any(|p| {
+            p.name.as_deref() == Some("DiffuseSampler")
+                && p.value.get("name").and_then(|v| v.as_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(PLACEHOLDER))
+        })
+        && !supplied(PLACEHOLDER)
+}
+
 /// A secondary-colour mesh modulates the diffuse texture, including
 /// fabric grain. Do not infer a tint from the texture name or brightness.
 pub fn secondary_mesh(s: &crate::ir::Shader) -> bool {

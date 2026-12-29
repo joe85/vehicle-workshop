@@ -13,7 +13,7 @@ REPORT = Path("stream/rvr_generated/rvr-generated.txt")
 PACKAGE = re.compile(r"[A-Za-z0-9_-]{1,128}_gta5")
 # Only these private trees belong to this snapshot. Keep the direct map,
 # settings, scripts and other mounted changesets separate.
-TREES = ("stream/vehicles", "stream/rvr_generated", "platform/data", "audio",
+TREES = ("stream/vehicles", "stream/rvr_generated", "platform/data", "platform/anim/rig_sets/rig_sets.zmt", "audio",
          "story000/changesets/ccs_story000_audio_rpf.meta")
 
 
@@ -59,6 +59,9 @@ def stage(installed):
             if digest:
                 path, = (src / REPORT.parent).glob(f"vw_{kind}_*.zmt")
                 copy(path.relative_to(src), digest)
+        if "windows" in data:
+            copy("platform/anim/rig_sets/rig_sets.zmt", data["windows"]["sets"])
+            copy(REPORT.parent / "addon/vw_window@custom.zrd", data["windows"]["rigs"])
         if data.get("vtol"):
             copy("platform/data/vehiclehandling.zmt", data["vtol"]["sha256"])
         config = "platform/data/gameconfig.zmt"

@@ -5,6 +5,8 @@ pub const GROUND: &str = "rvr-ground.txt";
 pub const FLIGHT: &str = "rvr-vtol.txt";
 const NORMAL: &str = "HANDLING_TYPE_FLYING";
 const VERTICAL: &str = "HANDLING_TYPE_VERTICAL_FLYING";
+const TILT_ENGINES: u32 = 0x5f4991ed;
+const JET_NOZZLES: u32 = 0x7e3bac72;
 pub mod tuning;
 use tuning::Tune;
 // GTA V stores opening angles in degrees per flight mode. The pinned
@@ -277,6 +279,28 @@ fn apply_gear_doors(p: &mut Pools, links: &mut [u64], modes: &Value) {
     }
 }
 
+// The two vertical components in 1.0.2.1 differ in more than just thrust.
+// One tilts engine_l/r and has no jet outlets. The other tilts nozzles_f/r
+// and routes thrust effects to exhaust through exhaust_4. Imported twin props
+// use the latter hinge names even though the engines are propeller driven.
+fn vertical_component(p: &Pools, ids: &HashMap<u32, u64>, twin_prop: bool) -> Result<Vec<u8>> {
+    let component = |key| -> Result<Vec<u8>> {
+        let head = *ids.get(&key).ok_or("Missing VTOL handling donor")?;
+        let link = components(p, &read(p, head, 72))
+            .into_iter()
+            .find(|&r| loc(r).0 == 59)
+            .ok_or("Missing vertical flight component")?;
+        Ok(read(p, link, 192))
+    };
+    let jet = component(JET_NOZZLES)?;
+    if !twin_prop {
+        return Ok(jet);
+    }
+    let mut tilt = component(TILT_ENGINES)?;
+    tilt[16..32].copy_from_slice(&jet[16..32]);
+    Ok(tilt)
+}
+
 pub fn extend(
     vi: &Path,
     models: &BTreeMap<String, String>,
@@ -302,16 +326,17 @@ pub fn extend(
             if air {
                 apply_gear_doors(&mut p, &mut links, params);
                 for (mode, pool, base, len) in [(NORMAL, 3, 192, 352), (VERTICAL, 59, 32, 192)] {
-                    let source = if pool == 3 {
-                        links.clone()
+                    let (replace, mut data) = if pool == 3 {
+                        let idx = links
+                            .iter()
+                            .position(|&r| loc(r).0 == pool)
+                            .ok_or("Missing flight component")?;
+                        (Some(idx), read(&p, links[idx], len))
                     } else {
-                        components(&p, &read(&p, ids[&0x7e3bac72], 72))
+                        // select() reserves this donor for twin propeller planes.
+                        let twin_prop = models[name] == "216cstreamer";
+                        (None, vertical_component(&p, &ids, twin_prop)?)
                     };
-                    let idx = source
-                        .iter()
-                        .position(|&r| loc(r).0 == pool)
-                        .ok_or("Missing flight component")?;
-                    let mut data = read(&p, source[idx], len);
                     for (field, o) in AIR {
                         if let Some(v) = params[mode][field].as_array() {
                             let n = if field.starts_with("vec") { 3 } else { 1 };
@@ -329,7 +354,7 @@ pub fn extend(
                         }
                     }
                     let r = push(&mut p, pool, &data, 16);
-                    if pool == 3 {
+                    if let Some(idx) = replace {
                         links[idx] = r
                     } else {
                         links.push(r)
@@ -363,18 +388,7 @@ pub fn extend(
     Ok(out)
 }
 
-pub(super) fn finish_psin(out: &mut [u8]) {
-    let n = out.len();
-    out[n - 12..n - 4].fill(0);
-    let mut sum = 0x3fac7125u32;
-    for &x in out.iter() {
-        sum = sum.wrapping_add(x as i8 as u32).wrapping_mul(0x401);
-        sum ^= sum >> 6
-    }
-    sum = sum.wrapping_mul(9);
-    out[n - 12..n - 8].copy_from_slice(&(n as u32).to_be_bytes());
-    out[n - 8..n - 4].copy_from_slice(&(sum ^ (sum >> 11)).wrapping_mul(0x8001).to_be_bytes());
-}
+pub(super) use crate::psin::finish_psin;
 
 #[cfg(test)]
 mod tests {
@@ -448,6 +462,75 @@ mod tests {
     }
 
     #[test]
+    fn vertical_profiles_share_only_the_hinge_list() -> Result<()> {
+        let mut p = vec![vec![]; 80];
+        let mut ids = HashMap::new();
+        for (key, value) in [(JET_NOZZLES, 1), (TILT_ENGINES, 2)] {
+            let link = push(&mut p, 59, &[value; 192], 16);
+            let mut head = [0; 72];
+            put(&mut head, 16, 1);
+            set(&mut head, 24, vector(&mut p, &[link]));
+            ids.insert(key, push(&mut p, 79, &head, 8));
+        }
+        let mut expected = [2; 192];
+        expected[16..32].fill(1);
+        assert_eq!(vertical_component(&p, &ids, true)?, expected);
+        ids.remove(&TILT_ENGINES);
+        assert_eq!(vertical_component(&p, &ids, false)?, [1; 192]);
+        assert!(vertical_component(&p, &ids, true).is_err());
+        Ok(())
+    }
+
+    fn pool(raw: &[u8]) -> Pools {
+        let mut p = vec![vec![]];
+        let mut pos = 16 * 121;
+        for i in 0..120 {
+            let end = pos + u(raw, 12 + 16 * i) as usize;
+            p.push(raw[pos..end].to_vec());
+            pos = end.next_multiple_of(16);
+        }
+        p
+    }
+
+    fn component(p: &Pools, key: u32, kind: usize, size: usize) -> Vec<u8> {
+        let head = refs(p, q(&p[62], 0), u16at(&p[62], 8))
+            .into_iter()
+            .map(|r| read(p, r, 72))
+            .find(|row| u(row, 8) == key)
+            .unwrap();
+        let links: Vec<_> = components(p, &head).into_iter().filter(|&r| loc(r).0 == kind).collect();
+        assert_eq!(links.len(), 1);
+        read(p, links[0], size)
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
+    fn vtol_twin_props_keep_hinges_without_jet_outlets() -> Result<()> {
+        let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
+        let models = BTreeMap::from([
+            ("prop_test_gta5".to_owned(), "216cstreamer".to_owned()),
+            ("jet_test_gta5".to_owned(), "lazer".to_owned()),
+        ]);
+        let modes = json!({(NORMAL): {"fThrust": [0.9]}, (VERTICAL): {"fThrust": [1.3]}});
+        let flights = models.keys().map(|k| (k.clone(), modes.clone())).collect();
+        let stock = pool(&fs::read(vi.join(CATALOG))?);
+        let out = pool(&extend(&vi, &models, &BTreeMap::new(), &flights)?);
+        let vertical = |p: &Pools, key| component(p, key, 59, 192);
+        let jet = vertical(&stock, JET_NOZZLES);
+        let mut prop = vertical(&stock, TILT_ENGINES);
+        assert_eq!(vertical(&out, JET_NOZZLES), jet);
+        assert_eq!(vertical(&out, TILT_ENGINES), prop);
+        assert_eq!(u16at(&jet, 176), 4);
+        assert_eq!(&prop[168..184], &[0; 16]);
+        prop[16..32].copy_from_slice(&jet[16..32]);
+        for (key, mut expected) in [(j("prop_test_gta5"), prop), (j("jet_test_gta5"), jet)] {
+            put(&mut expected, 32, 1.3_f32.to_bits());
+            assert_eq!(vertical(&out, key), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires WORKSHOP_REFERENCE_DIR"]
     fn drive_bias_changes_only_the_private_driving_component() -> Result<()> {
         let vi = PathBuf::from(std::env::var_os("WORKSHOP_REFERENCE_DIR").unwrap());
@@ -457,28 +540,7 @@ mod tests {
         let donor = "banshee";
         let models = BTreeMap::from([(name.to_owned(), donor.to_owned())]);
         let stock = fs::read(vi.join(CATALOG))?;
-        let pool = |raw: &[u8]| {
-            let mut p = vec![vec![]];
-            let mut pos = 16 * 121;
-            for i in 0..120 {
-                let end = pos + u(raw, 12 + 16 * i) as usize;
-                p.push(raw[pos..end].to_vec());
-                pos = end.next_multiple_of(16);
-            }
-            p
-        };
-        let driving = |p: &Pools, model: &str| {
-            let head = refs(p, q(&p[62], 0), u16at(&p[62], 8))
-                .into_iter()
-                .map(|r| read(p, r, 72))
-                .find(|row| u(row, 8) == j(model))
-                .unwrap();
-            let link = components(p, &head)
-                .into_iter()
-                .find(|&r| loc(r).0 == 86)
-                .unwrap();
-            read(p, link, 528)
-        };
+        let driving = |p: &Pools, model: &str| component(p, j(model), 86, 528);
         let original = driving(&pool(&stock), donor);
         for bias in [0.0_f32, 0.375, 1.0, -0.1, 1.1] {
             fs::write(

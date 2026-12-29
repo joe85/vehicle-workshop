@@ -1,4 +1,6 @@
 mod package;
+#[path = "../../../shared/psin.rs"]
+mod psin;
 mod preview;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();

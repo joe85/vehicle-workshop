@@ -281,6 +281,37 @@ impl Tables {
             extra: Default::default(),
         })
     }
+    // Motor events use the spawn model lookup in both widths. Keep the
+    // donor's sound group intact, including its engine and window motor.
+    pub fn inherit(&mut self, model: &str, donor: &str) -> Result<bool> {
+        let g = &mut self.game;
+        let Ok(car) = g.at(j(donor)) else {
+            return Ok(false);
+        };
+        if u(&g.body, car) != 9 {
+            return Ok(false);
+        }
+        let target = g.append(model, car, 108, &HashMap::new())?;
+        put(&mut g.body, target + 8, j(model));
+        self.extra[0].push((j(model) as u64, target));
+        self.extra[1].push((h(model), target));
+        Ok(true)
+    }
+    fn update_lookups(&mut self) -> Result<()> {
+        for (i, table) in [0xfe43d92c, 0xd854b167, 0x68673ed7, 0xe5999c86]
+            .into_iter()
+            .enumerate()
+        {
+            if !self.extra[i].is_empty() {
+                self.game.table(table, i == 1, &self.extra[i])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn finish_vehicles(mut self) -> Result<Vec<u8>> {
+        self.update_lookups()?;
+        Ok(self.game.finish())
+    }
     pub fn register(&mut self, pack: &str, names: Vec<u8>, size: u32) -> Result<()> {
         // 1.0.2.1 has 19 pairs of engine streaming buffers. Match the
         // registered physical slot, rounded up to a packet boundary.
@@ -384,12 +415,7 @@ impl Tables {
         Ok(())
     }
     pub fn finish(mut self) -> Result<[(&'static str, Vec<u8>); 3]> {
-        for (i, table) in [0xfe43d92c, 0xd854b167, 0x68673ed7, 0xe5999c86]
-            .into_iter()
-            .enumerate()
-        {
-            self.game.table(table, i == 1, &self.extra[i])?;
-        }
+        self.update_lookups()?;
         let cfg = &mut self.config;
         let base = cfg.at(j("BankSizes"))?;
         let size = u(&cfg.body, base + 8) as usize;
@@ -501,6 +527,20 @@ mod tests {
 
     #[test]
     #[ignore = "requires RAGECONV_AUDIO_ARCHIVE pointing to a local 1.0.2.1 audio.rpf"]
+    fn windows_keep_the_donor_group_in_both_indices() -> Result<()> {
+        let mut tables = Tables::load(Path::new(&std::env::var("RAGECONV_AUDIO_ARCHIVE")?))?;
+        let name = "workshop_window_test_gta5";
+        assert!(tables.inherit(name, "jugular")?);
+        let g = Rel::new(tables.finish_vehicles()?);
+        let car = lookup(&g, name)?;
+        let stock = lookup(&g, "jugular")?;
+        assert_ne!(car, stock);
+        assert_eq!(u(&g.body, car + 8), j(name));
+        assert_eq!(g.link(car + 12)?, g.link(stock + 12)?);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "requires a local audio archive"]
     fn two_independent_engines_keep_stock_payloads() -> Result<()> {
         let mut tables = Tables::load(Path::new(&std::env::var("RAGECONV_AUDIO_ARCHIVE")?))?;
         let pack_name = "vw_engine_0000000000000000";
@@ -509,6 +549,7 @@ mod tests {
             .map(|table| (table.body.len(), digest(&table.body[8..])));
         let keys = ["vw_engine_0000000000000001", "vw_engine_0000000000000002"];
         let models = ["engine_test_a_gta5", "engine_test_b_gta5"];
+        assert!(tables.inherit("other_car_gta5", "jugular")?);
         for (model, key) in models.into_iter().zip(keys) {
             tables.add(model, key, "dominator", key)?;
         }

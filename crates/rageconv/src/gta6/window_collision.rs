@@ -814,6 +814,33 @@ mod movement_tests {
     }
 
     #[test]
+    fn mover_keeps_gull_wing_hinge_out_of_window_travel() {
+        let mut rig = rotated_window();
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        rig.bones[0].rotation = NdArray::from_f32(vec![4], &[s, 0., 0., s]);
+        let before = worlds_any(&rig.bones).unwrap();
+        let target = WindowMover {
+            name: "window_lf_mover".into(),
+            translation: [0.11, -0.97, 0.53],
+            rotation: [0., 0., 0., 1.],
+        };
+        align_movers(&mut rig, &[target], &mut ConversionReport::default()).unwrap();
+        assert_eq!(rig.bones[1].parent, 0);
+        assert_eq!(rig.bones[2].parent, 1);
+        let closed = worlds_any(&rig.bones).unwrap();
+        rig.bones[1].translation = NdArray::from_f32(vec![3], &[0.11, -1.37, 0.53]);
+        let lowered = worlds_any(&rig.bones).unwrap();
+        for i in 0..3 {
+            for j in 0..4 {
+                assert!((closed[2][i][j] - before[2][i][j]).abs() < 1e-6);
+                assert!((lowered[0][i][j] - before[0][i][j]).abs() < 1e-6);
+            }
+            let drop = if i == 2 { 0.40 } else { 0. };
+            assert!((lowered[2][i][3] - before[2][i][3] + drop).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn sliding_leaf_uses_mover_axes_and_keeps_closed_mesh() {
         let mut rig = rotated_window();
         rig.bones[1].flags = 0x77;

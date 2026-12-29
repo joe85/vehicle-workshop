@@ -1,14 +1,14 @@
 #requires -Version 7.2
-# Build-only CUDA 12.6.3 tools for the Windows release runner. No driver
+# Build-only CUDA 12.8.1 tools for the Windows release runner. No driver
 # installation or GPU is needed to compile the standalone Cycles kernels.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = 'Stop'
-# https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.6.3.json
+# https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.8.1.json
 $packages = [ordered]@{
-    cuda_nvcc   = @('12.6.85', '3fb9f76b87c37d02f947354be89b718ad5f2c76b6ab47995265bfa3a068a5e14')
-    cuda_cudart = @('12.6.77', '7a313bc0c93b1a50bb03aa9783a199ae70c3b66e2d8084da65e8254a8577b925')
-    cuda_cccl   = @('12.6.77', '469b783b6731964170b3d27ae214e97e2a63ec93c57ace3ed4052e6d01261f2e')
+    cuda_nvcc   = @('12.8.93', '9fdc70b4271ed9aad4d64cd7076a7d96ec36512d074b9995fe638de669197391')
+    cuda_cudart = @('12.8.90', '4a39058fd8519444a81cfc7ae055d136f48d1a31ffa41ae255b35b2edd61e13b')
+    cuda_cccl   = @('12.8.90', 'bd8548fa1ae82f92910bebc3079e14bd58c5a92aa64596d46bd610a478cb39d7')
 }
 $root = (New-Item -ItemType Directory -Path $Destination).FullName
 foreach ($name in $packages.Keys) {

@@ -3,7 +3,7 @@
 mod body_kit;
 #[path = "../../../shared/roof.rs"]
 mod roof;
-use super::{err, safe, Result, LIMIT};
+use super::{err, safe, time_machine as dmc, Result, LIMIT};
 use flate2::read::DeflateDecoder;
 use sevenz_rust2::{ArchiveReader, Password};
 use std::{
@@ -522,8 +522,11 @@ impl Catalog {
         for (name, files) in selected.iter().zip(plans) {
             let dir = stage.path().join(name);
             fs::create_dir(&dir).map_err(err)?;
+            let kit = name == "dmc12" && files.contains_key(dmc::PACK);
+            if kit { fs::create_dir(dir.join("bttf-kit")).map_err(err)?; }
             for (file, bytes) in files {
-                fs::File::create_new(dir.join(file))
+                let parent = if kit && dmc::PARTS.contains(&file) { dir.join("bttf-kit") } else { dir.clone() };
+                fs::File::create_new(parent.join(file))
                     .map_err(err)?
                     .write_all(bytes)
                     .map_err(err)?;
@@ -557,12 +560,15 @@ impl From<&str> for RpfError {
 
 #[derive(Default)]
 struct Sources {
+    dmc_scope: Option<String>,
+    sounds: BTreeMap<&'static str, Vec<u8>>,
     loose: Package,
     addons: Package,
 }
 
 #[derive(Default)]
 struct Import {
+    reading_dmc: bool,
     sources: Sources,
     catalog: Catalog,
     entries: usize,
@@ -574,6 +580,22 @@ struct Import {
     has_map: bool,
     first_unreadable: Option<String>,
 }
+fn dmc_sound(raw: &str) -> Option<&'static str> {
+    let path = raw.replace('\\', "/").to_ascii_lowercase();
+    let (_, sound) = path.rsplit_once("content/scripts/backtothefuturev/sounds/")?;
+    dmc::SOUNDS.into_iter().find(|s| s.eq_ignore_ascii_case(sound))
+}
+
+fn dmc_entry(container: &str, name: &str) -> bool {
+    match container {
+        "dlc.rpf" => matches!(name, "vehicles.rpf" | "bttf_mods.rpf" | "bttf2_mods.rpf" |
+            "carcols.meta" | "carvariations.meta" | "handling.meta" | "vehicles.meta"),
+        "vehicles.rpf" => matches!(name, "dmc12.yft" | "dmc12_hi.yft") || name.ends_with(".ytd"),
+        "bttf_mods.rpf" | "bttf2_mods.rpf" => dmc::PARTS.contains(&name),
+        _ => false,
+    }
+}
+
 impl Import {
     fn skip(&mut self, name: &str, reason: impl std::fmt::Display) {
         self.first_unreadable
@@ -583,7 +605,8 @@ impl Import {
     fn select(&mut self, raw: &str, size: u64) -> Result<Option<String>> {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
-        if (!wanted(&name) && !name.ends_with(".zip"))
+        if (!wanted(&name) && !name.ends_with(".zip") && !name.ends_with(".oiv")
+            && !(name.ends_with(".wav") && size < 3_000_000 && dmc_sound(raw).is_some()))
             || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
             return Ok(None);
         }
@@ -603,7 +626,15 @@ impl Import {
     }
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
-        if name.ends_with(".zip") {
+        if name.ends_with(".wav") {
+            if let Some(sound) = dmc_sound(raw) {
+                if self.sources.sounds.insert(sound, data).is_some() {
+                    return Err("Duplicate time machine sound.".into());
+                }
+            }
+            return Ok(());
+        }
+        if name.ends_with(".zip") || name.ends_with(".oiv") {
             let zip = match zip::ZipArchive::new(Cursor::new(data)) {
                 Ok(zip) => zip,
                 Err(e) => {
@@ -620,7 +651,14 @@ impl Import {
         if name.ends_with(".rpf") {
             // Discard partial results from a failed DLC without refunding its
             // entries or expanded bytes against the archive-wide limits.
+            let time_machine = name == "dlc.rpf" && data.len() == 275832320
+                && dmc::checksum(&data) == "a57eecea1bbe54508ec1e8d45c7aa1f1aed0afabb8901516a579ee29f321d921";
+            self.reading_dmc = time_machine;
             let result = self.rpf_named(&data, 0, &name);
+            self.reading_dmc = false;
+            if time_machine && result.is_ok() {
+                self.sources.dmc_scope = Some(raw.replace('\\', "/").to_ascii_lowercase());
+            }
             let packed = std::mem::take(&mut self.packed);
             match result {
                 Ok(()) => {}
@@ -691,7 +729,7 @@ impl Import {
                 .ok_or("Invalid RPF name.")?;
             let name = base(&String::from_utf8_lossy(&tail[..len])).map_err(Fatal)?;
             self.has_map |= name.ends_with(".ymap");
-            if !wanted(&name) {
+            if !wanted(&name) || (self.reading_dmc && !dmc_entry(container, &name)) {
                 continue;
             }
             let checkpoint = self.packed.inserted.len();
@@ -804,7 +842,9 @@ impl Import {
                 payload[8..12].copy_from_slice(&sys.to_le_bytes());
                 payload[12..16].copy_from_slice(&gfx.to_le_bytes());
             }
-            if let Some(owner) = container.strip_suffix("_mods.rpf").filter(|_| !name.ends_with(".ycd")) {
+            if self.reading_dmc && dmc::PARTS.contains(&name) {
+                self.packed.add_attachment("dmc12", name.to_owned(), payload).map_err(Fatal)?;
+            } else if let Some(owner) = container.strip_suffix("_mods.rpf").filter(|_| !name.ends_with(".ycd")) {
                 self.packed.add_attachment(owner, name.to_owned(), payload).map_err(Fatal)?;
             } else {
                 self.packed.add_asset(container, name.to_owned(), payload).map_err(Fatal)?;
@@ -830,6 +870,20 @@ impl Import {
 
 impl Sources {
     fn index(mut self) -> Result<Package> {
+        if let Some(scope) = self.dmc_scope {
+            let assets = self.addons.groups.get_mut(&scope).ok_or("Missing time machine DLC")?;
+            if !dmc::PARTS.iter().all(|&f| assets.attachments.get("dmc12").is_some_and(|p| p.contains_key(f))) {
+                return Err("Incomplete DeLorean kit. Import the original BTTFV 2.3.2 OIV.".into());
+            }
+            let mut pack = Vec::new();
+            for sound in dmc::SOUNDS {
+                let data = self.sounds.remove(sound).ok_or("Missing time machine sounds. Drop the complete BTTFV 2.3.2 OIV.")?;
+                pack.extend((data.len() as u32).to_le_bytes());
+                pack.extend(data);
+            }
+            if !dmc::valid_pack(&pack) {return Err("Unexpected BTTFV 2.3.2 sound files.".into())}
+            assets.add(dmc::PACK.to_string(), pack)?;
+        }
         self.addons.index()?;
         if !self.addons.models.is_empty() {
             return Ok(self.addons);
@@ -883,7 +937,7 @@ fn read_zip<R: Read + Seek>(
         }
         let size = entry.size();
         drop(entry);
-        if nested && base(&raw)?.ends_with(".zip") {
+        if nested && (base(&raw)?.ends_with(".zip") || base(&raw)?.ends_with(".oiv")) {
             job.skip(&raw, "Only one level of nested ZIP files is supported.");
             continue;
         }
@@ -915,7 +969,7 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "zip" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
+        "zip" | "oiv" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
         "7z" => {
             let mut reader =
                 ArchiveReader::new_with_memory_limit(file, Password::empty(), 256 * 1024)
@@ -993,7 +1047,7 @@ fn is_archive(path: &Path) -> bool {
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
-        "zip" | "7z" | "rar"
+        "zip" | "oiv" | "7z" | "rar"
     )
 }
 
@@ -1047,7 +1101,7 @@ pub(super) fn inspect_paths(paths: &[PathBuf]) -> Result<Catalog> {
         return inspect(&paths[0]);
     }
     if paths.iter().any(|p| p.is_file() && is_archive(p)) {
-        return Err("Drop one ZIP, 7z or RAR archive at a time.".into());
+        return Err("Drop one ZIP, OIV, 7z or RAR archive at a time.".into());
     }
     let mut job = Import::default();
     let mut walked = 0;
@@ -1074,6 +1128,33 @@ pub(super) fn extract(path: &Path, library: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_machine_import_uses_only_known_paths() {
+        assert_eq!(dmc_sound("content/scripts/BackToTheFutureV/Sounds/general/keypad/1.wav"), Some("general/keypad/1.wav"));
+        assert!(dmc_sound("other/1.wav").is_none());
+        assert!(!dmc_entry("vehicles.rpf","dmc_debug.yft"));
+        assert!(!dmc_entry("bttf_mods.rpf","bttf_extra.yft"));
+        assert!(dmc_entry("bttf2_mods.rpf","bttf2_underbody.yft"));
+        assert!(!dmc::valid_pack(b"modified"));
+    }
+
+    #[test]
+    #[ignore = "requires the original WORKSHOP_DMC_ARCHIVE"]
+    fn import_time_machine() {
+        let path = PathBuf::from(std::env::var_os("WORKSHOP_DMC_ARCHIVE").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let library = std::env::var_os("WORKSHOP_DMC_TEST_IMPORTS").map(PathBuf::from).unwrap_or_else(||temp.path().to_owned());
+        let catalog = inspect_paths(&[path]).unwrap();
+        assert_eq!(catalog.names(), ["dmc12"]);
+        catalog.publish(&library,vec!["dmc12".into()]).unwrap();
+        let dir=library.join("dmc12");
+        assert!(dmc::valid_pack(&fs::read(dir.join(dmc::PACK)).unwrap()));
+        for part in dmc::PARTS {assert!(dir.join("bttf-kit").join(part).is_file());}
+        assert!(dir.join("dmc12_hi.yft").is_file());
+        assert!(dir.join("bttf_textures2.ytd").is_file());
+        assert_eq!(fs::read_dir(dir.join("bttf-kit")).unwrap().count(),12);
+    }
 
     fn pack(entries: &[(&str, &[u8])]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

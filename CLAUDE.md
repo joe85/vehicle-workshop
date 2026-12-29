@@ -10,7 +10,7 @@ Vehicle Workshop converts GTA V vehicle mods (`.yft`/`.ytd` plus metadata) into 
 - `workshop/src-tauri/` — the Tauri (Rust) desktop app: archive import, GTA VI reference extraction, job orchestration, VISE/launcher detection, package installation. It runs conversion work by spawning `rageconv.exe` as a child process, never by linking the library.
 - `workshop/src/` — React 19 + TypeScript frontend (Vite). `main.tsx` is the app shell; `TuneCar`, `Performance`, `simulation.ts` implement handling tuning and the drag-race simulator.
 - `plugins/vehicle_browser/`, `plugins/vtol/` — C++ ASI plugins loaded into VISE. Built against the VISE SDK, which `tools/build_workshop.ps1` fetches to `work/vise-sdk` at a pinned revision.
-- `shared/vehicle_limit.rs` — the 23-vehicle install cap, included by both crates via `#[path]` so they cannot disagree.
+- `shared/vehicle_limit.rs` — both crates check the destination menu plugin and gameconfig. The standard browser raises the pool to at least 512 on startup (327 reserved, 185 available). Stock without the plugin allows 23. Keep the DLL capability token in sync with `plugins/vehicle_browser/src/vehicle_pool.cpp`. Custom configs are read-only. The optional file-based fallback requires the pinned export.
 - `rageconv/` (repo root) — runtime data (`materials/data`, `gta6/data`, `validate/data` JSON) and `crates/rageconv/src/package/registry.json` + `wheel-layout.json` for stock-vehicle layouts. `paths.rs` resolves the repo root from `RAGECONV_ROOT`, else the nearest ancestor of CWD/exe containing `rageconv/materials/data`. These data files are copied next to the shipped executables.
 
 ## Commands
@@ -25,6 +25,8 @@ cargo test -p rageconv --test skeleton_derive   # one integration test file
 ```
 
 CLI subcommands (`crates/rageconv/src/main.rs`): `convert` (V→VI conversion), `gallery <import-dir>` (previews), `workshop <vehicles-root> <imports-dir> <name> <action> <vi-refs> [--tune JSON]` where action is `prepare|install|rebuild|uninstall|delete`.
+
+With the game closed, `rageconv workshop gameconfig <VISE-mods-folder> <binary-export>` installs the same verified override as Settings. The local patch and collection tests use `WORKSHOP_TEST_GAMECONFIG` pointing to a stock 1.0.2.1 export.
 
 Golden-parity tests: records produced by the original Python implementation live under `$RAGECONV_GOLDEN` (default `work/rustport/golden`). Tests skip quietly when records are missing; `RAGECONV_REQUIRE_GOLDEN=1` makes absence a failure. Many integration tests are `#[ignore]`d and need local fixtures (`WORKSHOP_REFERENCE_DIR`, `WORKSHOP_TEST_*`, `*_YFT`); the default suite runs without them.
 

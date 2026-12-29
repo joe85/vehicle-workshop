@@ -1,5 +1,6 @@
 //! Port of rageconv/convert/.
 pub mod chunks;
+pub mod driver;
 pub mod entry;
 pub mod extras;
 pub mod geometry;
@@ -12,6 +13,7 @@ pub mod lamps;
 pub mod lens_colour;
 pub mod lenses;
 pub mod model_customizations;
+pub mod fixed_glass;
 pub mod mods;
 pub mod pipeline;
 pub mod plates;

@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   windows:
-    # CUDA 12.6 needs the VS 2022 host compiler for Cycles kernels.
+    # Use the VS 2022 host compiler for the pinned CUDA 12.8.1 toolkit.
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -62,7 +62,8 @@ jobs:
           sha256sum --check "$zip.sha256"
           unzip -tq "$zip"
           unzip -Z1 "$zip" | tr '\\' '/' > contents.txt
-          for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi rageconv/workshop-vtol.asi cycles/cycles.exe cycles/lib/kernel_sm_89.cubin.zst cycles/lib/kernel_compute_75.ptx.zst rageconv/materials/data/gta6_materials.json; do
+          for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi rageconv/workshop-vtol.asi rageconv/dmc-fold.asi VISE-LICENSE.txt cycles/cycles.exe \
+            cycles/lib/kernel_sm_{50,52,60,61,70,75,86,89,120}.cubin.zst cycles/lib/kernel_compute_75.ptx.zst rageconv/materials/data/gta6_materials.json; do
             grep -Fx "Vehicle Workshop/$file" contents.txt
           done
           # Workshop displays this section before installing a release. Include

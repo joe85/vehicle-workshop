@@ -20,6 +20,7 @@ pub mod synth;
 pub mod unique_materials;
 pub mod vertex_requirements;
 pub mod window_collision;
+pub mod window_tracks;
 mod window_glass;
 mod wipers;
 pub mod writer;

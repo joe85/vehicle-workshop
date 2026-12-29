@@ -923,6 +923,15 @@ pub fn read_phys_lod(ctx: &mut Ctx, ptr: u64, frag_drawable: &Drawable) -> RResu
     })
 }
 
+// Livery modkits can have a placeholder collision tree with null children.
+// The paint lives in the main drawable and needs no physics data.
+pub(super) fn main_drawable(res: Res, gen9: bool) -> RResult<Drawable> {
+    let mut ctx = Ctx::new(res, gen9);
+    let f = ctx.res.fields(0x5000_0000, frag_type_spec(), None)?;
+    claim_pages_info(&mut ctx.res, f.u("pages_info_ptr"))?;
+    read_drawable(&mut ctx, f.u("drawable_ptr"), true, None)
+}
+
 pub fn read_fragment(res: Res, gen9: bool, ptr: u64) -> RResult<(Fragment, Ctx)> {
     let mut ctx = Ctx::new(res, gen9);
     let f = ctx.res.fields(ptr, frag_type_spec(), None)?;

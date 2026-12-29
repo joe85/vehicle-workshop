@@ -163,18 +163,41 @@ pub fn generate(
     report: &mut Value,
 ) -> Result<()> {
     let mut owners = Vec::new();
+    let mut defaults = Vec::new();
     for (name, donor) in models {
         let src = dirs[name].join(SOURCE);
         if src.try_exists()? {
             owners.push((name, donor, src));
+        } else if enabled()
+            && report["records"][name]["window_tracks"].is_array()
+            && doc.model(name).is_some_and(|(_, row)| u(row, 252) == 0)
+        {
+            defaults.push((name, donor));
         }
     }
-    if owners.is_empty() {
+    if owners.is_empty() && defaults.is_empty() {
         return Ok(());
     }
     let audio = PathBuf::from(std::env::var_os("RAGECONV_AUDIO_ARCHIVE").ok_or(
         "An installed custom engine requires the game audio archive and bank registration",
     )?);
+    let mut tables = rel::Tables::load(&audio)?;
+    let mut registered = 0;
+    for (model, donor) in defaults {
+        if tables.inherit(model, donor)? {
+            registered += 1;
+            report["records"][model]["window_audio"] = json!(donor);
+        }
+    }
+    // Window motors need no new samples, wave pack or engine bank.
+    if owners.is_empty() {
+        if registered > 0 {
+            let data = tables.finish_vehicles()?;
+            report["native_engine_files"] = json!({(rel::GAME):digest(&data)});
+            fs::write(stage.join(rel::GAME), data)?;
+        }
+        return Ok(());
+    }
     let (pack, names) = registration(vi)?;
     let mut tracks = BTreeMap::new();
     let mut prefixes = HashMap::new();
@@ -209,7 +232,6 @@ pub fn generate(
         );
     }
     let archive = wavepack::make(&audio, &pack, &bank)?;
-    let mut tables = rel::Tables::load(&audio)?;
     tables.register(&pack, names, bank.len() as u32)?;
     for (name, donor, key, prefix) in routes {
         tables.add(name, &key, donor, &prefix)?;

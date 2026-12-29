@@ -9,7 +9,9 @@ $help = & "$Directory/cycles.exe" --help
 if ($LASTEXITCODE -or !($help -match '^\s*--device\s+.*\bCUDA\b')) {
     throw "Cycles in $Directory lacks the CUDA backend. Rebuild with tools/cycles/build.ps1."
 }
-foreach ($kernel in 'kernel_sm_89.cubin.zst','kernel_compute_75.ptx.zst') {
+# Preserve native support for previous generations and the PTX fallback.
+$kernels = '50','52','60','61','70','75','86','89','120' | ForEach-Object { "kernel_sm_$_.cubin.zst" }
+foreach ($kernel in ($kernels + 'kernel_compute_75.ptx.zst')) {
     $file = Get-Item -LiteralPath "$Directory/lib/$kernel" -ErrorAction SilentlyContinue
     if (!$file -or $file.PSIsContainer -or !$file.Length) {
         throw "Missing Cycles GPU kernel in $Directory/lib/$kernel"

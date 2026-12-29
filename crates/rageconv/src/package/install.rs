@@ -6,9 +6,47 @@ use handling::{CATALOG, FLIGHT, GROUND};
 use semver::Version;
 use identifier::Identifier;
 #[path = "../../../../shared/vehicle_limit.rs"]
-mod vehicle_limit;
+pub(super) mod vehicle_limit;
 
 type Fleet = BTreeMap<String, String>;
+const INSTALLED: &str = "rvr-installed.txt";
+
+// A parked package keeps its old directory creation time on reinstall. Publish
+// a fresh Unix millisecond timestamp with the package, preserving it on rebuild.
+fn stage_install_time(
+    incoming: &Path,
+    rebuild_from: Option<&Path>,
+    stage: &Path,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let millis = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let now = millis(SystemTime::now());
+    let installed = if let Some(active) = rebuild_from {
+        let file = active.join(INSTALLED);
+        let saved = fs::symlink_metadata(&file).ok()
+            .filter(|m| m.is_file() && m.len() <= 32 && plain(&file).is_ok())
+            .and_then(|_| fs::read_to_string(file).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&n| n > 0 && n <= now);
+        saved.or_else(|| fs::metadata(active).ok()?.created().ok().map(millis)).unwrap_or(now)
+    } else {
+        now
+    };
+    let target = incoming.join(INSTALLED);
+    if target.try_exists()? {
+        plain(&target)?;
+        if !target.is_file() {
+            return Err("Unexpected install timestamp directory".into());
+        }
+        moves.push((target.clone(), stage.join("previous-install-time")));
+    }
+    let stamp = stage.join(INSTALLED);
+    fs::write(&stamp, installed.to_string())?;
+    moves.push((stamp, target));
+    Ok(())
+}
+
 pub(super) fn plain(p: &Path) -> Result<()> {
     let m = fs::symlink_metadata(p)?;
     #[cfg(windows)]
@@ -181,6 +219,7 @@ fn snapshot(
             }
         }
     }
+    windows::verify(root.parent().and_then(Path::parent).ok_or("Invalid mod directory")?, &info)?;
     Ok((names, info))
 }
 fn generate(
@@ -198,6 +237,7 @@ fn generate(
     let mut private_families = Vec::new();
     let mut aircraft = false;
     let mut rhd = std::collections::BTreeSet::new();
+    let mut tracks = BTreeMap::new();
     let mut popup_models = Vec::new();
     let mut clean_models = Vec::new();
     let mut report =
@@ -226,6 +266,10 @@ fn generate(
         // Only rebuilt packages opt into rekeying their configuration and
         // profile records. Aircraft use the handling catalog without a private AI file.
         let ini = fs::read_to_string(p.join("rvr-package.ini"))?;
+        if let Some(value) = ini.lines().take_while(|line| *line != "[files]")
+            .find_map(|line| line.strip_prefix("window_tracks = ")) {
+            tracks.insert(n.clone(), serde_json::from_str(value)?);
+        }
         let option = |key: &str, value: &str| {
             ini.lines()
                 .filter_map(|l| l.split_once('='))
@@ -370,6 +414,7 @@ fn generate(
     }
     // Each flush relocates growing tables and leaves their old space in
     // the image. Serialize once, after every vehicle has updated the blocks.
+    windows::generate(vi, stage, &mut d, tracks, &mut report)?;
     native_audio::generate(vi, stage, &mut d, models, dirs, &mut report)?;
     d.flush();
     if !models.is_empty() {
@@ -424,7 +469,7 @@ fn stage_donor_wheels(
     Ok(())
 }
 
-fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
+pub(super) fn publish(moves: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (i, (from, to)) in moves.iter().enumerate() {
         let op = || -> Result<()> {
             if to.try_exists()? {
@@ -535,11 +580,33 @@ fn stamp_with(
             files.push(p)
         }
     }
+    if src.file_name().is_some_and(|s| s.eq_ignore_ascii_case("dmc12")) {
+        let kit = src.join("bttf-kit");
+        let pack = src.join(time_machine::PACK);
+        if kit.try_exists()? || pack.try_exists()? {
+            plain(&kit)?;
+            if pack.try_exists()? {
+                plain(&pack)?;
+                files.push(pack);
+                for part in time_machine::PARTS {
+                    plain(&kit.join(part))?;
+                }
+            }
+            for part in fs::read_dir(&kit)? {
+                let path = part?.path();
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("yft")) {
+                    plain(&path)?;
+                    files.push(path);
+                }
+            }
+        }
+    }
     files.sort();
     let mut hash = Sha256::new();
     if native_audio::enabled() && files.iter().any(|p| p.extension().is_some_and(|s| s == "awc")) {
         hash.update(b"native-engine-v2");
     }
+    hash.update(b"native-windows-2");
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -756,6 +823,9 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
+    if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
+        fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
+    }
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
@@ -964,7 +1034,7 @@ pub fn change(
     }
     // Recheck under the installation lock before conversion or moving any files.
     // A rebuild replaces one active package, including on older oversized fleets.
-    vehicle_limit::check_install(before.0.len(), usize::from(install))?;
+    vehicle_limit::check_install(mods, before.0.len(), usize::from(install))?;
     let mut models = before.0.clone();
     let mut dirs: BTreeMap<_, _> = models.keys().map(|n| (n.clone(), root.join(n))).collect();
     if install || rebuild {
@@ -1027,6 +1097,7 @@ pub fn change(
         if !wheels::CUSTOM_WHEELS {
             stage_donor_wheels(&incoming, name, stage, &mut moves)?;
         }
+        stage_install_time(&incoming, rebuild.then_some(active.as_path()), stage, &mut moves)?;
         moves.push((incoming, active));
     } else {
         models.remove(name);
@@ -1074,8 +1145,12 @@ pub fn change(
             moves.push((next, path));
         }
     }
+    windows::stage(mods, stage, &before.1, &mut moves)?;
     native_audio::stage(mods, stage, &before.1, &mut moves)?;
     stage_labels(mods, stage, &before.1, &mut moves)?;
+    if name == time_machine::MODEL {
+        time_machine::stage(mods, stage, dirs.get(name).map(PathBuf::as_path), &mut moves)?;
+    }
     stage_controllers(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
@@ -1086,11 +1161,39 @@ pub fn change(
         }
     }
     println!("workshop:Publishing verified files");
+    vehicle_limit::check_install(mods, before.0.len(), usize::from(install))?;
     publish(&moves)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn install_time_survives_rebuild_and_refreshes_on_reinstall() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let active = temp.path().join("active");
+        let incoming = temp.path().join("incoming");
+        fs::create_dir(&active)?;
+        fs::create_dir(&incoming)?;
+        fs::write(active.join(INSTALLED), "12345")?;
+        let stage = tempfile::tempdir_in(temp.path())?;
+        let mut moves = Vec::new();
+        stage_install_time(&incoming, Some(&active), stage.path(), &mut moves)?;
+        publish(&moves)?;
+        let stamp = incoming.join(INSTALLED);
+        assert_eq!(fs::read_to_string(&stamp)?, "12345");
+
+        moves.clear();
+        stage_install_time(&incoming, None, stage.path(), &mut moves)?;
+        assert_eq!(fs::read_to_string(&stamp)?, "12345");
+        moves.push((incoming.clone(), active)); // Fail publication after replacing the stamp.
+        assert!(publish(&moves).is_err());
+        assert_eq!(fs::read_to_string(&stamp)?, "12345");
+        moves.pop();
+        publish(&moves)?;
+        assert!(fs::read_to_string(stamp)?.parse::<u64>()? > 12345);
+        Ok(())
+    }
+
     #[test]
     fn popups_publish_and_retire_only_owned_scripts() -> Result<()> {
         let temp = tempfile::tempdir()?;

@@ -186,6 +186,14 @@ impl ToValue for Gta5TextureDictionary {
     }
 }
 
+pub(crate) fn read_yft_drawable(src: &Path) -> RResult<crate::ir::Drawable> {
+    let rsc = load(src)?;
+    if !matches!(rsc.version, YFT_GEN9 | YFT_LEGACY) {
+        return Err(format!("unsupported yft version {}", rsc.version));
+    }
+    fragment::main_drawable(Res::new(rsc.r#virtual, rsc.physical), rsc.version == YFT_GEN9)
+}
+
 pub fn read_yft(src: impl AsRef<Path>) -> RResult<Gta5Fragment> {
     read_yft_bytes(
         &std::fs::read(src.as_ref()).map_err(|e| format!("{}: {e}", src.as_ref().display()))?,

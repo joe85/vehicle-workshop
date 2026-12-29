@@ -483,6 +483,35 @@ fn decode_rgba_bytes(data: &[u8], w: i64, h: i64, fmt: i64) -> Result<Vec<u8>, S
         .map_err(|e| format!("{e:?}"))
 }
 
+// Read the effective binding after Workshop applies the livery selection.
+// The original drawable still names the model's default skin.
+fn secondary_diffuse(rec: &ShaderRecord) -> Option<&str> {
+    let slot = rec.descriptor.params.iter()
+        .find(|p| p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)?
+        .index();
+    rec.textures.get(slot)?.as_ref()?.name.as_deref()
+}
+
+#[test]
+fn selected_livery_follows_the_secondary_slot_even_when_the_skin_changes() {
+    use crate::materials::shadergroup::{ParamDesc, TextureSlot};
+    let mut rec = ShaderRecord::default();
+    rec.descriptor.params = vec![
+        ParamDesc::new(0xC8E8C282, 0),
+        ParamDesc::new(mapping::SECOND_DIFFUSE, 1 << 2),
+    ];
+    let texture = |name: &str| Some(TextureSlot {
+        name: Some(name.into()),
+        ..Default::default()
+    });
+    rec.textures = vec![texture("body"), texture("dukes_sign_1")];
+    assert_eq!(secondary_diffuse(&rec), Some("dukes_sign_1"));
+    rec.textures[1] = texture("dukes_sign_9");
+    assert_eq!(secondary_diffuse(&rec), Some("dukes_sign_9"));
+    rec.textures[1] = None;
+    assert_eq!(secondary_diffuse(&rec), None);
+}
+
 // A fully transparent livery adds no colour. Only flatten it when we can
 // read the complete surface, so missing assets or partial decals stay layered.
 fn empty_livery(tex: &Texture) -> bool {
@@ -1583,9 +1612,12 @@ pub fn materials_and_geometry(
     let mut chrome_variants: Vec<(i64, i64)> = vec![];
     let mut white_modulation: HashSet<i64> = HashSet::new();
     let assets = o.texture_assets.as_ref();
-    if let Some(livery_choice) = &o.livery {
-        let low_choice = livery_choice.to_ascii_lowercase();
-        for rec in &mut sg.shaders {
+    if o.livery.is_some() || d5.extras.get("kit_livery").is_some() {
+        for (index, rec) in sg.shaders.iter_mut().enumerate() {
+            let Some(livery_choice) = d5.shaders.get(index)
+                .and_then(|s| crate::convert::mods::kit_layer(d5, s))
+                .or(o.livery.as_deref()) else { continue };
+            let low_choice = livery_choice.to_ascii_lowercase();
             let vname = names
                 .get(&(rec.name_hash as u32))
                 .cloned()
@@ -1730,12 +1762,7 @@ pub fn materials_and_geometry(
         });
         if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
-                let second_name = rec.descriptor.params.iter().find_map(|p| {
-                    (p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)
-                        .then(|| rec.textures[p.index()].as_ref().and_then(|t| t.name.as_deref()))
-                        .flatten()
-                });
-                if let Some(n) = second_name {
+                if let Some(n) = secondary_diffuse(rec) {
                     let low = n.to_ascii_lowercase();
                     // A shared specular map in the livery slot is not artwork, so it must not block the colour.
                     let shared = picked.is_some() && low.starts_with("vehicle_generic_");
@@ -1744,14 +1771,17 @@ pub fn materials_and_geometry(
                             if let Ok(mut rgba) = decode_rgba_bytes(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
                                 if rgba.chunks_exact(4).any(|px| px[3] > 0) {
                                     let opaque_px = rgba.chunks_exact(4).filter(|px| px[3] >= 128).count();
+                                    let kit_paint = source.and_then(|s| crate::convert::mods::kit_layer(d5, s))
+                                        .and(o.primary_color.or(o.livery_bg));
                                     let full_livery = match o.livery_paintable {
+                                        _ if kit_paint.is_some() => true,
                                         _ if picked.is_some() => true,
                                         Some(true) => false,
                                         Some(false) => true,
                                         None => opaque_px * 2 >= rgba.len() / 4,
                                     };
                                     let [bg_r, bg_g, bg_b] = if full_livery {
-                                        o.livery_bg.or(picked).unwrap_or([255, 255, 255])
+                                        kit_paint.or(o.livery_bg).or(picked).unwrap_or([255, 255, 255])
                                     } else {
                                         [255, 255, 255]
                                     };
@@ -1876,11 +1906,9 @@ pub fn materials_and_geometry(
                     .to_lowercase();
                 if o.available_textures.as_ref().unwrap().contains(&st) {
                     white_modulation.insert(here);
-                    if skins.contains(&st) && d5.shaders.get(index).is_some_and(|s| {
-                        s.params.iter().any(|p| p.name.as_deref() == Some("DiffuseSampler2")
-                            && p.value.get("name").and_then(|v| v.as_str())
-                                .is_some_and(|name| name.eq_ignore_ascii_case(&st)))
-                    }) {
+                    if skins.contains(&st)
+                        && secondary_diffuse(rec).is_some_and(|name| name.eq_ignore_ascii_case(&st))
+                    {
                         livery_uv.insert(here);
                         if let Some(name) = o.bike_paint
                             .filter(|_| plan.v_shader == "vehicle_paint3" && has_list_prefix(&plan, [2., 1., 1.]))
@@ -1898,8 +1926,11 @@ pub fn materials_and_geometry(
             }
         }
         let mut extras = Dict::new();
-        if plan.v_shader.starts_with("vehicle_paint") && two_lyr && !full_livery_applied {
-            let primary = has_list_prefix(&plan, [2.0, 1.0, 1.0]);
+        let primary_trim = o.paint_swatch.is_some() && source.is_some_and(|s| {
+            crate::preview_style::plain_primary_trim(s, |n| assets.is_some_and(|a| a.contains_key(n)))
+        });
+        if (plan.v_shader.starts_with("vehicle_paint") || primary_trim) && two_lyr && !full_livery_applied {
+            let primary = primary_trim || has_list_prefix(&plan, [2.0, 1.0, 1.0]);
             let swatch = if primary {
                 if plan.v_shader == "vehicle_paint4" {
                     o.paint4_swatch.as_ref()
@@ -1913,7 +1944,7 @@ pub fn materials_and_geometry(
             };
             let swatch = swatch.filter(|_| {
                 reg.contains("standard_vehicle")
-                    && (picked.is_some()
+                    && (primary_trim || picked.is_some()
                         || (o.livery.is_none() && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)))
             });
             if let Some((name, key, hash)) = swatch {

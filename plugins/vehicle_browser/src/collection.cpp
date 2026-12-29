@@ -4,8 +4,11 @@
 #include <shlobj.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <winrt/Windows.Data.Json.h>
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -69,12 +72,33 @@ std::string_view trim(std::string_view s) {
     return start == s.npos ? std::string_view{} : s.substr(start, s.find_last_not_of(spaces) - start + 1);
 }
 
-std::string package(const fs::path& dir) {
+uint64_t installTime(const fs::path& dir) {
+    using namespace std::chrono;
+    const auto data = read_file(dir / "rvr-installed.txt", 32);
+    const auto stamp = trim(data);
+    if (!stamp.empty()) {
+        uint64_t ms{};
+        const auto end = stamp.data() + stamp.size();
+        const auto parsed = std::from_chars(stamp.data(), end, ms);
+        const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        if (parsed.ec == std::errc{} && parsed.ptr == end && ms && ms <= uint64_t(now)) return ms;
+    }
+    // Packages installed by older versions only have their folder creation date.
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(dir.c_str(), GetFileExInfoStandard, &info)) return 0;
+    const auto created = info.ftCreationTime;
+    const auto ticks = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    constexpr uint64_t epoch = 116444736000000000ULL; // FILETIME ticks at 1970-01-01
+    return ticks > epoch ? (ticks - epoch) / 10000 : 0;
+}
+
+Car package(const fs::path& dir) {
     if (!ordinary(dir, true) || !ordinary(dir / "addon", true)) return {};
     auto data = read_file(dir / "rvr-package.ini", 256 * 1024);
     if (data.starts_with("\xef\xbb\xbf")) data.erase(0, 3);
     std::istringstream ini(std::move(data));
-    std::string line, section, id;
+    std::string line, section, id, group, donor;
+    Car car;
     bool hasFiles = false;
     while (std::getline(ini, line)) {
         auto s = trim(line);
@@ -91,12 +115,45 @@ std::string package(const fs::path& dir) {
         if (section == "[files]") {
             if (!safe_component(key) || value.empty() || !ordinary(dir / "addon" / key)) return {};
             hasFiles = true;
-        } else if (key == "name") {
+        } else if (key=="class") group=value;
+        else if (key=="template") donor=value;
+        else if (key == "name") {
             if (!id.empty() || !safe_component(value) || dir.filename() != fs::path(value)) return {};
             id = value;
         }
     }
-    return hasFiles ? id : std::string{};
+    if (!hasFiles || id.empty()) return {};
+    car.id = id;
+    car.installedAt = installTime(dir);
+    // Donors approximate handling, so keep road cars in one broad category.
+    if (group.starts_with("cars_") || group=="cars") car.category="Cars";
+    else if (group=="motorbikes") car.category="Motorcycles";
+    else if (group=="flyers" || group=="planes" || group=="helicopters" ||
+             (group=="military" && donor=="lazer")) car.category="Aircraft";
+    else if (group.starts_with("boats")) car.category="Boats";
+    else if (group=="trucks") car.category="Trucks";
+    else if (group=="military") car.category="Military";
+    else if (group=="bicycles") car.category="Bicycles";
+    return car;
+}
+
+void describe(Car& car, const fs::path& dir) {
+    car.name = car.id.ends_with("_gta5") ? car.id.substr(0, car.id.size()-5) : car.id;
+    const auto data = read_file(dir / "rvr-identifier.json", 8192);
+    if (data.empty()) return;
+    try {
+        using namespace winrt::Windows::Data::Json;
+        auto obj = JsonObject::Parse(winrt::to_hstring(data));
+        auto field = [&](const wchar_t* key, std::string& target) {
+            auto text = winrt::to_string(obj.GetNamedString(key, L""));
+            if (!trim(text).empty() && text.size() <= 255 && text.find_first_of("\r\n\t\0", 0, 4) == text.npos)
+                target = trim(text);
+        };
+        field(L"make", car.make);
+        field(L"model", car.name);
+    } catch (const winrt::hresult_error&) {
+        // Identifiers are optional, including on older installations.
+    }
 }
 
 // WIC can return success (and blank pixels) for a damaged IDAT stream.
@@ -168,35 +225,115 @@ Image decode(const fs::path& path) {
 }
 }
 
-Models discover(const fs::path& runner) {
-    Models ids;
+static std::vector<Car> installed(const fs::path& runner) {
+    std::vector<Car> cars;
     std::error_code ec;
     const auto root = runner / "mods/stream/vehicles";
     for (fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
-        auto id = package(it->path());
-        if (!id.empty()) ids.push_back(std::move(id));
+        auto car = package(it->path());
+        if (!car.id.empty()) cars.push_back(std::move(car));
     }
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    // The trainer and pause menu share this order. Use a stable tie-break for batch installs.
+    std::ranges::sort(cars, [](const Car& a, const Car& b) {
+        if (a.installedAt != b.installedAt) return a.installedAt > b.installedAt;
+        return a.id < b.id;
+    });
+    return cars;
+}
+
+Models discover(const fs::path& runner) {
+    Models ids;
+    for (auto& car : installed(runner)) ids.push_back(std::move(car.id));
     return ids;
 }
 
-Image preview(const Sources& sources, std::string_view model) {
+PromptStyle promptStyle(const fs::path& runner) {
+    // Match VODKA's startup selection, including an explicit auto override.
+    auto lower=[](std::string_view value) {
+        std::string text(trim(value));
+        for (auto& c : text) if (c>='A' && c<='Z') c+='a'-'A';
+        return text;
+    };
+    auto parse=[](const std::string& value) {
+        if (value=="playstation" || value=="ps" || value=="dualsense") return PromptStyle::PlayStation;
+        if (value=="keys" || value=="keycaps" || value=="keyboard" || value=="kb") return PromptStyle::Keys;
+        if (value=="xbox") return PromptStyle::Xbox;
+        return PromptStyle::Auto;
+    };
+    char mode[64]{};
+    if (auto n=GetEnvironmentVariableA("LARP_PROMPTS",mode,sizeof(mode)); n && n<sizeof(mode)) {
+        const auto value=lower(mode);
+        if (value=="0" || value=="off" || value=="none") return PromptStyle::Xbox;
+        const auto style=parse(value);
+        if (style!=PromptStyle::Auto || value=="auto") return style;
+    }
+    auto file=runner/"bindings.ini";
+    std::wstring path(32768,L'\0');
+    if (auto n=GetEnvironmentVariableW(L"LARP_MNK_BINDINGS",path.data(),DWORD(path.size())); n && n<path.size()) {
+        path.resize(n);
+        if (fs::path(path).is_absolute()) file=path;
+    }
+    std::istringstream bindings(read_file(file,64*1024));
+    PromptStyle selected=PromptStyle::Auto;
+    for (std::string line; std::getline(bindings,line);) {
+        auto text=std::string_view(line).substr(0,line.find_first_of("#;"));
+        const auto eq=text.find('=');
+        if (eq!=text.npos && lower(text.substr(0,eq))=="prompts") selected=parse(lower(text.substr(eq+1)));
+    }
+    return selected;
+}
+
+Catalog catalog(const Sources& sources) {
+    Catalog result;
+    const auto root = sources.runner / "mods/stream/vehicles";
+    result.cars = installed(sources.runner);
+    for (auto& car : result.cars) describe(car, root / car.id);
+    if (!sources.imports.empty()) {
+        std::istringstream saved(read_file(sources.imports.parent_path() / "garage-favorites.txt", 256 * 1024));
+        std::string id;
+        while (saved >> id) if (safe_component(id)) result.favorites.push_back(id);
+    }
+    return result;
+}
+
+bool saveFavorites(const Sources& sources, const Models& favorites) {
+    if (sources.imports.empty()) return false;
+    const auto file = sources.imports.parent_path() / "garage-favorites.txt";
+    auto temp = file;
+    temp += L".tmp";
+    std::ofstream out(temp, std::ios::trunc);
+    for (const auto& id : favorites) if (safe_component(id)) out << id << '\n';
+    out.close();
+    return out && MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+Image preview(const Sources& sources, std::string_view model, Angle angle) {
     if (!safe_component(model)) return {};
     auto name = model;
     if (name.ends_with("_gta5")) name.remove_suffix(5);
     if (!safe_component(name)) return {};
+    const char* file = angle == Angle::Front ? "front-card.png"
+        : angle == Angle::Side ? "side-card.png" : angle == Angle::Rear ? "rear-card.png" : "quarter-card.png";
     if (!sources.imports.empty()) {
         const auto dir = sources.imports / name;
         if (ordinary(dir, true)) {
-            if (auto image = decode(dir / "preview.png")) return image;
+            if (angle==Angle::Quarter) {
+                if (auto image=decode(dir / "preview.png")) return image;
+            }
             if (ordinary(dir / "preview", true)) {
-                if (auto image = decode(dir / "preview/quarter-card.png")) return image;
+                if (auto image=decode(dir / "preview" / file)) return image;
             }
         }
     }
-    if (!sources.fallback.empty()) return decode(sources.fallback / (std::string(model) + ".png"));
+    if (!sources.fallback.empty()) {
+        const auto dir=sources.fallback / model;
+        if (ordinary(dir,true)) {
+            if (auto image=decode(dir / file)) return image;
+        }
+        if (angle==Angle::Quarter)
+            return decode(sources.fallback / (std::string(model) + ".png"));
+    }
     return {};
 }
 }

@@ -1,6 +1,10 @@
 #pragma once
-#include <vise.hpp>
+#include "transporter.hpp"
+#include "spawn_effect.hpp"
+#include "lightning.hpp"
 #include <chrono>
+#include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 #include <unordered_set>
@@ -13,12 +17,20 @@ class Spawn {
     double elapsed_{};
     uint64_t model_{};
     vise::NativeHandle player_{};
-    bool inside_{};
+    bool watching_{}, inside_{}, settle_{}, placed_{}, faded_{}, hidden_{};
+    SpawnEffect effect_=SpawnEffect::Instant;
+    std::optional<SpawnSound> sound_;
+    Lightning lightning_;
+    Transporter transporter_;
+    vise::NativeHandle matched_{};
+    float heading_{};
+    double started_{-1}, detailAt_{-1}, revealAt_{-1};
+    void restoreAppearance(const vise_host_api_v1* host);
     vise::Vec3 spawnPoint_{};
     std::vector<vise::NativeHandle> existing_;
     vise::NativeHandle boarding_{};
     double nextScan_{};
-    void board(const vise_host_api_v1* host);
+    void finalizeVehicle(const vise_host_api_v1* host);
     std::string id_, status_;
 #ifdef WORKSHOP_RESPAWN_TRACE
     // VISE returns queue acceptance, not the new vehicle handle.
@@ -30,8 +42,13 @@ class Spawn {
 
     void finish(const vise_host_api_v1* host, const char* message);
 public:
-    void request(const std::string& id, bool inside);
+    bool request(const std::string& id, bool inside, SpawnEffect effect=SpawnEffect::Instant);
+    void draw(const vise_draw_api_v1& draw) const { if (effect_==SpawnEffect::Transporter) transporter_.draw(draw); }
     void tick(const vise_host_api_v1* host, double seconds);
+    std::optional<SpawnSound> takeSound() { return std::exchange(sound_,{}); }
     const std::string& status() const { return status_; }
+    bool notice() const { return phase_ == Phase::Notice; }
+    bool submitted() const { return phase_ == Phase::Submitted; }
+    const std::string& modelId() const { return id_; }
 };
 }

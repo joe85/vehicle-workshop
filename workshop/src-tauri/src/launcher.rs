@@ -212,6 +212,9 @@ const MASTER: &str = "stream/rvr_generated/lights_and_vehicleinfo.zmt";
 const REPORT: &str = "stream/rvr_generated/rvr-generated.txt";
 const VEHICLE_LAYOUTS: &str = "stream/rvr_generated/vw_layout_tj80oia.zmt";
 const VEHICLE_ENTRIES: &str = "stream/rvr_generated/vw_entry_w3imx9a.zmt";
+const WINDOW_AUDIO: &str = "audio/config/game_common.dat581.rel";
+const WINDOW_SETS: &str = "platform/anim/rig_sets/rig_sets.zmt";
+const WINDOW_RIGS: &str = "stream/rvr_generated/addon/vw_window@custom.zrd";
 const HANDLING: &str = "platform/data/vehiclehandling.zmt";
 fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     for d in ["stream", "stream/vehicles", "stream/rvr_generated"] {
@@ -220,14 +223,23 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     }
     copy_file(&src.join(REPORT), &tmp.join(REPORT))?;
     let info = json(&tmp.join(REPORT))?;
-    if info.get("native_engine_files").is_some() {
-        return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+    if let Some(files) = info.get("native_engine_files") {
+        let key = "game_common.dat581.rel";
+        if !files.as_object().is_some_and(|m| m.len()==1 && m.contains_key(key)) {
+            return Err(invalid("Experimental native engine packages must be rebuilt from their original archives."));
+        }
+        for dir in ["audio", "audio/config"] {
+            plain(&src.join(dir))?;
+            fs::create_dir(tmp.join(dir))?;
+        }
+        copy_file(&src.join(WINDOW_AUDIO), &tmp.join(WINDOW_AUDIO))?;
+        check(&tmp.join(WINDOW_AUDIO), &files[key])?;
     }
     let names = info["addons"]
         .as_array()
         .filter(|a| !a.is_empty())
         .ok_or_else(|| invalid("Missing vehicle list"))?;
-    vehicle_limit::check_install(0, names.len()).map_err(|msg| invalid(&msg))?;
+    vehicle_limit::check_install(mods, 0, names.len()).map_err(|msg| invalid(&msg))?;
     copy_file(&src.join(MASTER), &tmp.join(MASTER))?;
     check(&tmp.join(MASTER), &info["sha256"])?;
     if let Some(sum) = info.get("layout_stream_sha256") {
@@ -239,6 +251,18 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         }
     } else if info.get("transport_sha256").is_some() {
         return Err(invalid("Rebuild the aircraft in Workshop before migrating its legacy layout."));
+    }
+    if let Some(windows) = info.get("windows") {
+        for dir in ["platform", "platform/anim", "platform/anim/rig_sets"] {
+            plain(&src.join(dir))?;
+        }
+        fs::create_dir_all(tmp.join("platform/anim/rig_sets"))?;
+        plain(&src.join("stream/rvr_generated/addon"))?;
+        fs::create_dir(tmp.join("stream/rvr_generated/addon"))?;
+        for (file, key) in [(WINDOW_SETS, "sets"), (WINDOW_RIGS, "rigs")] {
+            copy_file(&src.join(file), &tmp.join(file))?;
+            check(&tmp.join(file), &windows[key])?;
+        }
     }
     if info.get("vtol").is_some() {
         plain(&src.join("platform"))?;
@@ -275,6 +299,10 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             if dir.join(f).try_exists()? {
                 copy_file(&dir.join(f), &out.join(f))?;
             }
+        }
+        if name == super::time_machine::MODEL && dir.join(super::time_machine::PACK).try_exists()? {
+            let audio = super::time_machine::read_pack(&dir.join(super::time_machine::PACK))?;
+            fs::write(out.join(super::time_machine::PACK), audio)?;
         }
         let ini = fs::read_to_string(out.join("rvr-package.ini"))?;
         if info["records"][name]["clean_spawn"] == true {
@@ -466,6 +494,10 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     let tmp = temp.path();
     let n = stage(src, tmp, mods)?;
     let mut paths = Vec::new();
+    let car = tmp.join("stream/vehicles").join(super::time_machine::MODEL);
+    if car.is_dir() {
+        super::time_machine::stage(mods, tmp, Some(&car), &mut paths)?;
+    }
     let report = json(&tmp.join(REPORT))?;
     for file in [popups::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
         if !tmp.join(file).is_file() { continue; }
@@ -491,6 +523,23 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
         fs::write(tmp.join(vehicle_labels::SCRIPT), text)?;
         paths.push((tmp.join(vehicle_labels::SCRIPT), dest));
     }
+    if tmp.join(WINDOW_AUDIO).is_file() {
+        mkdir(&mods.join("audio"))?;
+        mkdir(&mods.join("audio/config"))?;
+        if mods.join(WINDOW_AUDIO).try_exists()? {
+            return Err(invalid("Existing vehicle audio configuration found."));
+        }
+        paths.push((tmp.join(WINDOW_AUDIO), mods.join(WINDOW_AUDIO)));
+    }
+    if tmp.join(WINDOW_SETS).is_file() {
+        for dir in ["platform", "platform/anim", "platform/anim/rig_sets"] {
+            mkdir(&mods.join(dir))?;
+        }
+        if mods.join(WINDOW_SETS).try_exists()? {
+            return Err(invalid("Existing rig set file found."));
+        }
+        paths.push((tmp.join(WINDOW_SETS), mods.join(WINDOW_SETS)));
+    }
     if tmp.join(HANDLING).is_file() {
         mkdir(&mods.join("platform"))?;
         mkdir(&mods.join("platform/data"))?;
@@ -505,6 +554,7 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
     }
     paths.push((tmp.join("stream/rvr_generated"), mods.join("stream/rvr_generated")));
     empty(stream)?;
+    vehicle_limit::check_install(mods, 0, n).map_err(|msg| invalid(&msg))?;
     for (i, (src, dst)) in paths.iter().enumerate() {
         if let Err(e) = fs::rename(src, dst) {
             for (prev, published) in paths[..i].iter().rev() {
@@ -626,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_oversized_collection_before_copying_resources() {
+    fn collection_limit_precedes_resource_validation() {
         let temp = tempfile::tempdir().unwrap();
         let src = temp.path().join("source");
         let root = temp.path().join("runner/mods/stream/vehicles");
@@ -635,9 +685,43 @@ mod tests {
         fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
         let names: Vec<_> = (0..24).map(|i| format!("demo{i}")).collect();
         fs::write(src.join(REPORT), serde_json::json!({"addons":names}).to_string()).unwrap();
-        assert_eq!(publish(&src, &root).unwrap_err().to_string(), vehicle_limit::warning());
+        let error = publish(&src, &root).unwrap_err();
+        assert_eq!(error.to_string(), vehicle_limit::Gameconfig::Missing.warning());
         assert!(!root.parent().unwrap().join("rvr_generated").exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires WORKSHOP_TEST_GAMECONFIG, an original 1.0.2.1 export"]
+    fn large_collection_requires_the_destination_override() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("source/mods");
+        let mods = temp.path().join("runner/mods");
+        let root = mods.join("stream/vehicles");
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(src.join("stream/rvr_generated"))?;
+        fs::write(src.join(MASTER), b"demo")?;
+        let sum: String = hash(&src.join(MASTER))?.iter().map(|b| format!("{b:02x}")).collect();
+        let names: Vec<_> = (0..24).map(|i| format!("demo{i}_gta5")).collect();
+        for name in &names {
+            let dir = src.join("stream/vehicles").join(name);
+            fs::create_dir_all(dir.join("addon"))?;
+            let mut ini = format!("[package]\nname={name}\nconverter=rageconv\ntitle_build=1.0.2.1\n[files]\n");
+            for suffix in [".zft", "_hi.zft", "_mid.zft", "_vehicleinfostr.zmt"] {
+                fs::write(dir.join(format!("addon/{name}{suffix}")), b"demo")?;
+                ini.push_str(&format!("{name}{suffix}={sum}\n"));
+            }
+            fs::write(dir.join("rvr-package.ini"), ini)?;
+        }
+        fs::write(src.join(REPORT), serde_json::json!({"addons":names,"sha256":sum}).to_string())?;
+        let export = PathBuf::from(std::env::var_os("WORKSHOP_TEST_GAMECONFIG").unwrap());
+        vehicle_limit::install(&src, &export)?;
+        assert!(publish(&src, &root).is_err());
+        assert_eq!(fs::read_dir(&root)?.count(), 0);
+        vehicle_limit::install(&mods, &export)?;
+        assert_eq!(publish(&src, &root)?, 24);
+        assert_eq!(fs::read_dir(root)?.count(), 24);
+        Ok(())
     }
 
     #[test]

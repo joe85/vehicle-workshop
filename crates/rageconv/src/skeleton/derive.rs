@@ -1455,6 +1455,16 @@ pub(crate) fn window_door(bones: &[Bone], pane: usize) -> Option<usize> {
     let joint = bones.get(parent)?;
     let is_door = |b: &Bone| b.name.to_ascii_lowercase().starts_with("door_");
     if is_door(joint) {
+        // A rigid door panel may sit between the hinge and the glass.
+        // Resolve only a corner-matched panel directly under its own hinge.
+        if let Some(corner) = glass.name.to_ascii_lowercase().strip_prefix("window_") {
+            if joint.name.eq_ignore_ascii_case(&format!("door_{corner}")) {
+                let hinge = joint.parent as usize;
+                if bones.get(hinge).is_some_and(|b| is_window_hinge(corner, b)) {
+                    return Some(hinge);
+                }
+            }
+        }
         return Some(parent);
     }
     if joint.name.to_ascii_lowercase().ends_with("_mover")
@@ -1465,6 +1475,27 @@ pub(crate) fn window_door(bones: &[Bone], pane: usize) -> Option<usize> {
     }
     let door = joint.parent as usize;
     is_door(bones.get(door)?).then_some(door)
+}
+
+fn is_window_hinge(corner: &str, door: &Bone) -> bool {
+    let name = match corner {
+        "lf" => "door_dside_f",
+        "rf" => "door_pside_f",
+        "lr" => "door_dside_r",
+        "rr" => "door_pside_r",
+        _ => return false,
+    };
+    door.name.eq_ignore_ascii_case(name)
+}
+
+// Measurement and skeleton generation must agree about which glass moves.
+// A rear quarter may be skinned to a different door, e.g. a side-hinged hatch.
+pub(crate) fn window_hinge(bones: &[Bone], pane: usize) -> Option<usize> {
+    let door = window_door(bones, pane)?;
+    let glass = &bones[pane];
+    let name = glass.name.to_ascii_lowercase();
+    let corner = name.strip_prefix("window_")?;
+    is_window_hinge(corner, &bones[door]).then_some(door)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1664,8 +1695,10 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                 (Some(a), Some(b)) => (a, b),
                 _ => continue,
             };
+            // Check scale after source transforms have been normalized. The
+            // original YFT used for measurement can have small scale errors.
             let scale_ok = bones[wi].scale.as_f64_vec().iter().all(|&s| la::isclose(s, 1.0, 1e-6));
-            if window_door(bones, wi) != Some(di) || !scale_ok {
+            if window_hinge(bones, wi) != Some(di) || !scale_ok {
                 continue;
             }
             let mover = format!("{window}_mover");
@@ -2655,6 +2688,27 @@ mod axle_tests {
         assert_eq!(moving.bones[1].parent, 4);
         rig.bones.push(bone("trim", 2, [0.; 3]));
         assert_eq!(window_door(&rig.bones, 3), None);
+    }
+
+    #[test]
+    fn nested_door_panel_uses_the_matching_hinge_only() {
+        use crate::skeleton::derive::plate_tests::bone;
+        let mut bones = vec![
+            bone("chassis", -1, [0.; 3]),
+            bone("door_dside_r", 0, [-0.8, -0.3, 0.2]),
+            bone("door_lr", 1, [0.03, -0.4, 0.4]),
+            bone("window_lr", 2, [0.01, -0.2, 0.1]),
+            bone("window_rr", 1, [0.; 3]),
+        ];
+        assert_eq!(window_hinge(&bones, 3), Some(1));
+        assert_eq!(window_hinge(&bones, 4), None);
+        let rig = Skeleton { bones: bones.clone(), ..Default::default() };
+        let (out, _) = derive_skeleton(&rig, "native", None, None).unwrap();
+        let mover = &out.bones[out.bones[3].parent as usize];
+        assert_eq!(mover.name, "window_lr_mover");
+        assert_eq!(mover.parent, 1);
+        bones[2].name = "door_rr".into();
+        assert_eq!(window_hinge(&bones, 3), None);
     }
 
     // Exported rigs bake a few ppm of scale into the rotation, which the
