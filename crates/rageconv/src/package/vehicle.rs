@@ -825,6 +825,9 @@ pub fn build(
     if options.popup_door.is_some() {
         ini.push_str("popup_headlights = door_dside_r\n");
     }
+    if hydraulics::detect(source, base)? {
+        ini.push_str("hydraulics = true\n");
+    }
     if handling == "private" {
         ini.push_str("family_handling = private\n");
     } else if plane && folder.join(handling::FLIGHT).is_file() {
