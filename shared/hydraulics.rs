@@ -33,5 +33,6 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("PAGEDOWN"));
     assert!(script.contains("GET_ENTITY_ROTATION"));
     assert!(script.contains("SET_ENTITY_ROTATION"));
+    assert!(script.contains("pad_axis(\"LX\")"));
 }
 

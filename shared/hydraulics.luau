@@ -30,6 +30,31 @@ local function jump(car)
     if not ok or not on_wheels then return end
     local ok_v, vx, vy, vz = pcall(call, "ENTITY::GET_ENTITY_SPEED_VECTOR", "h,b->v3", car, false)
     if not ok_v then return end
+    local stick_x = vise.input.pad_axis("LX")
+    local stick_y = vise.input.pad_axis(STICK)
+    local pitch_delta, roll_delta = 0, 0
+    if vise.input.is_down(FRONT_KEY) or stick_y > 0.3 then pitch_delta = 0.22 end
+    if vise.input.is_down(REAR_KEY) or stick_y < -0.3 then pitch_delta = -0.22 end
+    if stick_x > 0.3 then roll_delta = 0.22 end
+    if stick_x < -0.3 then roll_delta = -0.22 end
+    if pitch_delta ~= 0 or roll_delta ~= 0 then
+        local ok_r, pitch, roll, yaw = pcall(
+            call, "ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", car, 2
+        )
+        if ok_r then
+            pcall(
+                call,
+                "ENTITY::SET_ENTITY_ROTATION",
+                "h,v3,i32,b->",
+                car,
+                pitch + pitch_delta,
+                roll + roll_delta,
+                yaw,
+                2,
+                true
+            )
+        end
+    end
     local vz_next = math.min(math.max(vz + JUMP_IMPULSE_MPS, JUMP_IMPULSE_MPS), 6.0)
     local ok_jump = pcall(
         call,
@@ -42,31 +67,6 @@ local function jump(car)
     )
     if not ok_jump then return end
     cooldown = JUMP_COOLDOWN_S
-    local direction = 0
-    local stick = vise.input.pad_axis(STICK)
-    if vise.input.is_down(FRONT_KEY) or stick > 0.4 then
-        direction = 1
-    elseif vise.input.is_down(REAR_KEY) or stick < -0.4 then
-        direction = -1
-    end
-    if direction ~= 0 then
-        local ok_r, pitch, roll, yaw = pcall(
-            call, "ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", car, 2
-        )
-        if ok_r then
-            pcall(
-                call,
-                "ENTITY::SET_ENTITY_ROTATION",
-                "h,v3,i32,b->",
-                car,
-                pitch + direction * 0.12,
-                roll,
-                yaw,
-                2,
-                true
-            )
-        end
-    end
     vise.log("hydraulics: jump")
 end
 
