@@ -194,6 +194,15 @@ local function stopPose()
     poseCar, poseDict, poseTarget, posing = nil, nil, nil, false
 end
 
+vise.events.on("workshop:hydraulics:set_mode", function(data)
+    local mode = data and data.mode
+    hold_mode = mode == "force" and 1 or mode == "clip" and 2 or 0
+    stopPose()
+    vise.log("hydraulics: mode set " .. tostring(mode))
+    local names = { "rotation", "force", "clip" }
+    pcall(vise.gameui.notice, "toast", "Hydraulics", "Mode: " .. names[hold_mode + 1], nil, 2)
+end)
+
 local function poseHold(car, dict, dt)
     local stick = vise.input.pad_axis(STICK)
     local target = 1

@@ -47,6 +47,8 @@ class Garage {
     size_t index_{};
     size_t tab_{};
     int option_{}, topic_{};
+    int hydraulics_{};
+    bool hydraulicsOpen_{}, hydraulicsChanged_{};
     Section section_{};
     SpawnEffect effect_=SpawnEffect::Transporter;
     bool sound_{true}, showMake_{true}, grid_{}, detail_{};
@@ -74,6 +76,9 @@ public:
     bool showMake() const { return showMake_; }
     SpawnEffect spawnEffect() const { return effect_; }
     bool soundEnabled() const { return sound_; }
+    int hydraulics() const { return hydraulics_; }
+    bool hydraulicsOpen() const { return hydraulicsOpen_; }
+    bool takeHydraulicsChange() { return std::exchange(hydraulicsChanged_, false); }
     bool inGrid() const { return grid_; }
     bool inDetail() const { return detail_; }
     size_t count() const { return visible_.size(); }

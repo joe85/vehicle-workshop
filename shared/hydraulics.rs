@@ -45,5 +45,6 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("workshop:hydraulics"));
     assert!(script.contains("plugin_ready"));
     assert!(script.contains("gameui.notice"));
+    assert!(script.contains("workshop:hydraulics:set_mode"));
 }
 
