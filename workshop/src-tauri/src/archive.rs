@@ -644,7 +644,12 @@ impl Import {
             };
             // Only isolate the files. Never reset expansion or entry counters.
             let outer = std::mem::take(&mut self.sources);
-            read_zip(zip, self, true).map_err(|e| format!("{raw} — {e}"))?;
+            let result = if name.ends_with(".oiv") {
+                read_oiv(zip, self)
+            } else {
+                read_zip(zip, self, true)
+            };
+            result.map_err(|e| format!("{raw} — {e}"))?;
             let inner = std::mem::replace(&mut self.sources, outer);
             return self.catalog.add(inner.index()?);
         }
@@ -906,6 +911,147 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+fn ytd_model(file: &str) -> Option<&str> {
+    let stem = file.strip_suffix(".ytd")?;
+    Some(
+        stem.strip_suffix("+hi")
+            .or_else(|| stem.strip_suffix("_hi"))
+            .unwrap_or(stem),
+    )
+}
+
+fn oiv_model(file: &str) -> Option<&str> {
+    model(file).or_else(|| ytd_model(file))
+}
+
+// One declared `<add>` after normalising separators.
+struct OivEntry {
+    source: String,
+    target: String,
+}
+
+// `<add source="guid\file" target="\path\file">`, last target basename wins.
+fn oiv_plan(xml: &str) -> Result<Vec<OivEntry>> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| format!("assembly.xml — {e}"))?;
+    let mut by_base: BTreeMap<String, OivEntry> = BTreeMap::new();
+    for node in doc.descendants().filter(|n| n.has_tag_name("add")) {
+        let Some(source) = node.attribute("source") else { continue };
+        let source = source.replace('\\', "/");
+        let source = source.trim_start_matches('/');
+        let source = source
+            .strip_prefix("content/")
+            .or_else(|| source.strip_prefix("CONTENT/"))
+            .unwrap_or(source)
+            .to_string();
+        let target = node.attribute("target").unwrap_or(&source).replace('\\', "/");
+        let target = target.trim_start_matches('/').to_string();
+        let base = base(&target)?;
+        if base.is_empty() {
+            continue;
+        }
+        by_base.insert(base, OivEntry { source, target });
+    }
+    if by_base.is_empty() {
+        return Err("assembly.xml has no add entries.".into());
+    }
+    Ok(by_base.into_values().collect())
+}
+
+fn oiv_folder(name: &str) -> String {
+    match oiv_model(name) {
+        Some(model) => format!("oiv/{model}"),
+        None => "oiv/shared".to_string(),
+    }
+}
+
+fn read_oiv<R: Read + Seek>(mut zip: zip::ZipArchive<R>, job: &mut Import) -> Result<()> {
+    if zip.len() > MAX_FILES - job.entries {
+        return Err("Too many ZIP entries.".into());
+    }
+    job.entries += zip.len();
+    let mut assembly = None;
+    for i in 0..zip.len() {
+        let raw = zip
+            .name_for_index(i)
+            .ok_or("Missing ZIP entry name")?
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if raw == "assembly.xml" || raw.ends_with("/assembly.xml") {
+            assembly = Some(i);
+            break;
+        }
+    }
+    let index = assembly.ok_or("OIV package has no assembly.xml")?;
+    let text = {
+        let mut entry = zip.by_index(index).map_err(err)?;
+        if entry.size() > 8 * 1024 * 1024 {
+            return Err("assembly.xml is too large.".into());
+        }
+        let mut text = String::new();
+        entry.read_to_string(&mut text).map_err(err)?;
+        text
+    };
+    let mut by_source: BTreeMap<String, OivEntry> = BTreeMap::new();
+    for entry in oiv_plan(&text)? {
+        by_source.insert(entry.source.to_ascii_lowercase(), entry);
+    }
+    for i in 0..zip.len() {
+        if i == index {
+            continue;
+        }
+        let raw = zip
+            .name_for_index(i)
+            .ok_or("Missing ZIP entry name")?
+            .to_owned();
+        let lower = raw.replace('\\', "/").to_ascii_lowercase();
+        let Some(source) = lower.strip_prefix("content/") else {
+            continue;
+        };
+        let Some(entry) = by_source.get(source) else {
+            continue;
+        };
+        let zip_entry = match zip.by_index_raw(i) {
+            Ok(entry) => entry,
+            Err(e) => {
+                base(&raw)?;
+                job.skip(&raw, e);
+                continue;
+            }
+        };
+        if zip_entry.is_symlink() {
+            return Err("Archive links are unsupported.".into());
+        }
+        if zip_entry.is_dir() {
+            continue;
+        }
+        let size = zip_entry.size();
+        drop(zip_entry);
+        let name = base(&entry.target)?;
+        if !wanted(&name) || name.ends_with(".rpf") {
+            continue;
+        }
+        let Some(name) = job.select(&format!("oiv/{name}"), size)? else {
+            continue;
+        };
+        let data = zip
+            .by_index(i)
+            .map_err(err)
+            .and_then(|mut zip_entry| read_exact_size(&mut zip_entry, size));
+        match data {
+            Ok(data) => {
+                job.sources
+                    .loose
+                    .groups
+                    .entry(oiv_folder(&name))
+                    .or_default()
+                    .add_asset(&raw, name, data)?;
+            }
+            Err(reason) => job.skip(&raw, reason),
+        }
+    }
+    Ok(())
+}
+
 fn read_zip<R: Read + Seek>(
     mut zip: zip::ZipArchive<R>,
     job: &mut Import,
@@ -969,7 +1115,8 @@ pub(super) fn inspect(path: &Path) -> Result<Catalog> {
         .to_ascii_lowercase()
         .as_str()
     {
-        "zip" | "oiv" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
+        "zip" => read_zip(zip::ZipArchive::new(file).map_err(err)?, &mut job, false)?,
+        "oiv" => read_oiv(zip::ZipArchive::new(file).map_err(err)?, &mut job)?,
         "7z" => {
             let mut reader =
                 ArchiveReader::new_with_memory_limit(file, Password::empty(), 256 * 1024)
@@ -1216,6 +1363,72 @@ mod tests {
         let middle = pack(&[("inner.zip", &inner)]);
         let outer = pack(&[("middle.zip", &fs::read(middle.path().join("vehicles.zip")).unwrap())]);
         assert!(inspect(&outer.path().join("vehicles.zip")).err().unwrap().contains("one level"));
+    }
+
+    #[test]
+    fn oiv_plan_follows_targets_and_last_wins() {
+        let xml = r#"<assembly><archive path="a"><archive path="b">
+            <add source="111\blista2.yft" target="\x64\levels\gta5\vehicles.rpf\blista2.yft"/>
+            <add source="222\blista2.ytd" target="\x64\levels\gta5\vehicles.rpf\blista2.ytd"/>
+            <add source="333\blista2.yft" target="\x64\levels\gta5\vehicles.rpf\blista2.yft"/>
+            <add source="444\blista2+hi.ytd" target="\x64\levels\gta5\vehicles.rpf\blista2+hi.ytd"/>
+            <add source="555\vehicles.meta"/>
+        </archive></archive></assembly>"#;
+        let plan = oiv_plan(xml).unwrap();
+        assert_eq!(plan.len(), 4);
+        assert!(plan.iter().any(|e| e.source == "333/blista2.yft"));
+        assert!(!plan.iter().any(|e| e.source == "111/blista2.yft"));
+        assert_eq!(oiv_model("blista2_hi.yft"), Some("blista2"));
+        assert_eq!(oiv_model("blista2+hi.ytd"), Some("blista2"));
+        assert_eq!(oiv_folder("blista2.yft"), "oiv/blista2");
+        assert_eq!(oiv_folder("vehicles.meta"), "oiv/shared");
+    }
+
+    #[test]
+    fn oiv_import_groups_files_by_target_model() {
+        let xml = r#"<assembly><archive path="\x64\levels\gta5\vehicles.rpf">
+            <add source="111\blista2.yft" target="\x64\levels\gta5\vehicles.rpf\blista2.yft"/>
+            <add source="222\blista2.ytd" target="\x64\levels\gta5\vehicles.rpf\blista2.ytd"/>
+            <add source="333\blista2_hi.yft" target="\x64\levels\gta5\vehicles.rpf\blista2_hi.yft"/>
+            <add source="555\vehicles.meta" target="\x64\levels\gta5\vehicles.rpf\vehicles.meta"/>
+        </archive></assembly>"#;
+        let dir = pack(&[
+            ("assembly.xml", xml.as_bytes()),
+            ("content/111/blista2.yft", b"body"),
+            ("content/222/blista2.ytd", b"texture"),
+            ("content/333/blista2_hi.yft", b"body hi"),
+            ("content/555/vehicles.meta", b"<root/>"),
+            ("icon.png", b"png"),
+        ]);
+        let bytes = fs::read(dir.path().join("vehicles.zip")).unwrap();
+        let mut job = Import::default();
+        read_oiv(zip::ZipArchive::new(Cursor::new(bytes)).unwrap(), &mut job).unwrap();
+        job.sources.loose.index().unwrap();
+        let package = &job.sources.loose;
+        assert_eq!(package.models.keys().collect::<Vec<_>>(), ["blista2"]);
+        let files = package.files("blista2").unwrap();
+        assert!(files.contains_key("blista2.yft"));
+        assert!(files.contains_key("blista2.ytd"));
+        assert!(files.contains_key("blista2_hi.yft"));
+        assert!(files.contains_key("vehicles.meta"));
+    }
+
+    #[test]
+    #[ignore = "requires Cars/BRAZILIANCARPACK1.0.oiv"]
+    fn import_brazilian_car_pack_oiv() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../Cars/BRAZILIANCARPACK1.0.oiv");
+        if !path.is_file() {
+            return;
+        }
+        let catalog = inspect_paths(&[path]).unwrap();
+        let names = catalog.names();
+        for expected in [
+            "asea", "bison", "blista2", "oracle", "oracle2", "picador", "prairie", "sadler", "surge",
+            "vigero",
+        ] {
+            assert!(names.iter().any(|name| name == expected), "missing {expected}: {names:?}");
+        }
     }
 
     #[test]
