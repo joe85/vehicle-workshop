@@ -29,6 +29,9 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("JUMP_IMPULSE_MPS"));
     assert!(script.contains("vise.input.just_pressed"));
     assert!(script.contains("JUMP_IMPULSE_MPS = 5.0"));
+    assert!(script.contains("PAGEUP"));
+    assert!(script.contains("PAGEDOWN"));
+    assert!(script.contains("SET_ENTITY_ANGULAR_VELOCITY"));
 }
 
 #[cfg(test)]
@@ -40,4 +43,5 @@ fn bounce_plays_and_stops_the_generated_clip() {
     }
     assert!(script.contains("hydraulics: playback failed"));
     assert!(script.contains("lastPlay"));
+    assert!(script.contains("lastPlay = 0.42"));
 }

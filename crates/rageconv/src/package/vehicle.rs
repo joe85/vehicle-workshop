@@ -610,11 +610,7 @@ pub fn build(
         fs::write(addon.join(file), data)?;
         Ok(())
     };
-    let hydraulics = car && hydraulics::detect(source, base)? && rig.contains_key("bodyshell");
-    if hydraulics {
-        let dict = format!("va_{name}_hydraulics");
-        write(format!("{dict}.zcd"), hydraulics::bounce(&dict, &rig)?)?;
-    }
+    let hydraulics = car && hydraulics::detect(source, base)?;
     let mut delta = String::from(
         "rvr-delta 1\n; identity keys only: shared-document records pending experiment E3\n",
     );
@@ -791,6 +787,12 @@ pub fn build(
         if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, car, tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
+        }
+    }
+    if hydraulics {
+        if let Some(rig) = rig.as_ref() {
+            let dict = format!("va_{name}_hydraulics");
+            write(format!("{dict}.zcd"), hydraulics::bounce(&dict, rig)?)?;
         }
     }
     delta += "end\n";

@@ -7,6 +7,7 @@ local models = {
 local JUMP_IMPULSE_MPS = 5.0
 local JUMP_COOLDOWN_S = 0.6
 local KEY, PAD = "LCTRL", "L3"
+local FRONT_KEY, REAR_KEY, STICK = "PAGEUP", "PAGEDOWN", "LY"
 local CLIP = vise.joaat("hydraulics")
 local cooldown = 0
 local lastPlay, playFailed = 0, false
@@ -63,10 +64,29 @@ local function jump(car)
         vy,
         vz_next
     )
-    if ok_jump then
-        cooldown = JUMP_COOLDOWN_S
-        vise.log("hydraulics: jump")
+    if not ok_jump then return end
+    cooldown = JUMP_COOLDOWN_S
+    local direction = 0
+    local stick = vise.input.pad_axis(STICK)
+    if vise.input.is_down(FRONT_KEY) or stick > 0.4 then
+        direction = 1
+    elseif vise.input.is_down(REAR_KEY) or stick < -0.4 then
+        direction = -1
     end
+    if direction ~= 0 then
+        local heading = call("ENTITY::GET_ENTITY_HEADING", "h->f32", car)
+        local rx, ry = math.cos(heading), -math.sin(heading)
+        pcall(
+            call,
+            "ENTITY::SET_ENTITY_ANGULAR_VELOCITY",
+            "h,v3->",
+            car,
+            rx * direction * 0.8,
+            ry * direction * 0.8,
+            0
+        )
+    end
+    vise.log("hydraulics: jump")
 end
 
 vise.on_tick(function(dt)
@@ -92,19 +112,14 @@ vise.on_tick(function(dt)
         local ok, loaded = pcall(call, "STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", dict)
         if ok and loaded then
             clipMissing = false
-            local playing = false
-            if bouncing then
-                local ok_p, is_playing = pcall(
-                    call, "ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", car, dict, CLIP, 1
-                )
-                playing = ok_p and is_playing
-            end
-            if not playing and lastPlay <= 0 then
+            if lastPlay <= 0 then
                 local ok_play = pcall(call, "TASK::PLAY_ENTITY_SCRIPTED_ANIM", "h,buf->", car, params(dict))
                 if ok_play then
-                    bouncing, playFailed, lastPlay = true, false, 0.25
+                    bouncing, playFailed = true, false
+                    lastPlay = 0.42
                 else
                     bouncing = false
+                    lastPlay = 0.5
                     if not playFailed then
                         playFailed = true
                         vise.log("hydraulics: playback failed")
