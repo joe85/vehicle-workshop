@@ -1238,6 +1238,32 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn hydraulics_script_publishes_and_retires_only_when_owned() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mods = temp.path().join("mods");
+        let stage = temp.path().join("stage");
+        let live = temp.path().join("scripts").join(hydraulics_script::SCRIPT);
+        fs::create_dir(&mods)?;
+        fs::create_dir(&stage)?;
+        fs::write(stage.join(hydraulics_script::SCRIPT), hydraulics_script::SOURCE)?;
+        let mut moves = Vec::new();
+        stage_controllers(&mods, &stage, &Value::Null, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(fs::read_to_string(&live)?, hydraulics_script::SOURCE);
+        let report = json!({"hydraulics_script_sha256": digest(hydraulics_script::SOURCE.as_bytes())});
+        moves.clear();
+        assert!(stage_controllers(&mods, &stage, &Value::Null, &mut moves).is_ok());
+        assert!(moves.is_empty());
+        fs::write(&live, "custom")?;
+        assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
+        assert!(moves.is_empty());
+        fs::write(&live, hydraulics_script::SOURCE)?;
+        stage_controllers(&mods, &stage, &report, &mut moves)?;
+        publish(&moves)?;
+        assert!(!live.exists());
+        Ok(())
+    }
+    #[test]
     fn roof_dictionary_must_match_the_streamed_name() {
         let mut header = [0u8; 124];
         header[..4].copy_from_slice(b"RSC8");
