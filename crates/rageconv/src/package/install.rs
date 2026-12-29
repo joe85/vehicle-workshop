@@ -1182,7 +1182,11 @@ pub fn change(
             fs::copy(&src, &staged)?;
             let global = mods.join("stream/addon");
             dir(&global)?;
-            moves.push((staged, global.join(&clip)));
+            let dest = global.join(&clip);
+            if dest.try_exists()? {
+                moves.push((dest.clone(), stage.join(format!("previous-{clip}"))));
+            }
+            moves.push((staged, dest));
         }
     }
     for file in [MASTER, REPORT] {
