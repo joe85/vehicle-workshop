@@ -1172,6 +1172,19 @@ pub fn change(
         time_machine::stage(mods, stage, dirs.get(name).map(PathBuf::as_path), &mut moves)?;
     }
     stage_controllers(mods, stage, &before.1, &mut moves)?;
+    // A script-played animation dictionary is only found by REQUEST_ANIM_DICT when it
+    // lives in the global stream/addon folder, not inside the vehicle add-on.
+    for n in models.keys() {
+        let clip = format!("va_{n}_hydraulics.zcd");
+        let src = dirs[n].join("addon").join(&clip);
+        if src.try_exists()? {
+            let staged = stage.join(&clip);
+            fs::copy(&src, &staged)?;
+            let global = mods.join("stream/addon");
+            dir(&global)?;
+            moves.push((staged, global.join(&clip)));
+        }
+    }
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
