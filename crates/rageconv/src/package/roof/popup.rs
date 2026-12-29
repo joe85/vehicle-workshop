@@ -1,5 +1,6 @@
 //! Reuse an otherwise idle convertible controller for shared or paired lamp hinges.
 use super::*;
+use super::super::clip::{encode, Motion, Track};
 
 pub(in crate::package) fn angle(source: &Path, id: &str) -> Option<f32> {
     let xml = fs::read_to_string(source.join("handling.meta")).ok()?;
@@ -186,8 +187,9 @@ pub(in crate::package) fn convert(
         tracks.push(track);
     }
     Ok(Converted {
-        bytes: zcd::encode(
+        bytes: encode(
             dict,
+            "roof",
             Motion {
                 duration: 0.6,
                 tracks,
@@ -250,8 +252,9 @@ pub(in crate::package) fn paired(
         });
     }
     Ok(Converted {
-        bytes: zcd::encode(
+        bytes: encode(
             dict,
+            "roof",
             Motion {
                 duration: 0.6,
                 tracks,

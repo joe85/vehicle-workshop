@@ -19,6 +19,7 @@ pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
+mod clip;
 mod roof;
 mod vehicle;
 mod wheels;

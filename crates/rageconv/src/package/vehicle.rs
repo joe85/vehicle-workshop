@@ -610,6 +610,10 @@ pub fn build(
         fs::write(addon.join(file), data)?;
         Ok(())
     };
+    if car && hydraulics::detect(source, base)? && rig.contains_key("bodyshell") {
+        let dict = format!("va_{name}_hydraulics");
+        write(format!("{dict}.zcd"), hydraulics::bounce(&dict, &rig)?)?;
+    }
     let mut delta = String::from(
         "rvr-delta 1\n; identity keys only: shared-document records pending experiment E3\n",
     );

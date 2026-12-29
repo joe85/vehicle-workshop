@@ -1,6 +1,22 @@
 //! Loose RSC8 v65. One native clip, animation dictionary, layer and sequence.
 use super::*;
 
+pub(super) type Key = [f32; 4];
+pub(super) struct Track {
+    pub bone: u32,
+    pub rotation: bool,
+    pub keys: Vec<Key>,
+}
+impl Track {
+    pub(super) fn joint_mask(&self) -> u8 {
+        if self.rotation { 0x07 } else { 0x70 }
+    }
+}
+pub(super) struct Motion {
+    pub duration: f32,
+    pub tracks: Vec<Track>,
+}
+
 fn word(bytes: &mut Vec<u8>, x: u16) {
     bytes.extend(x.to_le_bytes());
 }
@@ -107,15 +123,15 @@ fn string(data: &mut Vec<u8>, at: usize, text: &str, with_length: bool) {
     }
 }
 
-pub(super) fn encode(dict: &str, mut motion: Motion) -> Result<Vec<u8>> {
+pub(super) fn encode(dict: &str, clip: &str, mut motion: Motion) -> Result<Vec<u8>> {
     let tracks = &mut motion.tracks;
     tracks.sort_by_key(|t| (!t.rotation, t.bone));
     let frames = tracks[0].keys.len() as u32;
     let duration = motion.duration.to_bits();
     let block = sequence(tracks)?;
     let adict = format!("{dict}-0");
-    let anim = format!("{dict}@roof");
-    let clip_key = ((j(dict) as u64) << 32) | j("roof") as u64;
+    let anim = format!("{dict}@{clip}");
+    let clip_key = ((j(dict) as u64) << 32) | j(clip) as u64;
     let anim_key = j(&anim);
     let mut d = Vec::new();
     let root = alloc(&mut d, 16, 0xb0);

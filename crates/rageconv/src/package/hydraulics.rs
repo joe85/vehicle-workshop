@@ -1,5 +1,6 @@
 //! Capability detection for GTA V lowrider hydraulics.
 use super::*;
+use super::clip::{encode, Motion, Track};
 
 /// Whether the source model asks for the game's lowrider hydraulics.
 pub(super) fn detect(source: &Path, base: &str) -> Result<bool> {
@@ -16,6 +17,26 @@ pub(super) fn detect(source: &Path, base: &str) -> Result<bool> {
     Ok(text(row, "flags")
         .split_whitespace()
         .any(|flag| flag == "FLAG_HAS_LOWRIDER_HYDRAULICS"))
+}
+
+/// A gentle body-on-wheels bounce for the converted rig.
+pub(super) fn bounce(dict: &str, rig: &HashMap<String, (u32, String)>) -> Result<Vec<u8>> {
+    let bone = rig.get("bodyshell").ok_or("Missing bodyshell joint")?.0;
+    let frames = 13;
+    let keys = (0..frames)
+        .map(|i| {
+            let t = i as f32 / 12.;
+            [0., 0., 0.06 * (std::f32::consts::TAU * t).sin(), 0.]
+        })
+        .collect();
+    encode(
+        dict,
+        "hydraulics",
+        Motion {
+            duration: 12. / 30.,
+            tracks: vec![Track { bone, rotation: false, keys }],
+        },
+    )
 }
 
 #[cfg(test)]
@@ -36,4 +57,15 @@ mod tests {
         assert!(!detect(dir.path(), "impalass2").unwrap());
         assert!(!detect(dir.path(), "missing").unwrap());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn bounce_targets_the_converted_bodyshell() {
+    let rig = HashMap::from([("bodyshell".to_string(), (0xABCD_1234u32, "chassis".to_string()))]);
+    let bytes = bounce("va_impalass_gta5_hydraulics", &rig).unwrap();
+    assert!(!bytes.is_empty());
+    assert!(bytes
+        .windows(4)
+        .any(|w| u32::from_le_bytes(w.try_into().unwrap()) == 0xABCD_1234));
 }

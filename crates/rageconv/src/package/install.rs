@@ -115,6 +115,14 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         }
         expected.push(format!("va_{name}.zcd"));
     }
+    let hydraulics = raw
+        .lines()
+        .take_while(|l| l.trim() != "[files]")
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| k.trim() == "hydraulics" && v.trim() == "true");
+    if hydraulics {
+        expected.push(format!("va_{name}_hydraulics.zcd"));
+    }
     for line in raw
         .lines()
         .skip_while(|l| l.trim() != "[files]")
