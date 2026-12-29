@@ -31,6 +31,7 @@ fn jump_checks_wheels_and_sets_velocity() {
     assert!(script.contains("JUMP_IMPULSE_MPS = 5.0"));
     assert!(script.contains("PAGEUP"));
     assert!(script.contains("PAGEDOWN"));
-    assert!(script.contains("SET_ENTITY_ANGULAR_VELOCITY"));
+    assert!(script.contains("GET_ENTITY_ROTATION"));
+    assert!(script.contains("SET_ENTITY_ROTATION"));
 }
 

@@ -50,17 +50,22 @@ local function jump(car)
         direction = -1
     end
     if direction ~= 0 then
-        local heading = call("ENTITY::GET_ENTITY_HEADING", "h->f32", car)
-        local rx, ry = math.cos(heading), -math.sin(heading)
-        pcall(
-            call,
-            "ENTITY::SET_ENTITY_ANGULAR_VELOCITY",
-            "h,v3->",
-            car,
-            rx * direction * 0.8,
-            ry * direction * 0.8,
-            0
+        local ok_r, pitch, roll, yaw = pcall(
+            call, "ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", car, 2
         )
+        if ok_r then
+            pcall(
+                call,
+                "ENTITY::SET_ENTITY_ROTATION",
+                "h,v3,i32,b->",
+                car,
+                pitch + direction * 0.12,
+                roll,
+                yaw,
+                2,
+                true
+            )
+        end
     end
     vise.log("hydraulics: jump")
 end
