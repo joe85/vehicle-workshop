@@ -11,7 +11,11 @@ local FRONT_KEY, REAR_KEY, STICK = "PAGEUP", "PAGEDOWN", "LY"
 local cooldown = 0
 local HOLD_PITCH, HOLD_ROLL = 0.22, 0.22
 local HOLD_FORCE = 4000
-local force_mode = false
+local hold_mode = 0
+local RAISE_PHASE, LOWER_PHASE = 0.25, 0.75
+local lastPlay, playFailed, clipMissing = 0, false, false
+local poseCar, poseDict, poseTarget, posing = nil, nil, nil, false
+local CLIP = vise.joaat("hydraulics")
 
 local function driverCar()
     local ped = call("PLAYER::GET_PLAYER_PED", "i32->h", 0)
@@ -25,7 +29,7 @@ local function driverCar()
         return
     end
     local supported = models[call("ENTITY::GET_ENTITY_MODEL", "h->u64", car)]
-    if supported then return car end
+    if supported then return car, supported end
 end
 
 local function jump(car, forced)
@@ -150,11 +154,65 @@ local function holdForce(car)
     end
 end
 
+local function animParams(dict, phase)
+    local buf = buffer.create(0x90)
+    buffer.writeu32(buf, 0x08, dict)
+    buffer.writeu32(buf, 0x0C, CLIP)
+    buffer.writef32(buf, 0x10, phase)
+    buffer.writef32(buf, 0x14, 0)
+    buffer.writef32(buf, 0x18, 1)
+    buffer.writef32(buf, 0x20, 0.1)
+    buffer.writef32(buf, 0x24, 0.1)
+    buffer.writei32(buf, 0x28, -1)
+    buffer.writef32(buf, 0x50, -1)
+    return buf
+end
+
+local function stopPose()
+    if poseCar and posing then
+        pcall(call, "ENTITY::STOP_ENTITY_ANIM", "h,u32,u32,f32->", poseCar, poseDict, CLIP, 0.15)
+    end
+    poseCar, poseDict, poseTarget, posing = nil, nil, nil, false
+end
+
+local function poseHold(car, dict, dt)
+    local stick = vise.input.pad_axis(STICK)
+    local target = 1
+    if vise.input.is_down(REAR_KEY) or stick < -0.3 then target = -1 end
+    if target == poseTarget then return end
+    if lastPlay > 0 then return end
+    pcall(call, "STREAMING::REQUEST_ANIM_DICT", "u32->", dict)
+    local ok, loaded = pcall(call, "STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", dict)
+    if not ok or not loaded then
+        if not clipMissing then
+            clipMissing = true
+            vise.log("hydraulics: clip unavailable")
+        end
+        return
+    end
+    clipMissing = false
+    local phase = target > 0 and RAISE_PHASE or LOWER_PHASE
+    local ok_play = pcall(call, "TASK::PLAY_ENTITY_SCRIPTED_ANIM", "h,buf->", car, animParams(dict, phase))
+    if ok_play then
+        poseCar, poseDict, poseTarget, posing = car, dict, target, true
+        lastPlay = 0.15
+        playFailed = false
+    elseif not playFailed then
+        playFailed = true
+        vise.log("hydraulics: playback failed")
+    end
+end
+
 vise.on_tick(function(dt)
     cooldown = math.max(0, cooldown - dt)
+    lastPlay = math.max(0, lastPlay - dt)
     if not vise.native.available() then return end
-    local car = driverCar()
-    if not car then return end
+    local car, dict = driverCar()
+    if not car then
+        stopPose()
+        return
+    end
+    if car ~= poseCar then stopPose() end
     local front = vise.input.just_pressed(FRONT_KEY)
     local rear = vise.input.just_pressed(REAR_KEY)
     if cooldown <= 0 and (front or rear) then
@@ -164,14 +222,20 @@ vise.on_tick(function(dt)
     local pressed = vise.input.just_pressed(KEY) or vise.input.pad_just_pressed(PAD)
     if pressed and cooldown <= 0 then jump(car) end
     if vise.input.pad_just_pressed("R3") then
-        force_mode = not force_mode
-        vise.log("hydraulics: force mode " .. tostring(force_mode))
+        hold_mode = (hold_mode + 1) % 3
+        stopPose()
+        vise.log("hydraulics: mode " .. ({ "rotation", "force", "clip" })[hold_mode + 1])
     end
-    if vise.input.is_down(KEY) or vise.input.pad_is_down(PAD) then
-        if force_mode then
+    local held = vise.input.is_down(KEY) or vise.input.pad_is_down(PAD)
+    if held then
+        if hold_mode == 2 then
+            poseHold(car, dict, dt)
+        elseif hold_mode == 1 then
             holdForce(car)
         else
             holdAttitude(car, dt)
         end
+    elseif posing then
+        stopPose()
     end
 end)
