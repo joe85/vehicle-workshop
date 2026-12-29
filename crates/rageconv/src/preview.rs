@@ -126,7 +126,10 @@ fn material_with(
     // without a _sign_ name. Keep supplied bases, masks and swatches intact.
     let overlay = if paint {
         let second = sampler("DiffuseSampler2");
-        if second.contains("_sign_") {
+        if second.contains("_sign_")
+            || (key == "vehicle_paint4" && second == "blank"
+                && paint_layer == Some(rageconv::convert::mods::KIT_TEXTURE))
+        {
             if paint_layer == Some("") {
                 None
             } else {
@@ -152,8 +155,8 @@ fn material_with(
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
-    } else if paint {
-        if overlay.is_none() && paint_layer.is_none() {
+    } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
+        if paint && overlay.is_none() && paint_layer.is_none() {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -209,6 +212,78 @@ fn material_with(
         lit: key.contains("emissive") || key.contains("lightsemissive"),
     }
 }
+#[test]
+fn plain_mesh_trim_uses_primary_colour_only_for_the_shared_placeholder() {
+    use rageconv::value::{Dict, NdArray, Value};
+    let sample = |name: &str, channel: f32, assets: &HashMap<String, Texture>| {
+        let mut fields = Dict::new();
+        fields.set("name", name);
+        let shader = Shader {
+            name: Some("vehicle_mesh".into()),
+            params: vec![
+                ShaderParam {
+                    name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![4], &[2., channel, channel, 0.])),
+                    ..Default::default()
+                },
+                ShaderParam {
+                    name: Some("DiffuseSampler".into()), value: Value::Dict(fields),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        material(&shader, assets, &("a51e23".into(), "c2c4c6".into()), false, None, None).color
+    };
+    let map = "vehicle_generic_smallspecmap";
+    let red = [165., 30., 35.];
+    let mut assets = HashMap::new();
+    assert_eq!(sample(map, 1., &assets), red);
+    assert_ne!(sample(map, 2., &assets), red);
+    assert_ne!(sample(map, 5., &assets), red);
+    assert_ne!(sample("fabric", 1., &assets), red);
+    assets.insert(map.into(), Texture::default());
+    assert_ne!(sample(map, 1., &assets), red);
+}
+
+#[test]
+fn kit_artwork_uses_the_empty_paint4_layer_only_when_selected() {
+    use rageconv::convert::mods::{kit_layer, KIT_TEXTURE};
+    use rageconv::value::{Dict, Value};
+    let mut fields = Dict::new();
+    fields.set("name", "blank");
+    let mut shader = Shader {
+        name: Some("vehicle_paint4".into()),
+        params: vec![ShaderParam {
+            name: Some("DiffuseSampler2".into()),
+            value: Value::Dict(fields),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut d = Drawable::default();
+    let tex = Texture {
+        width: 4, height: 4, dxgi_format: 28,
+        mips: vec![[0, 200, 230, 255].repeat(16)],
+        ..Default::default()
+    };
+    let assets = HashMap::from([(KIT_TEXTURE.to_string(), tex)]);
+    let paints = ("731488".into(), "000000".into());
+    let preview = |d: &Drawable, s: &Shader| material(s, &assets, &paints, false, None, kit_layer(d, s));
+    assert!(!preview(&d, &shader).uses_livery_uv);
+    d.extras.set("kit_livery", KIT_TEXTURE);
+    assert!(preview(&d, &shader).uses_livery_uv);
+    shader.name = Some("vehicle_paint1".into());
+    assert!(!preview(&d, &shader).uses_livery_uv);
+    shader.name = Some("vehicle_paint3".into());
+    assert!(!preview(&d, &shader).uses_livery_uv);
+    let mut sign = Dict::new();
+    sign.set("name", "lib_sign_1");
+    shader.params[0].value = Value::Dict(sign);
+    assert!(preview(&d, &shader).uses_livery_uv);
+    assert!(!preview(&Drawable::default(), &shader).uses_livery_uv);
+}
+
 #[test]
 fn paint3_uses_secondary_uvs_only_when_the_overlay_is_selected() {
     use rageconv::value::{Dict, Value};
@@ -757,8 +832,8 @@ pub fn run(folder: &Path) -> Result<()> {
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
-            let layer = selected_livery
-                .as_deref()
+            let layer = rageconv::convert::mods::kit_layer(d, s)
+                .or(selected_livery.as_deref())
                 .or_else(|| local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str));
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
             if style::secondary_mesh(s) {
@@ -1130,10 +1205,14 @@ pub fn render_mods(folder: &Path) -> Result<()> {
                             fs::rename(tmp_path, final_path).map_err(|e| e.to_string())?;
                             return Ok(());
                         }
-                        if let Some(tex_name) = &entry.livery_texture {
-                            let Some(tex) = assets.get(&tex_name.to_ascii_lowercase()) else {
-                                return Ok(());
-                            };
+                        let kit = if entry.kit_livery {
+                            rageconv::convert::mods::kit_artwork(&entry.model_paths[0])?
+                        } else {
+                            None
+                        };
+                        if let Some(tex) = kit.as_ref().or_else(|| {
+                            assets.get(&entry.livery_texture.as_ref()?.to_ascii_lowercase())
+                        }) {
                             let Some(m0) = tex.mips.first() else {
                                 return Ok(());
                             };

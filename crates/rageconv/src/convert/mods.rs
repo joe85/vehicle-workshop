@@ -56,8 +56,48 @@ fn shader_dedup_key(s: &Shader, rec: &ShaderRecord) -> ShaderDedupKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModAttachment {
     pub yft_path: PathBuf,
+    pub kit_livery: bool,
     pub bone: String,
     pub turn_off_bones: Vec<String>,
+}
+
+pub const KIT_TEXTURE: &str = "rvc_kit_livery";
+
+fn second_diffuse(shader: &Shader) -> Option<&str> {
+    shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler2"))?
+        .value.get("name")?.as_str()
+}
+
+fn kit_target(shader: &Shader) -> bool {
+    let Some(slot) = second_diffuse(shader) else { return false };
+    match shader.name.as_deref() {
+        Some("vehicle_paint4") => slot.eq_ignore_ascii_case("blank"),
+        Some("vehicle_paint3") => slot.to_ascii_lowercase().contains("_sign_"),
+        _ => false,
+    }
+}
+
+// Some VMT_LIVERY_MOD files use a tiny quad solely to carry the paint
+// texture. Keep real meshes on the usual attachment path.
+pub fn kit_artwork(path: &Path) -> Result<Option<crate::ir::Texture>, String> {
+    let d = crate::gta5::read_yft_drawable(path)?;
+    let [shader] = d.shaders.as_slice() else { return Ok(None) };
+    if shader.name.as_deref() != Some("vehicle_paint4") { return Ok(None); }
+    let Some(name) = second_diffuse(shader) else { return Ok(None) };
+    if d.lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries)
+        .any(|g| g.vertices.count() > 4 || g.indices.size() > 6)
+    {
+        return Ok(None);
+    }
+    Ok(d.embedded_textures.into_iter().find(|t| {
+        t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))
+            && t.mips.first().is_some_and(|m| !m.is_empty())
+    }))
+}
+
+pub fn kit_layer<'a>(drawable: &'a crate::ir::Drawable, shader: &Shader) -> Option<&'a str> {
+    let name = drawable.extras.get("kit_livery")?.as_str()?;
+    kit_target(shader).then_some(name)
 }
 
 fn identity4() -> [[f64; 4]; 4] {
@@ -506,6 +546,21 @@ pub fn apply_mods(
     };
 
     for att in mods {
+        if att.kit_livery {
+            if let Some(mut texture) = kit_artwork(&att.yft_path)? {
+                if frag.drawable.shaders.iter().any(kit_target) {
+                    // Mod variants can share their original texture name with
+                    // one another and with the base dictionary.
+                    let name = KIT_TEXTURE;
+                    texture.name = Some(name.into());
+                    texture.name_hash = Some(crate::hashes::joaat(name) as i64);
+                    texture.key64 = None;
+                    frag.drawable.embedded_textures.push(texture);
+                    frag.drawable.extras.set("kit_livery", name);
+                    continue;
+                }
+            }
+        }
         let mod_path = level_mod_path(yft, &att.yft_path);
         let (mod_frag, mod_records) = if let Some(cached) = cache
             .and_then(|c| c.lock().ok())

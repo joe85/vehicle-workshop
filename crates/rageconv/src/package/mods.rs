@@ -12,6 +12,7 @@ pub type Selection = BTreeMap<String, String>;
 #[derive(Clone, Debug)]
 pub(crate) struct PreviewEntry {
     pub thumb_name: String,
+    pub kit_livery: bool,
     pub model_paths: Vec<std::path::PathBuf>,
     pub livery_texture: Option<String>,
     pub extra_bone: Option<String>,
@@ -63,6 +64,7 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
             if !paths.is_empty() {
                 out.push(PreviewEntry {
                     thumb_name: thumb_hash(&item.key),
+                    kit_livery: item.mod_type == "VMT_LIVERY_MOD",
                     model_paths: paths,
                     livery_texture: None,
                     extra_bone: None,
@@ -74,6 +76,7 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
     for tex in livery_textures(source)? {
         out.push(PreviewEntry {
             thumb_name: thumb_hash(&tex),
+            kit_livery: false,
             model_paths: vec![],
             livery_texture: Some(tex),
             extra_bone: None,
@@ -83,6 +86,7 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
     for extra in extra_bones(source, base) {
         out.push(PreviewEntry {
             thumb_name: thumb_hash(&extra),
+            kit_livery: false,
             model_paths: vec![],
             livery_texture: None,
             extra_bone: Some(extra),
@@ -691,6 +695,7 @@ pub(crate) fn resolve(source: &Path, base: &str, selection: &Selection) -> Resul
             install::plain(&yft_path)?;
             attachments.push(ModAttachment {
                 yft_path,
+                kit_livery: opt.mod_type == "VMT_LIVERY_MOD",
                 bone: opt.bone.clone(),
                 turn_off_bones: opt.turn_off_bones.clone(),
             });
@@ -708,6 +713,7 @@ pub(crate) fn resolve(source: &Path, base: &str, selection: &Selection) -> Resul
                 .unwrap_or_else(|| opt.bone.clone());
             attachments.push(ModAttachment {
                 yft_path: linked_yft,
+                kit_livery: false,
                 bone,
                 turn_off_bones: vec![],
             });

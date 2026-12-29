@@ -1254,7 +1254,10 @@ fn convert_level(
         alpha_badges: boat || fixed_wing,
         livery: o.livery.clone(),
         livery_paintable: o.livery_paintable,
-        livery_bg: o.livery_bg,
+        livery_bg: o.livery_bg.or_else(|| {
+            g5.fragment.drawable.extras.get("kit_livery")?;
+            crate::preview_style::first_primary(folder, &model)
+        }),
         extra_shader_records,
         ..rig_options(yft, o)
     };
