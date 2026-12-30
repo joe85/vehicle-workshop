@@ -23,10 +23,11 @@ structural validator rejects it.
    immediately after the bone name is read. Hashing, duplicate grouping and tag resolution then all
    use the same sanitized string, so the fold and the written name cannot disagree.
 2. **Fold a parentless shadowed bone into its survivor, and reparent its children there.** During group
-   processing, remember the surviving index for every shadowed bone. When the effective parent chain
-   ends at a shadowed root, use that survivor as the parent for both the folded bone and its children.
-   Only if no survivor exists fall back to the same-named bone in the fold loop. This avoids the
-   negative parent index that previously produced an invalid root transform.
+   processing, remember the surviving index for every shadowed bone. If the tag-table survivor is a
+   descendant of another duplicate, keep the root-most duplicate instead, so folding can never
+   reparent a bone to itself. When the effective parent chain ends at a shadowed root, use that
+   survivor as the parent for both the folded bone and its children. Only if no survivor exists fall
+   back to the same-named bone in the fold loop.
 3. **Leave printable names alone.** The sanitizer only rewrites out-of-range characters, so
    `chassis`, wheel and suspension names keep their exact bytes and hashes.
 

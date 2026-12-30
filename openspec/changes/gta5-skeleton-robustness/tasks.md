@@ -5,6 +5,7 @@
 - [x] 1.1 Add `printable_name` in the GTA V drawable reader and verify a unit test maps non-printable bytes to `_` while leaving `chassis` untouched.
 - [x] 1.2 Add the parentless-shadowed fallback in `fold_shadowed_bones` and verify a unit test with two root `chassis` bones returns `Ok` and folds one.
 - [x] 1.3 Reparent children of a shadowed root to the surviving bone and verify a unit test that the child's parent is the survivor, not a negative index.
+- [x] 1.4 Choose the root-most duplicate when the tag-table survivor sits below another duplicate and verify a unit test that no cycle is produced.
 
 ## 2. Verification
 
