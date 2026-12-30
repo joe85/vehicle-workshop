@@ -87,6 +87,14 @@ If a car's own wheels look wrong, you can keep the donor's wheels for that car. 
 
 Then rebuild the car. Remove the file and rebuild to go back to its own wheels. Deleting the import also deletes this choice.
 
+#### Add wheel packs
+
+On **Wheels**, drop a GTA V wheel pack onto the window or choose **Import wheels**. Importing only fills your library. Install at least one Workshop car first. Then close the game, select the wheels you want and choose **Install**. Each installed wheel takes about 30 MB.
+
+In the game, get in a Workshop car that has its own rims and open **Extensions & Custom Menus → Vehicle Workshop** in VISE. Browse the rims row with **Left/Right** and press **Enter**, **Xbox A** or **PlayStation ×** to put them on. Workshop remembers the rims for each car. Cars with the donor's wheels can't wear them.
+
+If the files of an installed wheel are damaged, Workshop leaves that wheel out and still installs your cars. Install the wheel again to get it back.
+
 ### Pop-up headlights
 
 Rebuild from the original import if you installed the car before pop-up support. Keep **vise-luau** enabled. While you drive, low or high beams raise the headlights and switching both off retracts them. Workshop manages one controller for the supported cars.

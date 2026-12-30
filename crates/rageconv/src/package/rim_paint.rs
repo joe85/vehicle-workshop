@@ -2,13 +2,14 @@
 //!
 //! The native rim material does not draw a colour texture. Each vertex names a paint, and the blue channel of
 //! the finish map scales how bright that paint is. A part with its own colour therefore gets chrome, darkened
-//! by the brightness of its GTA V texture. Hues are lost.
+//! by the brightness of its GTA V texture. A colour texture or tint in the material changes nothing in the game.
+//! Mod shop wheels keep their hue with the few coloured paints of the game (see `recolour`).
 use super::*;
 use rageconv::{
     convert::pipeline::texture_key_name,
     ir::{Shader, Texture, VertexData},
     textures::{decode::decode_rgba, formats::mip_dims},
-    value::NdArray,
+    value::{NdArray, Value as V},
 };
 
 /// How GTA V materials mark a part that takes the vehicle's wheel colour. Other parts keep their own colour.
@@ -26,10 +27,17 @@ pub(super) enum RimPaint {
     Wheel,
     /// The same chrome on every vehicle, for parts with their own colour.
     Chrome,
+    /// One of the game's own coloured paints, and how much brighter than its texture it has to be.
+    Fixed(u8, f32),
 }
 
 impl RimPaint {
     pub fn of(shader: &Shader) -> Self {
+        if let Some(V::List(own)) = shader.extras.get(OWN_PAINT) {
+            if let [number, gain] = own.as_slice() {
+                return Self::Fixed(number.as_f64().unwrap_or(11.) as u8, gain.as_f64().unwrap_or(1.) as f32);
+            }
+        }
         let wheel = shader.params.iter().any(|p| {
             matches!(p.name.as_deref(), Some("matDiffuseColor" | "DiffuseColor"))
                 && p.value
@@ -47,6 +55,7 @@ impl RimPaint {
         match self {
             Self::Wheel => 241,
             Self::Chrome => 11,
+            Self::Fixed(number, _) => number,
         }
     }
     /// Chrome under a light grey GTA V texture should come out as bright silver, not half dark.
@@ -54,6 +63,7 @@ impl RimPaint {
         match self {
             Self::Wheel => 1.,
             Self::Chrome => 2.,
+            Self::Fixed(_, gain) => gain,
         }
     }
     pub fn apply(self, v: &mut VertexData) {
@@ -73,11 +83,264 @@ impl RimPaint {
         finish_map(
             model,
             colour,
-            &format!("{self:?}"),
+            &match self {
+                Self::Fixed(number, gain) => format!("paint{number}_{:.0}", gain * 100.),
+                _ => format!("{self:?}"),
+            },
             [METALLIC, ROUGHNESS],
             &brightness,
         )
     }
+}
+
+/// Where a material keeps the paint that was chosen for it: its number and gain.
+const OWN_PAINT: &str = "rim_paint";
+/// Coloured paints of the game, read from a chart of all 256 numbers in game 1.0.2.1, as linear colours.
+const GOLD: (u8, [f32; 3]) = (28, [0.638, 0.397, 0.061]);
+const TAN: (u8, [f32; 3]) = (180, [0.509, 0.397, 0.254]);
+const RED: (u8, [f32; 3]) = (148, [0.309, 0.069, 0.061]);
+const BLUE: (u8, [f32; 3]) = (26, [0.067, 0.082, 0.227]);
+const WHITE: (u8, [f32; 3]) = (24, [0.95, 0.95, 0.95]);
+const BLACK_PAINT: (u8, [f32; 3]) = (224, [0.022, 0.02, 0.018]);
+/// Linear saturation from which a colour counts as one, and from which a warm one is gold instead of tan.
+const TINTED: f32 = 0.5;
+const RICH: f32 = 0.7;
+
+/// What a mod shop wheel is painted with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum RimColour {
+    /// The colours of the wheel itself, as close as the game's paints get.
+    #[default]
+    Original,
+    /// The whole rim takes the wheel colour of the car.
+    Paintable,
+    Chrome,
+    Picked(u8, [f32; 3]),
+}
+impl RimColour {
+    pub fn parse(text: &str) -> Result<Self> {
+        let picked = |(number, colour)| Self::Picked(number, colour);
+        Ok(match text {
+            "original" => Self::Original,
+            "paintable" => Self::Paintable,
+            "chrome" => Self::Chrome,
+            "gold" => picked(GOLD),
+            "tan" => picked(TAN),
+            "red" => picked(RED),
+            "blue" => picked(BLUE),
+            "white" => picked(WHITE),
+            "black" => picked(BLACK_PAINT),
+            _ => return Err(format!("Unknown wheel colour {text}").into()),
+        })
+    }
+}
+fn brightness_of([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+/// The coloured paint closest to a linear colour. Greys, and hues the game has no paint for, get none.
+fn nearest(colour: [f32; 3]) -> Option<(u8, [f32; 3])> {
+    let [r, g, b] = colour;
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    // The hue of something almost black can't be seen.
+    if max < 0.02 || (max - min) / max < TINTED {
+        return None;
+    }
+    let hue = 60. * if max == r {
+        (g - b) / (max - min)
+    } else if max == g {
+        2. + (b - r) / (max - min)
+    } else {
+        4. + (r - g) / (max - min)
+    };
+    match hue.rem_euclid(360.) {
+        h if !(12. ..335.).contains(&h) => Some(RED),
+        h if h < 65. => Some(if (max - min) / max >= RICH { GOLD } else { TAN }),
+        h if (190. ..265.).contains(&h) => Some(BLUE),
+        _ => None,
+    }
+}
+/// Average linear colour of a texture.
+fn average(t: &Texture) -> Result<[f32; 3]> {
+    let data = pixels(t)?;
+    let mut sum = [0f64; 3];
+    for p in data.chunks_exact(4) {
+        for (sum, &v) in sum.iter_mut().zip(p) {
+            *sum += f64::from(linear(v));
+        }
+    }
+    Ok(sum.map(|s| (s / (data.len() / 4).max(1) as f64) as f32))
+}
+/// The hue of tinted chrome such as gold plating, as bright as it gets. Plain chrome has none.
+pub(super) fn plating(shader: &Shader, textures: &[Texture]) -> Result<Option<[f32; 3]>> {
+    let find = |names: [&str; 2]| shader.params.iter().find(|p| p.name.as_deref().is_some_and(|n| names.contains(&n)));
+    let name = find(["DiffuseSampler", "DiffuseTex"]).and_then(|p| p.value.get("name").and_then(V::as_str));
+    let texture = textures.iter().find(|t| t.name.as_deref().zip(name).is_some_and(|(t, n)| t.eq_ignore_ascii_case(n)));
+    let Some(texture) = texture else { return Ok(None) };
+    let mut colour = average(texture)?;
+    let tint = find(["matDiffuseColor", "DiffuseColor"]).and_then(|p| p.value.as_nd()).map(|v| v.as_f64_vec());
+    if let Some([r, g, b, ..]) = tint.as_deref().filter(|c| c[0] < 2.) {
+        colour = [colour[0] * *r as f32, colour[1] * *g as f32, colour[2] * *b as f32];
+    }
+    let max = colour.into_iter().fold(0., f32::max);
+    Ok(nearest(colour).map(|_| colour.map(|c| c / max)))
+}
+fn choose(shaders: &mut [Shader], textures: &[Texture], choice: RimColour) -> Result<usize> {
+    /// Parts of a wheel that nobody paints.
+    const BARE: [&str; 10] =
+        ["brake", "rotor", "disc", "disk", "caliper", "logo", "tyre", "tire", "tread", "sidewall"];
+    let mut count = 0;
+    for s in shaders {
+        let find = |names: [&str; 2]| s.params.iter().find(|p| p.name.as_deref().is_some_and(|n| names.contains(&n)));
+        let name = find(["DiffuseSampler", "DiffuseTex"])
+            .and_then(|p| p.value.get("name").and_then(V::as_str))
+            .unwrap_or_default()
+            .to_lowercase();
+        let texture = textures.iter().find(|t| t.name.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(&name)));
+        let mut colour = match texture {
+            Some(t) => average(t)?,
+            None if name == "white" => [1.; 3],
+            // GTA V's own textures are not in the packs. Their names tell the dark ones apart.
+            None if name.contains("black") || name.contains("glass") => continue,
+            None => [1.; 3],
+        };
+        let plain = brightness_of(colour);
+        // A first value of 2 picks a paint of the car. Anything else is a colour that GTA V multiplies in.
+        let selector = find(["matDiffuseColor", "DiffuseColor"]).and_then(|p| p.value.as_nd()).map(|v| v.as_f64_vec());
+        if let Some([r, g, b, ..]) = selector.as_deref().filter(|c| c[0] < 2.) {
+            colour = [colour[0] * *r as f32, colour[1] * *g as f32, colour[2] * *b as f32];
+        }
+        let wheel = RimPaint::of(s) == RimPaint::Wheel;
+        let (number, gain) = match choice {
+            RimColour::Original => {
+                let Some((number, paint)) = nearest(colour).filter(|_| !wheel) else { continue };
+                // The texture alone sets the brightness later, so the gain holds the multiplied colour as well.
+                (number, brightness_of(colour) / plain.max(1e-3) / brightness_of(paint))
+            }
+            _ if BARE.iter().any(|w| name.contains(w)) || !wheel && brightness_of(colour) < DARK => continue,
+            // The whitewall of a tyre. Rims use the same texture, but those parts take the wheel colour.
+            _ if name == "white_v" && !wheel => continue,
+            RimColour::Paintable => (RimPaint::Wheel.number(), (0.8 / plain.max(1e-3)).clamp(1., 8.)),
+            RimColour::Chrome => (RimPaint::Chrome.number(), (0.8 / plain.max(1e-3)).clamp(1., 8.)),
+            RimColour::Picked(number, _) => (number, (0.8 / plain.max(1e-3)).clamp(1., 8.)),
+        };
+        s.extras.set(OWN_PAINT, V::List(vec![V::Float(number.into()), V::Float(gain.into())]));
+        count += 1;
+    }
+    Ok(count)
+}
+/// Turns the black parts of a wheel white, for the few designs that are black all over and would refuse every colour.
+fn blank(shaders: &mut [Shader]) {
+    for p in shaders.iter_mut().flat_map(|s| &mut s.params) {
+        if matches!(p.name.as_deref(), Some("DiffuseSampler" | "DiffuseTex")) {
+            let black = p.value.get("name").and_then(V::as_str).is_some_and(|n| n.to_lowercase().contains("black"));
+            if black {
+                let mut white = rageconv::value::Dict::new();
+                white.set("name", V::Str("white".into()));
+                p.value = V::Dict(white);
+            }
+        }
+    }
+}
+/// Chooses the paint of every material of a mod shop wheel. Returns how many changed.
+pub(super) fn recolour(shaders: &mut [Shader], textures: &[Texture], choice: RimColour) -> Result<usize> {
+    let count = choose(shaders, textures, choice)?;
+    if count > 0 || choice == RimColour::Original {
+        return Ok(count);
+    }
+    blank(shaders);
+    choose(shaders, textures, choice)
+}
+/// For the picture of a wheel: the linear colour that a choice gives each material, and how much brighter than its
+/// texture that is. Without the second one the part has no texture left.
+pub(super) fn painted(
+    shaders: &[Shader],
+    textures: &[Texture],
+    choice: RimColour,
+) -> Result<Vec<Option<([f32; 3], Option<f32>)>>> {
+    let paint = match choice {
+        RimColour::Original => return Ok(vec![None; shaders.len()]),
+        // The mod shop decides, so the picture shows plain silver.
+        RimColour::Paintable => [0.45, 0.47, 0.5],
+        RimColour::Chrome => [0.62, 0.63, 0.65],
+        RimColour::Picked(_, colour) => colour,
+    };
+    let mut shaders = shaders.to_vec();
+    super::assemblies::polish(&mut shaders, textures)?;
+    recolour(&mut shaders, textures, choice)?;
+    let flat = |s: &Shader| {
+        s.params.iter().any(|p| {
+            matches!(p.name.as_deref(), Some("DiffuseSampler" | "DiffuseTex"))
+                && p.value.get("name").and_then(V::as_str) == Some("white")
+        })
+    };
+    let part = |s: &Shader| match RimPaint::of(s) {
+        RimPaint::Fixed(_, gain) => Some((paint, (!flat(s)).then_some(gain))),
+        _ => None,
+    };
+    Ok(shaders.iter().map(part).collect())
+}
+/// A texel under a paint, as the picture shows it. Both the texel and the result are sRGB.
+pub(super) fn tinted(texel: [u8; 3], paint: [f32; 3], gain: f32) -> [u8; 3] {
+    let light = (linear(luma(texel)) * gain).clamp(BLACK, 1.);
+    paint.map(|c| {
+        let v = c * light;
+        let v = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+        (v * 255.).round().clamp(0., 255.) as u8
+    })
+}
+#[test]
+fn hues_find_the_paint_of_the_game() {
+    let of = |rgb: [u8; 3]| nearest(rgb.map(linear)).map(|(n, _)| n);
+    assert_eq!(of([193, 147, 45]), Some(GOLD.0)); // gold wire wheel
+    assert_eq!(of([140, 90, 40]), Some(GOLD.0)); // bronze
+    assert_eq!(of([190, 170, 135]), Some(TAN.0)); // champagne
+    assert_eq!(of([170, 20, 20]), Some(RED.0));
+    assert_eq!(of([30, 50, 160]), Some(BLUE.0));
+    for grey in [[186, 185, 185], [17, 17, 16], [0, 0, 0], [255, 255, 255], [40, 160, 50]] {
+        assert_eq!(of(grey), None, "{grey:?}");
+    }
+    assert!(RimColour::parse("purple").is_err());
+}
+#[test]
+fn a_choice_paints_the_rim_but_not_its_brakes() -> Result<()> {
+    let texture = |name: &str, rgb: [u8; 3]| Texture {
+        name: Some(name.into()),
+        width: 1,
+        height: 1,
+        dxgi_format: 28,
+        mips: vec![vec![rgb[0], rgb[1], rgb[2], 255]],
+        ..Default::default()
+    };
+    let textures = [texture("gold", [193, 147, 45]), texture("silver", [180; 3]), texture("brake_02", [120; 3]), texture("white_v", [255; 3])];
+    let material = |name: &str| {
+        let mut value = rageconv::value::Dict::new();
+        value.set("name", V::Str(name.into()));
+        Shader {
+            params: vec![rageconv::ir::ShaderParam {
+                name: Some("DiffuseSampler".into()),
+                kind: "texture".into(),
+                value: V::Dict(value),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    for (choice, expected) in [("original", [28, 11, 11, 11]), ("paintable", [241, 241, 11, 11]), ("red", [148, 148, 11, 11])] {
+        let mut shaders = ["gold", "silver", "brake_02", "white_v"].map(material);
+        recolour(&mut shaders, &textures, RimColour::parse(choice)?)?;
+        assert_eq!(shaders.each_ref().map(|s| RimPaint::of(s).number()), expected, "{choice}");
+    }
+    // Textures that only GTA V has, and a wheel without any bright part.
+    let mut shaders = ["vehicle_generic_smallspecmap", "dinghyblack"].map(material);
+    recolour(&mut shaders, &textures, RimColour::parse("red")?)?;
+    assert_eq!(shaders.each_ref().map(|s| RimPaint::of(s).number()), [148, 11]);
+    let mut shaders = ["dinghyblack", "brake_02"].map(material);
+    recolour(&mut shaders, &textures, RimColour::parse("red")?)?;
+    assert_eq!(shaders.each_ref().map(|s| RimPaint::of(s).number()), [148, 11]);
+    let shown = painted(&["gold", "white", "brake_02"].map(material), &textures, RimColour::parse("red")?)?;
+    assert!(matches!(shown[..], [Some((_, Some(_))), Some((_, None)), None]));
+    assert_eq!(tinted([255; 3], RED.1, 1.), [151, 74, 70]);
+    Ok(())
 }
 
 /// A finish map named after `label`: constant [metallic, roughness], and the brightness each grey level gets.

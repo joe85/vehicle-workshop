@@ -9,6 +9,9 @@ pub(super) const CUSTOM_WHEELS: bool = true;
 /// Optional per-car choice beside the import, so that it survives rebuilding and tuning.
 pub(super) const CHOICE: &str = "workshop-wheels.json";
 
+/// Optional GTA V mod shop wheel beside the import. It replaces the design of the car's own wheels at their size.
+pub(super) const ADDON: &str = "workshop-wheel.ydr";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Wheels {
@@ -471,6 +474,117 @@ fn set_rim_share(d: &mut Doc, name: &str) -> Result<()> {
     put(&mut d.blocks[i].1, off + 408, (whole_wheel::RIM_SHARE as f32).to_bits());
     Ok(())
 }
+/// The rims of a car's own wheels, front and rear.
+pub(super) fn rim_stems(name: &str) -> [String; 2] {
+    let stems = stems(name);
+    [stems[0].clone(), stems[REAR_RIM].clone()]
+}
+/// Adds the model record of a wheel part from its three drawings. The document stays as it was if a drawing is damaged.
+fn archetype(d: &mut Doc, graph: &Graph, reg: &[u8], path: &Path, stem: &str, hashes: &Value) -> Result<usize> {
+    let ids = ["_hi", "_mid", ""].map(|suffix| format!("{stem}{suffix}"));
+    let mut bounds = [f32::INFINITY; 6];
+    bounds[3..].fill(f32::NEG_INFINITY);
+    for id in &ids {
+        let file = format!("{id}.zdr");
+        let bytes = fs::read(path.join("addon").join(&file))?;
+        if bytes.len() < 92
+            || !bytes.starts_with(b"RSC8\xb1")
+            || hashes[&file] != digest(&bytes)
+        {
+            return Err(format!("Invalid wheel file {file}").into());
+        }
+        for (axis, x) in bounds.iter_mut().enumerate() {
+            let v = f32::from_bits(u(&bytes, 64 + axis * 4 + if axis >= 3 { 4 } else { 0 }));
+            *x = if axis < 3 { x.min(v) } else { x.max(v) }
+        }
+    }
+    let arch = graph.copy(d, reg)[0];
+    let lod = loc(q(&d.blocks[arch].1, 24)).0;
+    let names = loc(q(&d.blocks[lod].1, 16)).0;
+    for (i, id) in ids.iter().enumerate() {
+        set(&mut d.blocks[names].1, i * 8, h(id));
+    }
+    let row = &mut d.blocks[arch].1;
+    set(row, 8, h(stem));
+    for (axis, v) in bounds.into_iter().enumerate() {
+        put(
+            row,
+            80 + axis * 4 + if axis >= 3 { 4 } else { 0 },
+            v.to_bits(),
+        )
+    }
+    Ok(arch)
+}
+
+/// The numbers of all parts and components, from the records of the game and of the imported cars.
+fn part_numbers(d: &Doc, cat: &[u8]) -> HashSet<u32> {
+    const PART: u32 = 0xcaef606;
+    const PART_SIZE: usize = 72;
+    let numbers = |kind: u32, block: &[u8]| -> Vec<u32> {
+        let size = if kind == PART { PART_SIZE } else { block.len().max(1) };
+        block
+            .chunks_exact(size)
+            .flat_map(|row| [0, 8].into_iter().filter(|at| at + 4 <= row.len()).map(|at| u(row, at)))
+            .collect()
+    };
+    let mut taken: HashSet<u32> = d.blocks.iter().flat_map(|(kind, block)| numbers(*kind, block)).collect();
+    let table = (q(cat, 56) - 0x50000000) as usize;
+    for i in 0..u16at(cat, 76) {
+        let at = table + 16 * i;
+        let pos = (q(cat, at + 8) - 0x50000000) as usize;
+        if let Some(block) = cat.get(pos..pos + u(cat, at + 4) as usize) {
+            taken.extend(numbers(u(cat, at), block));
+        }
+    }
+    taken
+}
+
+/// Registers the rims that every car can wear, each for the front and for the rear slot. No car lists them, so they
+/// only show up where the Workshop menu puts them on. Returns the part of every rim.
+pub(super) fn link_shared(d: &mut Doc, vi: &Path, path: &Path) -> Result<Value> {
+    let manifest = rims::manifest(path);
+    let layouts: BTreeMap<String, [Graph; 2]> = serde_json::from_str(include_str!("wheel-layout.json"))?;
+    let reg = fs::read(vi.join("wheels/hash_a95e3468b8ac9fca.zmt"))?;
+    let cat = fs::read(vi.join("wheels/_common/wheels.zmt"))?;
+    // A search for the bare bytes would hit unrelated data by chance, so this only compares with real numbers.
+    let mut taken = part_numbers(d, &cat);
+    let mut free = |key: String| -> Result<u32> {
+        let id = j(&key);
+        if !taken.insert(id) {
+            return Err(format!("Wheel part conflict: {key}").into());
+        }
+        Ok(id)
+    };
+    let mut refs = vec![];
+    let mut parts = serde_json::Map::new();
+    for (stem, resource) in manifest["resources"].as_object().ok_or("No shared rims")? {
+        let template = resource["reference"].as_str().ok_or("No wheel reference")?;
+        let [a, b] = layouts.get(template).ok_or("Unrecognized wheel reference")?;
+        // The cars don't need the shared rims, so a damaged one is left out instead of stopping them all.
+        let Ok(arch) = archetype(d, a, &reg, path, stem, &manifest["hashes"]) else {
+            println!("workshop:Skipping damaged wheel {}", manifest["rims"][stem]["name"].as_str().unwrap_or(stem));
+            continue;
+        };
+        refs.push(arch as u64);
+        for (slot, name) in [(SLOTS[0], stem.clone()), (SLOTS[REAR_RIM], format!("{stem}_rear"))] {
+            let roots = b.copy(d, &cat);
+            let (part, comp) = (roots[0], roots[1]);
+            let component = free(format!("{name}_component"))?;
+            let id = free(name.clone())?;
+            let ids = loc(q(&d.blocks[part].1, 40)).0;
+            put(&mut d.blocks[part].1, 8, id);
+            put(&mut d.blocks[part].1, 12, slot);
+            put(&mut d.blocks[ids].1, 0, component);
+            put(&mut d.blocks[comp].1, 8, component);
+            bind_drawable(&mut d.blocks[comp].1, template, stem, false)?;
+            refs.extend([comp as u64, part as u64]);
+            parts.insert(name, json!(id));
+        }
+    }
+    d.root(&refs);
+    Ok(Value::Object(parts))
+}
+
 pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
     let manifest = read_json(&path.join("rvr-wheels.txt"))?;
     let native = match manifest.get("use_reference_drawables") {
@@ -524,36 +638,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         let [a, b] = layouts
             .get(&part_name)
             .ok_or("Unrecognized wheel reference")?;
-        let arch = a.copy(d, &reg)[0];
-        let lod = loc(q(&d.blocks[arch].1, 24)).0;
-        let hashes = loc(q(&d.blocks[lod].1, 16)).0;
-        let mut bounds = [f32::INFINITY; 6];
-        bounds[3..].fill(f32::NEG_INFINITY);
-        for (i, suffix) in ["_hi", "_mid", ""].iter().enumerate() {
-            let id = format!("{stem}{suffix}");
-            let file = format!("{id}.zdr");
-            let bytes = fs::read(path.join("addon").join(&file))?;
-            if bytes.len() < 92
-                || !bytes.starts_with(b"RSC8\xb1")
-                || manifest["hashes"][&file] != digest(&bytes)
-            {
-                return Err(format!("Invalid wheel file {file}").into());
-            }
-            for (axis, x) in bounds.iter_mut().enumerate() {
-                let v = f32::from_bits(u(&bytes, 64 + axis * 4 + if axis >= 3 { 4 } else { 0 }));
-                *x = if axis < 3 { x.min(v) } else { x.max(v) }
-            }
-            set(&mut d.blocks[hashes].1, i * 8, h(&id));
-        }
-        let row = &mut d.blocks[arch].1;
-        set(row, 8, h(stem));
-        for (axis, v) in bounds.into_iter().enumerate() {
-            put(
-                row,
-                80 + axis * 4 + if axis >= 3 { 4 } else { 0 },
-                v.to_bits(),
-            )
-        }
+        let arch = archetype(d, a, &reg, path, stem, &manifest["hashes"])?;
         let roots = b.copy(d, &cat);
         let (part, comp) = (roots[0], roots[1]);
         // The rear parts are copies of the front ones, moved to the rear slot.

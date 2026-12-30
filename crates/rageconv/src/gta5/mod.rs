@@ -10,7 +10,7 @@ pub mod reader;
 pub mod texture;
 
 use crate::container::rsc7::Rsc7;
-use crate::ir::{Fragment, Texture};
+use crate::ir::{Drawable, Fragment, Texture};
 use crate::pyobj::ToValue;
 use crate::value::{Dict, Obj, Value};
 use reader::{RResult, Res};
@@ -106,6 +106,8 @@ fn meta_dividers_keep_fields_and_do_not_reveal_commented_out_items() {
 
 pub const YFT_GEN9: u32 = 171;
 pub const YFT_LEGACY: u32 = 162;
+pub const YDR_GEN9: u32 = 159;
+pub const YDR_LEGACY: u32 = 165;
 pub const YTD_GEN9: u32 = 5;
 pub const YTD_LEGACY: u32 = 13;
 
@@ -216,6 +218,17 @@ pub fn read_yft_bytes(data: &[u8]) -> RResult<Gta5Fragment> {
         fragment: frag,
         warnings: ctx.warnings,
     })
+}
+
+/// Reads a loose drawable, such as a mod shop wheel.
+pub fn read_ydr(src: impl AsRef<Path>) -> RResult<Drawable> {
+    let rsc = load(src.as_ref())?;
+    if rsc.version != YDR_GEN9 && rsc.version != YDR_LEGACY {
+        return Err(format!("unsupported ydr version {}", rsc.version));
+    }
+    let res = Res::new(rsc.r#virtual.clone(), rsc.physical.clone());
+    let mut ctx = drawable::Ctx::new(res, rsc.version == YDR_GEN9);
+    drawable::read_drawable(&mut ctx, 0x5000_0000, false, None)
 }
 
 pub fn read_ytd(src: impl AsRef<Path>) -> RResult<Gta5TextureDictionary> {

@@ -553,28 +553,53 @@ fn uniform_pixel(t: &ir::Texture) -> Option<[u8; 4]> {
     rgba.chunks_exact(4).all(|p| p == pixel).then_some(pixel)
 }
 
+// Enhanced shaders can also contain a non-texture called DiffuseSampler.
+// Match the parameter type as well as the Legacy or Enhanced name.
+pub(crate) fn mesh_slot(s: &ir::Shader, key: &str) -> Option<usize> {
+    let enhanced = match key {
+        "DiffuseSampler" => "DiffuseTex",
+        "SpecSampler" => "SpecularTex",
+        "BumpSampler" => "BumpTex",
+        "DirtSampler" => "DirtTex",
+        _ => return None,
+    };
+    s.params.iter().position(|p| p.name.as_deref().is_some_and(|n| n == key || n == enhanced)
+        && p.value.get("name").and_then(|v| v.as_str()).is_some())
+}
+
+pub fn mesh_texture<'a>(s: &'a ir::Shader, key: &str) -> Option<&'a str> {
+    s.params[mesh_slot(s, key)?].value.get("name")?.as_str()
+}
+
+pub(crate) fn mesh_selector(s: &ir::Shader) -> Option<Vec<f64>> {
+    s.params.iter().find_map(|p| match p.name.as_deref()? {
+        "matDiffuseColor" | "DiffuseColor" => Some(p.value.as_nd()?.as_f64_vec()),
+        _ => None,
+    })
+}
+
 pub fn polished_hardware(s: &ir::Shader, assets: &HashMap<String, ir::Texture>) -> bool {
     if s.name.as_deref() != Some("vehicle_mesh") || s.draw_bucket != 0 { return false; }
-    let param = |key: &str| s.params.iter().find(|p| p.name.as_deref() == Some(key));
-    let name = |key: &str| param(key)?.value.get("name")?.as_str().map(str::to_lowercase);
+    let name = |key: &str| mesh_texture(s, key).map(str::to_lowercase);
     let pixel = |key| uniform_pixel(assets.get(&name(key)?)?);
-    if !param("matDiffuseColor").and_then(|p| p.value.as_nd())
-        .is_some_and(|v| v.as_f64_vec().starts_with(&[2., 5., 5.]))
+    if !mesh_selector(s).is_some_and(|v| v.starts_with(&[2., 5., 5.]))
         || name("SpecSampler").as_deref() != Some("vehicle_generic_smallspecmap")
         || assets.contains_key("vehicle_generic_smallspecmap")
     {
         return false;
     }
+    let shared_flat = name("BumpSampler").as_deref() == Some("blank_normal")
+        && !assets.contains_key("blank_normal");
     match pixel("DiffuseSampler") {
         // GTA V chrome can use a black base with the default car dirt and
         // shared specular map. Allow a flat normal quantized by BC compression.
         Some([0, 0, 0, 255]) =>
             name("DirtSampler").as_deref() == Some("vehicle_genericmud_car")
-                && matches!(pixel("BumpSampler"), Some([124..=132, 124..=132, 255, 255])),
+                && (shared_flat || matches!(pixel("BumpSampler"), Some([124..=132, 124..=132, 255, 255]))),
         // Neutral metal hardware with a disabled dirt mask.
         Some([r @ 64..=192, g, b, 255]) if r == g && g == b =>
             pixel("DirtSampler") == Some([0, 0, 0, 255])
-                && matches!(pixel("BumpSampler"), Some([126..=130, 126..=130, 255, 255])),
+                && (shared_flat || matches!(pixel("BumpSampler"), Some([126..=130, 126..=130, 255, 255]))),
         _ => false,
     }
 }
@@ -628,6 +653,22 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
     ring.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
     assets.insert("flat".into(), swatch([132, 125, 255, 255]));
     assert!(polished_hardware(&ring, &assets));
+    let mut shared = ring.clone();
+    shared.params[3] = sampler("BumpSampler", "blank_normal");
+    assert!(polished_hardware(&shared, &assets));
+    assets.insert("blank_normal".into(), swatch([40, 100, 255, 255]));
+    assert!(!polished_hardware(&shared, &assets));
+    assets.remove("blank_normal");
+    shared.params[3] = sampler("BumpSampler", "missing");
+    assert!(!polished_hardware(&shared, &assets));
+    shared.params[3] = sampler("BumpTex", "blank_normal");
+    shared.params[0] = sampler("DiffuseTex", "grey");
+    shared.params[1] = sampler("SpecularTex", "vehicle_generic_smallspecmap");
+    shared.params[2] = sampler("DirtTex", "vehicle_genericmud_car");
+    shared.params[4].name = Some("DiffuseColor".into());
+    assert!(polished_hardware(&shared, &assets));
+    shared.params[4].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.]));
+    assert!(!polished_hardware(&shared, &assets));
     assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
     assert!(!polished_hardware(&ring, &assets));
     assets.remove("vehicle_generic_smallspecmap");
@@ -665,11 +706,10 @@ pub(crate) fn shared_solid_trim<'a>(
     if shader.name.as_deref() != Some("vehicle_mesh") {
         return None;
     }
-    let param = |key: &str| shader.params.iter().find(|p| p.name.as_deref() == Some(key));
-    let sampler = |key: &str| param(key)?.value.get("name")?.as_str();
+    let sampler = |key: &str| mesh_texture(shader, key);
     let base = sampler("DiffuseSampler")?.to_ascii_lowercase();
     if crate::textures::solid::solid_colour(&base).is_none() || lookup(&base).is_some()
-        || !texture_driven(&param("matDiffuseColor")?.value.as_nd()?.as_f64_vec())
+        || !texture_driven(&mesh_selector(shader)?)
     {
         return None;
     }
@@ -1923,6 +1963,14 @@ pub(crate) fn translate_with_streams(
                     }
                 }
             }
+        }
+        // The chrome classifier consumes this swatch when choosing a native
+        // preset. The layered material has no direct specular texture slot.
+        if trim == Some(TrimFinish::Chrome) && mat.is_some() && p.kind() == 0
+            && pname.eq_ignore_ascii_case("SpecularTex") && act.source_value.as_str().is_some()
+        {
+            act.action = "chrome_preset".into();
+            act.target = None;
         }
         if act.action == "unsupported" {
             plan.unsupported.push(pname.clone());
