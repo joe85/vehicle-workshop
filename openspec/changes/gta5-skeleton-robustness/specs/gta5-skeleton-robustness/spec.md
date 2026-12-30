@@ -28,6 +28,16 @@ and writing the GTA VI skeleton.
 - **THEN** the written name contains only printable ASCII and validation no longer reports
   `string.nonprintable`
 
+### Requirement: Unnamed bones receive a deterministic name
+
+When a source bone has an empty name, the converter SHALL write `unnamed_<bone index>` so the GTA VI
+skeleton has a hashable name.
+
+#### Scenario: Empty bone name
+
+- **WHEN** a source `.yft` has a bone with no name (for example bone 45)
+- **THEN** conversion writes `unnamed_45` instead of failing with `bone 45 has no name`
+
 ### Requirement: Printable names are unchanged
 
 Names that are already printable SHALL remain byte-for-byte identical, preserving their hashes,

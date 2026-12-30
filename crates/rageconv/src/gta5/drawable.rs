@@ -26,6 +26,15 @@ fn printable_name(name: String) -> String {
         .collect()
 }
 
+fn bone_name(name: String, index: usize) -> String {
+    let name = printable_name(name);
+    if name.is_empty() {
+        format!("unnamed_{index}")
+    } else {
+        name
+    }
+}
+
 // ------------------------------------------------------------------------------------------------ specs
 
 spec!(
@@ -1077,10 +1086,11 @@ pub fn read_skeleton(ctx: &mut Ctx, ptr: u64) -> RResult<Skeleton> {
         let b = ctx
             .res
             .fields(bones_ptr + (i * bone_spec().size) as u64, bone_spec(), None)?;
-        let name = printable_name(
+        let name = bone_name(
             ctx.res
                 .string(b.u("name_ptr"), "bone name")?
                 .unwrap_or_default(),
+            i,
         );
         let mut ex = Dict::new();
         ex.set("raw", Value::Dict(b.clone()));
@@ -1830,5 +1840,8 @@ mod printable_name_tests {
         assert_eq!(printable_name("wheel_lf".into()), "wheel_lf");
         assert_eq!(printable_name("name\u{1}bad".into()), "name_bad");
         assert_eq!(printable_name("x\u{7f}y".into()), "x_y");
+        assert_eq!(bone_name(String::new(), 45), "unnamed_45");
+        assert_eq!(bone_name("\u{1}\u{2}".into(), 7), "__");
+        assert_eq!(bone_name("chassis".into(), 0), "chassis");
     }
 }

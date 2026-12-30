@@ -6,6 +6,7 @@
 - [x] 1.2 Add the parentless-shadowed fallback in `fold_shadowed_bones` and verify a unit test with two root `chassis` bones returns `Ok` and folds one.
 - [x] 1.3 Reparent children of a shadowed root to the surviving bone and verify a unit test that the child's parent is the survivor, not a negative index.
 - [x] 1.4 Choose the root-most duplicate when the tag-table survivor sits below another duplicate and verify a unit test that no cycle is produced.
+- [x] 1.5 Name empty source bones `unnamed_<index>` and verify the unit test covers an empty name and a printable name.
 
 ## 2. Verification
 
