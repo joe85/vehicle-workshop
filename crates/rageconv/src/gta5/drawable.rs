@@ -1832,7 +1832,7 @@ fn read_drawable_inner(
 
 #[cfg(test)]
 mod printable_name_tests {
-    use super::printable_name;
+    use super::{bone_name, printable_name};
 
     #[test]
     fn bone_names_become_printable() {
