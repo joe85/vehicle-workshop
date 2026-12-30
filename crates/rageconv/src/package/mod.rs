@@ -21,6 +21,11 @@ mod roof;
 mod vehicle;
 mod wheels;
 mod windows;
+
+pub fn source_model(dir: &std::path::Path) -> String {
+    install::source_model(dir)
+}
+
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
     n.children()
         .find(|c| c.has_tag_name(tag))
