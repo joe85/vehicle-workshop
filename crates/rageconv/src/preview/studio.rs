@@ -953,6 +953,7 @@ mod tests {
             color: [0.; 3],
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         }];
@@ -976,6 +977,7 @@ mod tests {
             color: [0.; 3],
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         }];

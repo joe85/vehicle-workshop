@@ -92,12 +92,14 @@ fn surface(
     let bump = detail && packed("BumpSampler", "bump")?;
     // The diffuse and specular samplers are independent. A missing
     // shared base colour must not turn a supplied finish matte.
-    let spec = (detail || (name == "vehicle_mesh" && m.gloss != 1.))
+    let spec = m.trim_metal.is_none() && (detail || (name == "vehicle_mesh" && m.gloss != 1.))
         && packed("SpecSampler", "spec")?;
     let metallic = m.body_atlas && packed("SpecSampler", "metal")?;
-    let matte = name == "vehicle_mesh" && m.gloss == 0. && !spec;
+    let matte = name == "vehicle_mesh" && m.gloss == 0. && !spec && m.trim_metal.is_none();
     let (metal, rough, coat) = if m.mirror {
         (1., 0.035, 0.)
+    } else if let Some(metal) = m.trim_metal {
+        (metal, 1. - m.gloss, 0.)
     } else if matte {
         (0., 0.95, 0.)
     } else if m.glass {
@@ -127,7 +129,7 @@ fn surface(
     } else {
         1.
     };
-    let color = xyz(if m.mirror {
+    let color = xyz(if m.mirror || m.trim_metal.is_some() {
         linear(m.color)
     } else if m.glass {
         [0.12, 0.15, 0.18]
@@ -982,6 +984,7 @@ mod tests {
             tire: false,
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         };
@@ -1009,6 +1012,39 @@ mod tests {
         surface(&mut xml, dir.path(), 0, &Material::side_mirror(), &s, false, &HashMap::new(), 0.).unwrap();
         let xml = String::from_utf8(xml).unwrap();
         assert!(xml.contains(r#"metallic="1" roughness="0.035" coat_weight="0" alpha="1""#));
+        assert!(!xml.contains("image_texture"));
+    }
+
+    #[test]
+    fn calibrated_trim_uses_one_finish_and_retains_colour() {
+        use rageconv::value::{Dict, NdArray, Value};
+        let sampler = |param: &str, name: &str| {
+            let mut fields = Dict::new();
+            fields.set("name", name);
+            ShaderParam { name: Some(param.into()), value: Value::Dict(fields), ..Default::default() }
+        };
+        let shader = Shader {
+            name: Some("vehicle_mesh".into()),
+            params: vec![
+                sampler("DiffuseSampler", "chrome"),
+                sampler("SpecSampler", "vehicle_generic_smallspecmap"),
+                sampler("BumpSampler", "blank_normal"),
+                ShaderParam { name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let tint = Texture { width: 4, height: 4, dxgi_format: 28,
+            mips: vec![[224, 32, 24, 255].repeat(16)], ..Default::default() };
+        let assets = HashMap::from([("chrome".into(), tint)]);
+        let m = material(&shader, &assets, &Default::default(), false, None, None);
+        assert_eq!(m.color, [255., 228., 228.]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut xml = Vec::new();
+        surface(&mut xml, dir.path(), 0, &m, &shader, false, &assets, 0.).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"metallic="1" roughness="0""#));
+        assert!(xml.contains(&xyz(linear(m.color))));
         assert!(!xml.contains("image_texture"));
     }
 

@@ -2070,14 +2070,21 @@ pub fn materials_and_geometry(
                     plan.approximations.push(format!("Blended {layer} over factory paint on UV{uv}"));
                 }
             }
-            if let Some(source) = source {
-                if plan.target.as_deref() == Some("standard_vehicle_alpha") && mapping::flake_lens(source, assets) {
-                    mat.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat lens normal", Some(0x89AE2DD8))?;
-                    plan.approximations.push("Flattened flake normal on translucent lens".into());
+            if let Some(mapping::TrimFinish::Calibrated(swatch)) = finish {
+                crate::materials::finish::bind_calibrated(
+                    &mut mat, &mut plan, namespace, assets, finishes, swatch, &mut extras,
+                )?;
+                white_modulation.insert(here);
+            } else {
+                if let Some(source) = source {
+                    if plan.target.as_deref() == Some("standard_vehicle_alpha") && mapping::flake_lens(source, assets) {
+                        mat.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat lens normal", Some(0x89AE2DD8))?;
+                        plan.approximations.push("Flattened flake normal on translucent lens".into());
+                    }
+                    crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
                 }
-                crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
+                crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
             }
-            crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
         }
         for t in mat.textures.iter_mut().flatten() {
             let key_none = t.get("key64").map(|v| v.is_none()).unwrap_or(true);

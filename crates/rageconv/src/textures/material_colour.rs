@@ -396,6 +396,43 @@ mod tests {
     }
 
     #[test]
+    fn calibrated_trim_keeps_source_bindings_intact_until_shader_selection() {
+        const SMALL_SPEC: &str = "vehicle_generic_smallspecmap";
+        let mesh = |base: &str| {
+            let mut s = shader(base, [2., 5., 5., 0.]);
+            s.name = Some("vehicle_mesh".into());
+            for (key, name) in [("SpecSampler", SMALL_SPEC), ("BumpSampler", "blank_normal"),
+                                ("DirtSampler", "vehicle_genericmud_car")] {
+                let mut p = shader(name, [1.; 4]).params.remove(0);
+                p.name = Some(key.into());
+                s.params.push(p);
+            }
+            s
+        };
+        let mut shaders = [mesh("grey"), mesh("red"), mesh("mirror"), mesh("black"),
+            mesh("grey"), mesh("grey"), mesh("graphic"), mesh("alpha"), mesh("missing")];
+        shaders[4].name = Some("vehicle_paint1".into());
+        shaders[5].params[1].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 2., 2.]));
+        shaders[1].params[2].name = Some("SpecularTex".into());
+        let mut graphic = flat([255; 4]);
+        graphic.mips[0][0] = 0;
+        let mut assets = HashMap::from([
+            ("grey", flat([115, 115, 115, 255])), ("red", flat([148, 0, 0, 255])),
+            ("mirror", flat([90, 93, 99, 255])), ("graphic", graphic), ("alpha", flat([128; 4])),
+        ]);
+        let original = shaders.clone();
+        for local in [false, true] {
+            if local { assets.insert(SMALL_SPEC, flat([5, 7, 9, 255])); }
+            assert!(draw_plain_meshes(&mut shaders, "car", |n| assets.get(n)).is_empty());
+            for (s, before) in shaders.iter().zip(&original) {
+                for sampler in ["DiffuseSampler", "SpecSampler"] {
+                    assert_eq!(mesh_texture(s, sampler), mesh_texture(before, sampler));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn carbon_finish_is_private_to_eligible_meshes_and_never_replaces_a_supplied_map() {
         let mesh = |base: &str, spec: &str| {
             let mut s = shader(base, [2., 5., 5., 0.]);

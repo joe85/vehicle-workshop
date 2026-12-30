@@ -19,6 +19,7 @@ struct Material {
     paint: bool,
     uses_livery_uv: bool,
     body_atlas: bool,
+    trim_metal: Option<f32>,
     pearl: Option<style::PearlFinish>,
     gloss: f32,
     tire: bool,
@@ -40,6 +41,7 @@ impl Material {
             paint: false,
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             tire: false,
             lit: false,
@@ -121,6 +123,14 @@ fn material_with(
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
     use rageconv::materials::mapping::{mesh_trim_finish, TrimFinish};
     let trim = mesh_trim_finish(s, lookup);
+    if let Some(TrimFinish::Calibrated(swatch)) = trim {
+        // Approximate the single-layer response in the studio. The packed
+        // finish was already converted, so do not sample V gloss again.
+        let mut m = Material::opaque_trim(swatch.diffuse.map(f32::from));
+        m.gloss = 1. - f32::from(swatch.finish[1]) / 255.;
+        m.trim_metal = Some(f32::from(swatch.finish[0]) / 255.);
+        return m;
+    }
     let chrome = trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
@@ -217,6 +227,7 @@ fn material_with(
         paint,
         uses_livery_uv,
         body_atlas: false,
+        trim_metal: None,
         pearl: None,
         gloss: if glass || chrome {
             1.
@@ -868,7 +879,7 @@ pub fn run(folder: &Path) -> Result<()> {
             if let Some(tx) = artwork.as_ref().filter(|_|rageconv::convert::plates::source(s).is_some()) {
                 return Material {
                     color: [255.;3], tex: Some((tx.width as usize, tx.height as usize, tx.mips[0].clone())),
-                    glass:false, mirror:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false,
+                    glass:false, mirror:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false, trim_metal:None,
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }

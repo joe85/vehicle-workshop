@@ -9,3 +9,4 @@ pub mod mirror_glass;
 pub mod names;
 pub mod registry;
 pub mod shadergroup;
+mod trim;

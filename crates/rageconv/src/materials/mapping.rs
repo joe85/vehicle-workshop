@@ -503,6 +503,7 @@ pub const TRIM_BLACK: [u8; 3] = [10; 3];
 pub enum TrimFinish {
     Textured,
     Chrome,
+    Calibrated(super::trim::TrimSwatch),
 }
 
 // Black can be the base of a mirror finish. Only infer it from a dedicated,
@@ -544,13 +545,35 @@ fn chrome_requires_a_dedicated_opaque_uniform_specular_swatch() {
     assert!(!chrome_swatch("polish", &map));
 }
 
+fn swatch_pixels(t: &ir::Texture) -> Option<Vec<u8>> {
+    if !(1..=64).contains(&t.width) || !(1..=64).contains(&t.height) || t.depth > 1 { return None; }
+    Some(crate::textures::decode::decode_rgba(t.mips.first()?, t.width as usize,
+        t.height as usize, t.dxgi_format).ok()?.data)
+}
+
 // Require actual uniform pixels, not a colour inferred from a filename.
 pub(super) fn uniform_pixel(t: &ir::Texture) -> Option<[u8; 4]> {
-    if !(1..=64).contains(&t.width) || !(1..=64).contains(&t.height) || t.depth > 1 { return None; }
-    let rgba = crate::textures::decode::decode_rgba(t.mips.first()?, t.width as usize,
-        t.height as usize, t.dxgi_format).ok()?.data;
+    let rgba = swatch_pixels(t)?;
     let pixel = *rgba.first_chunk::<4>()?;
     rgba.chunks_exact(4).all(|p| p == pixel).then_some(pixel)
+}
+
+// Some flat tangent normals alternate adjacent byte values around neutral.
+// Keep the existing allowance for uniform compression offsets, but only
+// tolerate a one-step spread per axis. Never relax diffuse or specular data.
+fn flat_trim_normal(t: &ir::Texture) -> bool {
+    let Some(rgba) = swatch_pixels(t) else { return false };
+    let mut lo = [255u8; 2];
+    let mut hi = [0u8; 2];
+    for pixel in rgba.chunks_exact(4) {
+        if !matches!(pixel, [124..=132, 124..=132, 255, 255]) { return false; }
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(pixel[axis]);
+            hi[axis] = hi[axis].max(pixel[axis]);
+            if hi[axis] - lo[axis] > 1 { return false; }
+        }
+    }
+    !rgba.is_empty()
 }
 
 // Enhanced shaders can also contain a non-texture called DiffuseSampler.
@@ -599,38 +622,38 @@ pub(crate) fn mesh_trim<'a>(
     let normal = sampler("BumpSampler");
     let shared_flat = normal.as_deref() == Some("blank_normal") && lookup("blank_normal").is_none();
 
-    if let Some(spec) = lookup(&spec_name) {
-        // Dedicated maps on shared colours retain their authored finish.
-        let finish = if shared()? == [0; 3] && (normal.is_none() || shared_flat) && chrome_swatch(&spec_name, spec) {
-            TrimFinish::Chrome
-        } else {
-            TrimFinish::Textured
-        };
-        return Some((base, finish));
+    let spec = lookup(&spec_name);
+    // Only use the measured single-layer response on the same surface type.
+    // A local texture always wins over a shared fallback, even if unreadable.
+    // Preserve the original mirror sampler for the geometry split.
+    if shader.draw_bucket == 0 && selector.starts_with(&[2., 5., 5.]) && base != "mirror" {
+        let flat = shared_flat || normal.as_deref().and_then(&lookup).is_some_and(flat_trim_normal);
+        if flat {
+            let rgb = match diffuse {
+                Some(tex) => uniform_pixel(tex).and_then(|p| match p {
+                    [r, g, b, 255] => Some([r, g, b]),
+                    _ => None,
+                }),
+                None => shared(),
+            };
+            let packed = match spec {
+                Some(tex) => uniform_pixel(tex).map(|[r, g, b, _]| [r, g, b]),
+                None if spec_name == "vehicle_generic_smallspecmap" => Some([255; 3]),
+                None => None,
+            };
+            if let (Some(rgb), Some(packed)) = (rgb, packed) {
+                return Some((base, TrimFinish::Calibrated(super::trim::translate(rgb, packed))));
+            }
+        }
     }
-
-    // Shared specular map: require the hardware selector, a flat normal and
-    // the matching dirt mask. Only the known shared black can stand in for
-    // an absent black swatch. Neutral metal still needs a supplied texture.
-    if shader.draw_bucket != 0 || !selector.starts_with(&[2., 5., 5.]) || spec_name != "vehicle_generic_smallspecmap" {
-        return None;
-    }
-    let color = match diffuse {
-        Some(tex) => uniform_pixel(tex)?,
-        None if shared()? == [0; 3] => [0, 0, 0, 255],
-        None => return None,
+    // Preserve the old fallback for meshes outside the measured setup.
+    let spec = spec?;
+    let finish = if shared()? == [0; 3] && (normal.is_none() || shared_flat) && chrome_swatch(&spec_name, spec) {
+        TrimFinish::Chrome
+    } else {
+        TrimFinish::Textured
     };
-    let pixel = |name: &str| uniform_pixel(lookup(name)?);
-    let flat = || normal.as_deref().and_then(pixel);
-    let dirt = sampler("DirtSampler")?;
-    let chrome = match color {
-        [0, 0, 0, 255] => dirt == "vehicle_genericmud_car"
-            && (shared_flat || matches!(flat(), Some([124..=132, 124..=132, 255, 255]))),
-        [r @ 64..=192, g, b, 255] if r == g && g == b => pixel(&dirt) == Some([0, 0, 0, 255])
-            && (shared_flat || matches!(flat(), Some([126..=130, 126..=130, 255, 255]))),
-        _ => false,
-    };
-    chrome.then_some((base, TrimFinish::Chrome))
+    Some((base, finish))
 }
 
 /// Shared by preview and conversion. Other solid colours get their own
@@ -640,7 +663,7 @@ pub fn mesh_trim_finish<'a>(
     lookup: impl Fn(&str) -> Option<&'a ir::Texture>,
 ) -> Option<TrimFinish> {
     let (base, finish) = mesh_trim(shader, lookup)?;
-    (finish == TrimFinish::Chrome || base == "black").then_some(finish)
+    (finish != TrimFinish::Textured || base == "black").then_some(finish)
 }
 
 // Some authors use a translucent badge as the lens and a flake normal
@@ -679,70 +702,111 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
         ir::ShaderParam { name: Some("matDiffuseColor".into()),
             value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])), ..Default::default() }
     ], ..Default::default() };
-    let chrome = |shader: &ir::Shader, assets: &HashMap<String, ir::Texture>| {
-        mesh_trim_finish(shader, |n| assets.get(n)) == Some(TrimFinish::Chrome)
+    let calibrated = |shader: &ir::Shader, assets: &HashMap<String, ir::Texture>| {
+        matches!(mesh_trim(shader, |n| assets.get(n)), Some((_, TrimFinish::Calibrated(_))))
     };
-    assert!(chrome(&mesh, &assets));
-    assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
-    assert!(!chrome(&mesh, &assets));
+    assert!(calibrated(&mesh, &assets));
+    // The Coronet supplies a BGRA normal with three encodings of flat.
+    let mut local = assets.clone();
+    let mut normal = swatch([255, 128, 128, 255]);
+    normal.dxgi_format = 87;
+    normal.mips[0][4..12].copy_from_slice(&[255, 128, 129, 255, 255, 129, 129, 255]);
+    local.insert("flat".into(), normal);
+    local.insert("grey".into(), swatch([8, 8, 8, 255]));
+    local.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
+    assert!(calibrated(&mesh, &local));
+    local.get_mut("flat").unwrap().mips[0][2] = 130;
+    assert!(!calibrated(&mesh, &local));
+    let mut no_dirt = mesh.clone();
+    no_dirt.params.remove(2);
+    assert!(calibrated(&no_dirt, &assets));
+    let mut grey_trim = mesh.clone();
+    grey_trim.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
+    grey_trim.params[3] = sampler("BumpSampler", "blank_normal");
+    assets.insert("grey".into(), swatch([115, 115, 115, 255]));
+    assert!(calibrated(&grey_trim, &assets));
+    assets.insert("vehicle_genericmud_car".into(), swatch([45, 80, 9, 128]));
+    assert!(calibrated(&grey_trim, &assets));
+    // A uniform BC3 block interpolated between two RGB565 endpoints.
+    let bc3 = ir::Texture {
+        width: 4, height: 4, dxgi_format: 77,
+        mips: vec![vec![255, 255, 0, 0, 0, 0, 0, 0, 0x55, 0xad, 0x20, 0, 0xaa, 0xaa, 0xaa, 0xaa]],
+        ..Default::default()
+    };
+    assert_eq!(uniform_pixel(&bc3), Some([115, 114, 115, 255]));
+    assets.insert("grey".into(), bc3);
+    assert!(calibrated(&grey_trim, &assets));
+    for colour in [[115, 114, 115, 255], [145, 0, 225, 255], [255, 6, 157, 255], [255; 4]] {
+        assets.insert("grey".into(), swatch(colour));
+        assert!(calibrated(&grey_trim, &assets));
+    }
+    assets.insert("grey".into(), swatch([255, 6, 157, 128]));
+    assert!(!calibrated(&grey_trim, &assets));
+    assets.insert("grey".into(), swatch([115, 115, 115, 255]));
+    assets.insert("vehicle_generic_smallspecmap".into(), swatch([115, 115, 115, 0]));
+    assert_eq!(mesh_trim_finish(&mesh, |n| assets.get(n)),
+        Some(TrimFinish::Calibrated(super::trim::translate([115; 3], [115; 3]))));
+    assets.get_mut("vehicle_generic_smallspecmap").unwrap().mips[0][0] = 0;
+    assert!(!calibrated(&mesh, &assets));
     assets.remove("vehicle_generic_smallspecmap");
     assets.get_mut("grey").unwrap().mips[0][0] = 0;
-    assert!(!chrome(&mesh, &assets));
+    assert!(!calibrated(&mesh, &assets));
     assets.insert("grey".into(), swatch([0, 0, 0, 255]));
-    assert!(!chrome(&mesh, &assets));
+    assert!(calibrated(&mesh, &assets));
+    assert!(calibrated(&no_dirt, &assets));
 
     let mut ring = mesh;
     ring.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
     assets.insert("flat".into(), swatch([132, 125, 255, 255]));
-    assert!(chrome(&ring, &assets));
+    assert!(calibrated(&ring, &assets));
     let mut shared = ring.clone();
     shared.params[3] = sampler("BumpSampler", "blank_normal");
-    assert!(chrome(&shared, &assets));
+    assert!(calibrated(&shared, &assets));
     let mut black = shared.clone();
     black.params[0] = sampler("DiffuseSampler", "Black");
-    assert!(chrome(&black, &assets));
+    assert!(calibrated(&black, &assets));
     assets.insert("black".into(), swatch([0, 0, 0, 255]));
-    assert!(chrome(&black, &assets));
+    assert!(calibrated(&black, &assets));
     assets.get_mut("black").unwrap().mips[0][0] = 42;
-    assert!(!chrome(&black, &assets));
+    assert!(!calibrated(&black, &assets));
     assets.insert("black".into(), ir::Texture::default());
-    assert!(!chrome(&black, &assets));
+    assert!(!calibrated(&black, &assets));
     assets.remove("black");
     black.params[0] = sampler("DiffuseSampler", "missing_black");
-    assert!(!chrome(&black, &assets));
+    assert!(!calibrated(&black, &assets));
     black.params[0] = sampler("DiffuseTex", "black");
-    assert!(chrome(&black, &assets));
+    assert!(calibrated(&black, &assets));
     black.draw_bucket = 1;
-    assert!(!chrome(&black, &assets));
+    assert!(!calibrated(&black, &assets));
     black.draw_bucket = 0;
     black.params[2] = sampler("DirtSampler", "vehicle_generic_burnt_out");
-    assert!(!chrome(&black, &assets));
+    assert!(calibrated(&black, &assets));
     black.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
     assets.insert("blank_normal".into(), swatch([40, 100, 255, 255]));
-    assert!(!chrome(&black, &assets));
-    assert!(!chrome(&shared, &assets));
+    assert!(!calibrated(&black, &assets));
+    assert!(!calibrated(&shared, &assets));
     assets.remove("blank_normal");
     shared.params[3] = sampler("BumpSampler", "missing");
-    assert!(!chrome(&shared, &assets));
+    assert!(!calibrated(&shared, &assets));
     shared.params[3] = sampler("BumpTex", "blank_normal");
     shared.params[0] = sampler("DiffuseTex", "grey");
     shared.params[1] = sampler("SpecularTex", "vehicle_generic_smallspecmap");
     shared.params[2] = sampler("DirtTex", "vehicle_genericmud_car");
     shared.params[4].name = Some("DiffuseColor".into());
-    assert!(chrome(&shared, &assets));
+    assert!(calibrated(&shared, &assets));
     shared.params[4].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.]));
-    assert!(!chrome(&shared, &assets));
+    assert!(!calibrated(&shared, &assets));
     assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
-    assert!(!chrome(&ring, &assets));
+    assert!(calibrated(&ring, &assets));
     assets.remove("vehicle_generic_smallspecmap");
     ring.params[1] = sampler("SpecSampler", "mesh_spec");
-    assert!(!chrome(&ring, &assets));
+    assert!(!calibrated(&ring, &assets));
     ring.params[1] = sampler("SpecSampler", "vehicle_generic_smallspecmap");
     assets.get_mut("flat").unwrap().mips[0][0] = 128;
-    assert!(!chrome(&ring, &assets));
+    assert!(!calibrated(&ring, &assets));
     assets.insert("flat".into(), swatch([128, 128, 255, 255]));
     assets.get_mut("grey").unwrap().mips[0][0] = 1;
-    assert!(!chrome(&ring, &assets));
+    assert!(!calibrated(&ring, &assets));
 
     let lens = ir::Shader { name: Some("vehicle_badges".into()), params: vec![
         sampler("DiffuseSampler", "glass"), sampler("BumpSampler", "paint_flake")
@@ -1560,7 +1624,11 @@ pub(crate) fn translate_with_streams(
         );
     }
     let mut inferred = false;
-    if trim == Some(TrimFinish::Chrome) {
+    if matches!(trim, Some(TrimFinish::Calibrated(_))) {
+        target = Some("standard_vehicle".into());
+        rule = ShaderRule::simple("", Some("standard_vehicle"), Some(3), "HY",
+            "flat trim with calibrated diffuse and finish");
+    } else if trim == Some(TrimFinish::Chrome) {
         // The native chrome preset uses the exterior panel palette at every LOD.
         let panel = if lowest_detail { "standard_vehicle_2lyr_lod" } else { "standard_vehicle_2lyr" };
         target = Some(panel.into());
