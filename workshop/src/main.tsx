@@ -907,7 +907,7 @@ function Workshop(){
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label={t("common.dismiss")}><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
   const labOpen=tuning==="open"
-  const canTune=selected?.sourceReady&&data?.packaging&&(!selected.dimensions||selected.hasMods)
+  const canTune=selected?.sourceReady&&data?.packaging
   const tabs=canTune&&<div className="vehicleTabs" role="group" aria-label={t("vehicle.tabsLabel")}>
     <button aria-pressed={!labOpen} disabled={!!busy} onClick={()=>{if(labOpen)setTuning("hidden")}}><CarFront size={17}/>{t("vehicle.overview")}</button>
     <button aria-pressed={labOpen} disabled={!!busy||selected.build?.status==="newer"||(selected.installed&&!data.online)}
