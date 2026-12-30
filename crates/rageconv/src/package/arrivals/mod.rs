@@ -8,7 +8,7 @@ use install::{dir, plain};
 use props::Templates;
 use shapes::*;
 
-const VERSION: &str = "arrivals-1";
+const VERSION: &str = "arrivals-2";
 const SHARED: [&str; 4] = [
     "vw_forked_lightning",
     "vw_strike_embers",
@@ -155,7 +155,22 @@ pub(super) fn sync(root: &Path, archive: &Path) -> Result<()> {
                 if digest(&data) != *hash {
                     return Err(format!("Modified vehicle {}", input.display()).into());
                 }
-                match surface::layers(&data, *aircraft) {
+                let sampled = match surface::layers(&data, *aircraft) {
+                    Ok(meshes) => Ok(meshes),
+                    Err(error) => {
+                        // Sparse base LODs (a small shell against a large _hi) can
+                        // miss the surface sampler; retry the high detail once.
+                        let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                        let hi = input.with_file_name(format!("{stem}_hi.zft"));
+                        if hi.is_file() {
+                            plain(&hi)?;
+                            surface::layers(&fs::read(&hi)?, *aircraft).map_err(|_| error)
+                        } else {
+                            Err(error)
+                        }
+                    }
+                };
+                match sampled {
                     Ok(m) => m.into_iter().collect(),
                     Err(e) => {
                         // Generic shafts still work for nonstandard or older vehicle formats.
