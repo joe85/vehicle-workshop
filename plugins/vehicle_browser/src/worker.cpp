@@ -43,6 +43,12 @@ void Worker::save(Models favorites) {
     ready_.notify_one();
 }
 
+void Worker::save(RimChoices worn) {
+    std::lock_guard lock(mutex_);
+    saveRims_ = std::move(worn);
+    ready_.notify_one();
+}
+
 bool Worker::saveFailed() {
     std::lock_guard lock(mutex_);
     return saveFailed_;
@@ -128,7 +134,7 @@ void Worker::run() {
     bool triedAudio=false;
     for (;;) {
         std::unique_lock lock(mutex_);
-        ready_.wait(lock, [this]{ return stop_ || pending_ || save_ || listener_ || cue_!=Cue::Silent; });
+        ready_.wait(lock, [this]{ return stop_ || pending_ || save_ || saveRims_ || listener_ || cue_!=Cue::Silent; });
         if (!stop_ && (listener_ || cue_!=Cue::Silent)) {
             const auto listener=std::exchange(listener_,{});
             const auto start=std::exchange(start_,{});
@@ -157,6 +163,13 @@ void Worker::run() {
             try { saved = saveFavorites(sources_, favorites); } catch (...) {}
             lock.lock();
             saveFailed_ = !saved;
+            continue;
+        }
+        if (saveRims_) {
+            const auto worn = std::move(*saveRims_);
+            saveRims_.reset();
+            lock.unlock();
+            try { saveRims(sources_, worn); } catch (...) {}
             continue;
         }
         if (stop_) break;

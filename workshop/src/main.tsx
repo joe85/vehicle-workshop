@@ -4,7 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core"
 import pictureNotices from "../src-tauri/vendor/vise/PREVIEW_NOTICES.md?raw"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import { Camera, CarFront, CheckCheck, ChevronRight, Clock3, FolderOpen, LayoutGrid, Library, ListOrdered, LoaderCircle, Package, Pencil, RefreshCw, RotateCcw, Search, Settings, Trash2, Upload, Wrench, X } from "lucide-react"
-import { Check, Download, ListChecks, SlidersHorizontal } from "lucide-react"
+import { Check, Disc3, Download, ListChecks, SlidersHorizontal } from "lucide-react"
 import { PreviewRevision } from "./previewRevision"
 import { VehicleQueue, type VehicleJob } from "./vehicleQueue"
 import { TuneCar, type Changes } from "./TuneCar"
@@ -13,6 +13,7 @@ import { supportedLanguages, type SupportedLanguage } from "./i18n"
 import { Stock, stockCategories, stockCategoryLabel } from "./Stock"
 import { Updates, ViseUpdates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
+import { Wheels } from "./Wheels"
 import { RebuildAll } from "./RebuildAll"
 import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
@@ -22,7 +23,7 @@ type Vehicle = {name:string; imported_at:number; installed_at?:number; files:str
 type PluginState = "missing"|"installed"|"different"
 type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
 type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
-type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Stock Vehicles"|"Settings"|"Queue"
+type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Wheels"|"Stock Vehicles"|"Settings"|"Queue"
 type VehicleList = "imports"|"installed"|"all"
 type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
 const defaultTitle = (car:Vehicle) => car.name.replace(/_gta5$/i,"").replaceAll("_"," ").toUpperCase()
@@ -369,6 +370,8 @@ function Workshop(){
   }
   const [query,setQuery]=useState("")
   const [drag,setDrag]=useState(false)
+  // The Wheels page takes dropped files while it is open.
+  const wheelDrop=useRef<((paths:string[])=>void)|null>(null)
   const [busy,setBusy]=useState("")
   const [choice,setChoice]=useState<ArchiveChoice>()
   const [error,setError]=useState("")
@@ -785,7 +788,7 @@ function Workshop(){
       if(welcome.current?.open||saveWarning.current?.open||document.querySelector(".updateDialog[open],.aboutDialog[open],.batchDialog[open]"))return
       setDrag(payload.type==="enter"||payload.type==="over")
       if(payload.type==="drop"){
-        if(payload.paths.length>=1)load(payload.paths)
+        if(payload.paths.length>=1)(wheelDrop.current??load)(payload.paths)
       }
     })
     return ()=>{
@@ -811,6 +814,7 @@ function Workshop(){
     ["Import vehicle",t("nav.importVehicle"),Upload],
     ["All Vehicles",t("nav.allVehicles"),LayoutGrid],
     ["Installed vehicles",t("nav.installedVehicles"),CarFront],
+    ["Wheels",t("nav.wheels"),Disc3],
     ["Stock Vehicles",t("nav.stockVehicles"),Library],
     ["Settings",t("nav.settings"),Settings],
   ] as const
@@ -968,7 +972,8 @@ function Workshop(){
         <p>{t("queue.emptyDescription")}</p>
         <button className="outline" onClick={()=>navigate("Import vehicle")}><Upload size={17}/>{t("nav.importVehicle")}</button>
       </article>}
-    </section>:page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
+    </section>:page==="Wheels"?<Wheels root={data?.online&&data.packaging?data.root:undefined} busy={exclusive||queue.length>0} run={run} done={setSuccess} drop={wheelDrop}/>
+    :page==="Stock Vehicles"?<Stock category={category} setCategory={filterStock} motion={motion} expand={expandCard}/>:page==="Settings"?<>
       <h2>{t("settings.title")}</h2>
       <Updates updates={updates} busy={exclusive} queued={queue.length>0} run={run}/>
       <LanguageOptions/>
@@ -1246,7 +1251,7 @@ function Workshop(){
       </footer>
     </article>
   </dialog>
-  {drag&&<div className="overlay"><Upload size={60}/>{t("import.dropPrompt")}</div>}
+  {drag&&<div className="overlay"><Upload size={60}/>{t(page==="Wheels"?"wheels.dropPrompt":"import.dropPrompt")}</div>}
   </>
 }
 

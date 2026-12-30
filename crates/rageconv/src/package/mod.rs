@@ -143,6 +143,9 @@ pub fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
     }
+    if args.first().is_some_and(|s| s == "rims") {
+        return rims::run(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "isolate-identity") {
         return identity::run(&args[1..]);
     }
@@ -277,4 +280,5 @@ mod tests {
 }
 mod assemblies;
 mod rim_paint;
+mod rims;
 mod whole_wheel;

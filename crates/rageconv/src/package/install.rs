@@ -8,7 +8,7 @@ use identifier::Identifier;
 #[path = "../../../../shared/vehicle_limit.rs"]
 pub(super) mod vehicle_limit;
 
-type Fleet = BTreeMap<String, String>;
+pub(super) type Fleet = BTreeMap<String, String>;
 const INSTALLED: &str = "rvr-installed.txt";
 
 // A parked package keeps its old directory creation time on reinstall. Publish
@@ -161,7 +161,7 @@ fn has_convertible_roof(ini: &str) -> bool {
         .filter_map(|l| l.split_once('='))
         .any(|(k, v)| k.trim() == "roof" && v.trim() == "convertible")
 }
-fn snapshot(
+pub(super) fn snapshot(
     root: &Path,
     generated: &Path,
     catalog: &Path,
@@ -228,6 +228,7 @@ fn generate(
     models: &Fleet,
     dirs: &BTreeMap<String, PathBuf>,
     layouts: &BTreeMap<String, Layout>,
+    rims: Option<&Path>,
 ) -> Result<()> {
     println!("workshop:Registering {} vehicles", models.len());
     let mut d = Doc::stock(fs::read(vi.join(MASTER))?)?;
@@ -395,6 +396,9 @@ fn generate(
         if wheels::CUSTOM_WHEELS && p.join("rvr-wheels.txt").exists() {
             report["records"][n]["custom_wheels"] = wheels::link(&mut d, vi, p, n)?;
         }
+    }
+    if let Some(rims) = rims {
+        report["shared_rims"] = wheels::link_shared(&mut d, vi, rims)?;
     }
     for class in ["rhino", "maverick"] {
         for (n, t) in models {
@@ -577,6 +581,11 @@ fn stamp_with(
             plain(&p)?;
             files.push(p)
         }
+    }
+    let addon_wheel = src.join(wheels::ADDON);
+    if addon_wheel.try_exists()? {
+        plain(&addon_wheel)?;
+        files.push(addon_wheel);
     }
     if src.file_name().is_some_and(|s| s.eq_ignore_ascii_case("dmc12")) {
         let kit = src.join("bttf-kit");
@@ -1102,6 +1111,33 @@ pub fn change(
         dirs.remove(name);
         moves.push((active, if delete { stage.join("deleted") } else { saved }))
     }
+    let shared = stream.join(rims::FOLDER);
+    let shared = shared.is_dir().then_some(shared.as_path());
+    commit(vi, root, stage, layouts, &before, &models, &dirs, name, shared, moves)?;
+    // The car is installed at this point, so a problem with the rims list must not report a failure.
+    if let Err(e) = rims::write_menu(stream, library, &models) {
+        println!("workshop:The rims menu was not updated: {e}");
+    }
+    Ok(())
+}
+
+/// Registers the vehicles and rims again and publishes that together with the moves of a change.
+pub(super) fn commit(
+    vi: &Path,
+    root: &Path,
+    stage: &Path,
+    layouts: &BTreeMap<String, Layout>,
+    before: &(Fleet, Value),
+    models: &Fleet,
+    dirs: &BTreeMap<String, PathBuf>,
+    name: &str,
+    rims: Option<&Path>,
+    mut moves: Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let stream = root.parent().ok_or("Missing stream folder")?;
+    let mods = stream.parent().ok_or("Missing mods folder")?;
+    let generated = stream.join("rvr_generated");
+    let catalog = mods.join("platform/data").join(CATALOG);
     if before.1.get("vtol").is_none()
         && catalog.exists()
         && models
@@ -1111,9 +1147,9 @@ pub fn change(
         return Err("An existing handling catalog is not managed by Workshop".into());
     }
     if !models.is_empty() {
-        generate(vi, stage, &models, &dirs, layouts)?;
+        generate(vi, stage, models, dirs, layouts, rims)?;
     }
-    if snapshot(root, &generated, &catalog, layouts)? != before {
+    if snapshot(root, &generated, &catalog, layouts)? != *before {
         return Err("VISE files changed during conversion".into());
     }
     dir(&generated)?;
@@ -1159,7 +1195,7 @@ pub fn change(
         }
     }
     println!("workshop:Publishing verified files");
-    vehicle_limit::check_install(mods, before.0.len(), usize::from(install))?;
+    vehicle_limit::check_install(mods, before.0.len(), models.len().saturating_sub(before.0.len()))?;
     publish(&moves)
 }
 #[cfg(test)]
@@ -1401,7 +1437,7 @@ mod tests {
         let (names, info) = snapshot(&root, &old, &catalog, &layouts)?;
         let dirs = names.keys().map(|n| (n.clone(), root.join(n))).collect();
         let tmp = tempfile::tempdir()?;
-        generate(&vi, tmp.path(), &names, &dirs, &layouts)?;
+        generate(&vi, tmp.path(), &names, &dirs, &layouts, None)?;
         let rebuilt = read_json(&tmp.path().join(REPORT))?;
         assert_eq!(rebuilt["vtol"]["sha256"], info["vtol"]["sha256"]);
         assert_eq!(rebuilt["sha256"], info["sha256"]);

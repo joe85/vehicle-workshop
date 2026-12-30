@@ -73,6 +73,17 @@ Close the game, then choose **Settings → Open setup** in Workshop. Select **In
    Watch the **Spawn** line for progress. **Spawning** means VISE accepted the request. With **Spawn inside** enabled, **Entered** confirms you are in the seat. If entry times out, check for the vehicle before spawning another one.
 6. **Close gallery** hides the preview for this visit. Back and closing VISE also dismiss it. **Refresh vehicles** rescans after installs, removals or render changes and keeps the selected ID if still installed.
 
+### Rims
+
+Two more rows appear once wheels from Workshop's **Wheels** page are installed. They are only in the trainer menu, not on the pause page.
+
+- **Rims** shows what the car you drive is wearing, or why it can't wear these rims. Only Workshop cars with their own rims can.
+- The row below it browses the installed rims with Left/Right and shows their picture in the preview panel. Select puts them on. The first choice is the car's original rims.
+
+The plugin checks 1.5 seconds later that the game took the rims, and tries once more if it did not. It then saves the choice for that car model in `%LOCALAPPDATA%\local.rageconv.workshop\garage-rims.txt` and puts the rims on again the next time you get in one. Rims from the game's own mod shop stay on when you get back in the same car.
+
+The list comes from `mods\stream\workshop-rims\rvr-rims-menu.json`, which Workshop writes whenever wheels or cars change. Another script that also puts rims on can undo the choice.
+
 To uninstall, exit the game and remove only `<runner>\plugins\workshop-browser.asi`. Close the gallery before hot reload. The SDK lends the drawing table only during a HUD callback, so the next frame releases the canvas on close. If frames stop while the gallery is open, final canvas cleanup belongs to the host overlay. Shutdown unregisters the menu and callbacks and joins the worker.
 
 ## Build and test

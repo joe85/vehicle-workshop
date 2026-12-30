@@ -274,6 +274,15 @@ pub(super) fn vehicle_plugins(dir: &Path, root: &Path, vehicle: Option<&str>) ->
     (!messages.is_empty()).then(|| messages.join("\n"))
 }
 
+// Wheels need the menu but do not change the vehicles, so the arrival effects stay as they are.
+pub(super) fn update_menu(dir: &Path, root: &Path) -> Result<()> {
+    let Some(folder) = runner(dir).filter(|p| launcher::vehicles(p).ok().as_deref() == Some(root)) else {
+        return Ok(());
+    };
+    launcher::ensure_game_closed().map_err(err)?;
+    copy_plugin(&Plugin::Browser.source()?, &folder, Plugin::Browser, true)
+}
+
 // This marker is only emitted for packages with both flight modes. The shared
 // handling catalog can also contain ordinary cars, so its presence isn't enough.
 pub(super) fn flight_plugin(dir: &Path, root: &Path, vehicle: Option<&str>) -> Option<String> {
