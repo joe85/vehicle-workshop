@@ -115,11 +115,6 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         }
         expected.push(format!("va_{name}.zcd"));
     }
-    let hydraulics = raw
-        .lines()
-        .take_while(|l| l.trim() != "[files]")
-        .filter_map(|l| l.split_once('='))
-        .any(|(k, v)| k.trim() == "hydraulics" && v.trim() == "true");
     for line in raw
         .lines()
         .skip_while(|l| l.trim() != "[files]")
@@ -846,9 +841,6 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
-    if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
-        fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
-    }
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;

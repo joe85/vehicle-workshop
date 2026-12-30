@@ -52,14 +52,21 @@ pub(super) fn ai_path(vi: &Path, t: &str) -> PathBuf {
     ))
 }
 
-pub fn create(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Other,
+    Car,
+    HydraulicCar,
+}
+
+pub(super) fn create(
     vi: &Path,
     source: &Path,
     folder: &Path,
     t: &str,
     name: &str,
     id: &str,
-    car: bool,
+    kind: Kind,
     tune: &Tune,
 ) -> Result<Option<Vec<u8>>> {
     let ai = ai_path(vi, t);
@@ -70,9 +77,8 @@ pub fn create(
         return Ok(None);
     }
     let base = name.strip_suffix("_gta5").unwrap_or(name);
-    let mut ground = tuning::profile(source, base, id, car)?.values;
-    if car && super::hydraulics::detect(source, base)? {
-        ground.extend(tuning::suspension_profile(source, base, id)?);
+    let mut ground = tuning::profile(source, base, id, kind)?.values;
+    if kind == Kind::HydraulicCar {
         ground.insert("__hydraulics".into(), 1.0);
     }
     tuning::validate(tune)?;
@@ -553,7 +559,7 @@ mod tests {
                     r#"<Item><handlingName>TEST</handlingName><fDriveBiasFront value="{bias}"/></Item>"#
                 ),
             )?;
-            let created = create(&vi, dir, dir, donor, name, "test", true, &Tune::new())?;
+            let created = create(&vi, dir, dir, donor, name, "test", Kind::Car, &Tune::new())?;
             if !(0.0..=1.0).contains(&bias) {
                 assert!(created.is_none());
                 continue;

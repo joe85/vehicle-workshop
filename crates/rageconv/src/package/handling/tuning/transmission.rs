@@ -127,7 +127,7 @@ mod tests {
         let settings = tune(&[-3.4, 3.4, 1.44, 1.1, 0.86, 0.69]);
         fs::write(dir.join(FILE), serde_json::to_vec(&settings)?)?;
         let saved = load(dir)?.values;
-        assert!(create(&vi, dir, dir, donor, name, "", true, &saved)?.is_some());
+        assert!(create(&vi, dir, dir, donor, name, "", Kind::Car, &saved)?.is_some());
         let models = BTreeMap::from([
             (name.to_owned(), donor.to_owned()),
             (other.to_owned(), donor.to_owned()),

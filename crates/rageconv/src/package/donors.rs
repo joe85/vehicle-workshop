@@ -85,7 +85,7 @@ mod tests {
         }
         let tmp = tempfile::tempdir()?;
         let tune = BTreeMap::from([("fMass".to_owned(), 1450.)]);
-        let ai = handling::create(vi, tmp.path(), tmp.path(), t, name, "", true, &tune)?
+        let ai = handling::create(vi, tmp.path(), tmp.path(), t, name, "", handling::Kind::Car, &tune)?
             .ok_or("No AI data")?;
         handling::verify_ai(&ai[16..], name)?;
         let ground = read_json(&tmp.path().join(handling::GROUND))?;
