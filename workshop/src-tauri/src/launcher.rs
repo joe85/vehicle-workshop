@@ -15,9 +15,11 @@ mod vehicle_labels;
 #[path = "../../../shared/vehicle_scripts.rs"]
 mod vehicle_scripts;
 use vehicle_scripts::popups;
+use vehicle_scripts::hydraulics;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
-const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, "darner.exe"];
+pub const BOGDY_EXE: &str = "victory-amd.exe";
+const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, BOGDY_EXE, "darner.exe"];
 const LARP_RUNNERS: &[&str] = &["larp.exe", "larp-znver5.exe"];
 // Coroq was called Kelvaroq. Both load VISE as a script hook from a folder of its own.
 const COROQ_RUNNERS: &[&str] = &["coroq-engine.exe", "kelvaroq-engine.exe"];
@@ -56,6 +58,9 @@ pub(super) fn runner_folder(folder: &Path) -> Option<PathBuf> {
     if !folder.is_absolute() {
         return None;
     }
+    if folder.join("VIctory-Bogdy-Launcher.exe").is_file() && !has_runner(folder) {
+        return bogdy_runner(folder).ok();
+    }
     if folder.join("larp-launcher.exe").is_file() {
         let bin = folder.join("bin");
         if LARP_RUNNERS.iter().any(|exe| bin.join(exe).is_file()) {
@@ -91,23 +96,34 @@ pub fn detect() -> io::Result<PathBuf> {
     resolve(&config, local.as_deref())
 }
 
-fn suspect_runner(home: &Path) -> io::Result<PathBuf> {
-    let doc = json(&home.join("launcher/config.json"))?;
+fn victory_runner(config: &Path, versions: &Path, exe: &str) -> io::Result<PathBuf> {
+    let doc = json(config)?;
     let tag = doc["selected"]
         .as_str()
+        .map(str::trim)
         .filter(|s| {
-            s.starts_with('v')
+            !s.is_empty()
+                && (s.starts_with('v') || exe == BOGDY_EXE)
+                && !s.starts_with('.')
+                && !s.ends_with('.')
                 && s.len() <= 64
                 && !s.contains("..")
                 && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
         })
-        .ok_or_else(|| invalid("Select a version in the VIctory Suspect launcher."))?;
-    let runner = home.join("versions").join(tag);
-    if !runner.is_absolute() || !runner.join(SUSPECT_EXE).is_file() {
-        return Err(invalid("VIctory Suspect runner missing."));
+        .ok_or_else(|| invalid("Select a version in the VIctory launcher."))?;
+    let runner = versions.join(tag);
+    plain(versions)?;
+    plain(&runner)?;
+    if !runner.is_absolute() || !runner.join(exe).is_file() {
+        return Err(invalid("Selected VIctory runner missing."));
     }
     Ok(runner)
+}
+
+fn bogdy_runner(launcher: &Path) -> io::Result<PathBuf> {
+    plain(launcher)?;
+    victory_runner(&launcher.join("config.json"), &launcher.join("versions"), BOGDY_EXE)
 }
 
 fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
@@ -120,7 +136,12 @@ fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
     // Never switch an existing VODKA installation to another runner on a config error.
     if !config.try_exists()? {
         let local = local.ok_or_else(|| invalid("Missing LOCALAPPDATA"))?;
-        return suspect_runner(&local.join("VIctorySuspect"));
+        let suspect = local.join("VIctorySuspect");
+        let config = suspect.join("launcher/config.json");
+        if config.try_exists()? {
+            return victory_runner(&config, &suspect.join("versions"), SUSPECT_EXE);
+        }
+        return bogdy_runner(&local.join("VIctoryBogdy/launcher"));
     }
     let doc = json(config)?;
     let exe = PathBuf::from(
@@ -134,6 +155,13 @@ fn resolve(config: &Path, local: Option<&Path>) -> io::Result<PathBuf> {
     let runner = exe.parent().ok_or_else(|| invalid("Invalid runner path"))?;
     if exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("larp-launcher.exe")) {
         return runner_folder(runner).ok_or_else(|| invalid("LarpMoreBetter runtime missing."));
+    }
+    if exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("VIctory-Bogdy-Launcher.exe")) {
+        if runner.join("config.json").try_exists()? {
+            return bogdy_runner(runner);
+        }
+        let local = local.ok_or_else(|| invalid("Missing LOCALAPPDATA"))?;
+        return bogdy_runner(&local.join("VIctoryBogdy/launcher"));
     }
     Ok(runner.to_owned())
 }
@@ -272,6 +300,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         check(&tmp.join(HANDLING), &info["vtol"]["sha256"])?;
     }
     let mut popup_models = Vec::new();
+    let mut hydraulics_models: Vec<String> = Vec::new();
     let mut clean_models = Vec::new();
     for id in names {
         let name = id
@@ -319,6 +348,11 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 return Err(invalid("Pop-up headlights need an unused roof controller"));
             }
             popup_models.push((name, door));
+        }
+        let has_hydraulics = ini.lines().take_while(|s| s.trim() != "[files]")
+            .any(|s| s.trim() == "hydraulics = true");
+        if has_hydraulics {
+            hydraulics_models.push(name.to_string());
         }
         let mut animation = false;
         let mut section = "";
@@ -404,14 +438,21 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     if has_cleanup != info.get(vehicle_scripts::CLEAN_DIGEST).is_some() {
         return Err(invalid("Inconsistent spawn cleanup registration"));
     }
-    if has_popups || has_cleanup {
+    let has_hydraulics = !hydraulics_models.is_empty();
+    if has_hydraulics != info.get("hydraulics_script_sha256").is_some() {
+        return Err(invalid("Inconsistent hydraulics registration"));
+    }
+    if has_popups || has_cleanup || has_hydraulics {
         // Never import executable scripts from a collection. Record the digest
         // of the local controller so future upgrades can check ownership.
         let clean = has_cleanup.then(|| vehicle_scripts::clean_spawn(&clean_models)).transpose()?;
         let popup = has_popups.then(|| popups::controller(&popup_models)).transpose()?;
+        let names: Vec<&str> = hydraulics_models.iter().map(String::as_str).collect();
+        let hydraulics = has_hydraulics.then(|| hydraulics::controller(&names)).transpose()?;
         let mut updated = info;
         for (file, key, script) in [
             (popups::SCRIPT, "popup_script_sha256", popup),
+            (hydraulics::SCRIPT, "hydraulics_script_sha256", hydraulics),
             (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST, clean),
         ] {
             let Some(script) = script else { continue };
@@ -499,7 +540,7 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
         super::time_machine::stage(mods, tmp, Some(&car), &mut paths)?;
     }
     let report = json(&tmp.join(REPORT))?;
-    for file in [popups::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
+    for file in [popups::SCRIPT, hydraulics::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
         if !tmp.join(file).is_file() { continue; }
         let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
         mkdir(&scripts)?;
@@ -611,9 +652,34 @@ mod tests {
     }
 
     #[test]
+    fn detects_only_the_selected_bogdy_engine() {
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path();
+        let vodka = local.join("launcher-config.json");
+        let launcher = local.join("VIctoryBogdy/launcher");
+        let selected = launcher.join("versions/v3.4.1");
+        fs::create_dir_all(&selected).unwrap();
+        let config = launcher.join("config.json");
+        fs::write(&config, r#"{"selected":"v3.4.1"}"#).unwrap();
+        fs::write(launcher.join("VIctory-Bogdy-Launcher.exe"), "").unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        fs::write(selected.join("victory-amd.exe"), "").unwrap();
+        assert_eq!(resolve(&vodka, Some(local)).unwrap(), selected);
+        assert_eq!(runner_folder(&launcher).unwrap(), selected);
+        fs::write(
+            &vodka,
+            serde_json::json!({"paths":{"larpExe":launcher.join("VIctory-Bogdy-Launcher.exe")}}).to_string(),
+        ).unwrap();
+        assert_eq!(resolve(&vodka, Some(local)).unwrap(), selected);
+        fs::write(&config, r#"{"selected":"v3.4.1/../v3.4.1"}"#).unwrap();
+        assert!(resolve(&vodka, Some(local)).is_err());
+        assert!(runner_folder(&launcher).is_none());
+    }
+
+    #[test]
     fn only_game_runners_block_installation() {
         for name in [
-            "vodka.exe", "VODKA.EXE", "Vodka-Continued.EXE", "VIctory-Suspect.exe",
+            "vodka.exe", "VODKA.EXE", "Vodka-Continued.EXE", "VIctory-Suspect.exe", "VICTORY-AMD.EXE",
             "Darner.exe", "larp.exe", "LARP-ZNVER5.EXE", "Coroq-Engine.exe", "kelvaroq-engine.exe",
         ] {
             assert!(runner_process(name), "{name}");
@@ -628,6 +694,7 @@ mod tests {
             "coroq-desktop.exe",
             "coroq-watch.exe",
             "VIctory-Suspect-Launcher.exe",
+            "VIctory-Bogdy-Launcher.exe",
             "victory-suspect-helper.exe",
         ] {
             assert!(!runner_process(name), "{name}");
@@ -722,6 +789,37 @@ mod tests {
         assert_eq!(publish(&src, &root)?, 24);
         assert_eq!(fs::read_dir(root)?.count(), 24);
         Ok(())
+    }
+
+    #[test]
+    fn imports_hydraulics_packages_but_generates_the_controller_locally() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source");
+        let runner = temp.path().join("runner");
+        let root = runner.join("mods/stream/vehicles");
+        let name = "low_gta5";
+        let model = src.join("stream/vehicles").join(name);
+        fs::create_dir(&runner).unwrap();
+        fs::create_dir_all(model.join("addon")).unwrap();
+        fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
+        fs::write(src.join(MASTER), b"demo").unwrap();
+        let sum: String = hash(&src.join(MASTER)).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(src.join(REPORT), serde_json::json!({
+            "addons":[name], "sha256":sum, "hydraulics_script_sha256":"old"
+        }).to_string()).unwrap();
+        let mut ini = format!("[package]\nname={name}\nconverter=rageconv\ntitle_build=1.0.2.1\nhydraulics = true\n[files]\n");
+        for file in [format!("{name}.zft"), format!("{name}_hi.zft"), format!("{name}_mid.zft"),
+                     format!("{name}_vehicleinfostr.zmt")] {
+            fs::write(model.join("addon").join(&file), b"demo").unwrap();
+            ini.push_str(&format!("{file}={sum}\n"));
+        }
+        fs::write(model.join("rvr-package.ini"), ini).unwrap();
+        fs::write(src.join(hydraulics::SCRIPT), "foreign").unwrap();
+        assert_eq!(publish(&src, &root).unwrap(), 1);
+        let script = runner.join("scripts").join(hydraulics::SCRIPT);
+        assert_eq!(fs::read_to_string(&script).unwrap(), hydraulics::controller(&[name]).unwrap());
+        let info = json(&runner.join("mods").join(REPORT)).unwrap();
+        check(&script, &info["hydraulics_script_sha256"]).unwrap();
     }
 
     #[test]

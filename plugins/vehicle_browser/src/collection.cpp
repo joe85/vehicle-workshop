@@ -5,6 +5,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -294,21 +295,70 @@ Catalog catalog(const Sources& sources) {
         std::string id;
         while (saved >> id) if (safe_component(id)) result.favorites.push_back(id);
     }
+    result.rims = installedRims(sources);
     return result;
 }
 
-bool saveFavorites(const Sources& sources, const Models& favorites) {
-    if (sources.imports.empty()) return false;
-    const auto file = sources.imports.parent_path() / "garage-favorites.txt";
+static bool replaceFile(const fs::path& file, const std::string& text) {
     auto temp = file;
     temp += L".tmp";
     std::ofstream out(temp, std::ios::trunc);
-    for (const auto& id : favorites) if (safe_component(id)) out << id << '\n';
+    out << text;
     out.close();
     return out && MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
+bool saveFavorites(const Sources& sources, const Models& favorites) {
+    if (sources.imports.empty()) return false;
+    std::string text;
+    for (const auto& id : favorites) if (safe_component(id)) text += id + '\n';
+    return replaceFile(sources.imports.parent_path() / "garage-favorites.txt", text);
+}
+
+bool saveRims(const Sources& sources, const RimChoices& worn) {
+    if (sources.imports.empty()) return false;
+    std::string text;
+    for (const auto& [car, rim] : worn) if (safe_component(car) && safe_component(rim)) text += car + ' ' + rim + '\n';
+    return replaceFile(sources.imports.parent_path() / "garage-rims.txt", text);
+}
+
+RimList installedRims(const Sources& sources) {
+    RimList result;
+    // Workshop writes this file next to the installed rims. See package/rims.rs.
+    const auto data = read_file(sources.runner / "mods/stream/workshop-rims/rvr-rims-menu.json", 1024 * 1024);
+    if (data.empty()) return result;
+    try {
+        using namespace winrt::Windows::Data::Json;
+        const auto menu = JsonObject::Parse(winrt::to_hstring(data));
+        for (const auto& value : menu.GetNamedArray(L"rims")) {
+            const auto row = value.GetObject();
+            Rim rim{winrt::to_string(row.GetNamedString(L"name")), winrt::to_string(row.GetNamedString(L"part")),
+                    winrt::to_string(row.GetNamedString(L"id"))};
+            if (!trim(rim.name).empty() && safe_component(rim.part) && safe_component(rim.id))
+                result.rims.push_back(std::move(rim));
+        }
+        for (const auto& car : menu.GetNamedObject(L"cars")) {
+            Models own;
+            for (const auto& part : car.Value().GetArray()) own.push_back(winrt::to_string(part.GetString()));
+            if (!own.empty() && own.size() <= 2) result.cars[winrt::to_string(car.Key())] = std::move(own);
+        }
+    } catch (const winrt::hresult_error&) {
+        return {};
+    }
+    if (!sources.imports.empty()) {
+        std::istringstream saved(read_file(sources.imports.parent_path() / "garage-rims.txt", 256 * 1024));
+        std::string car, rim;
+        while (saved >> car >> rim) if (safe_component(car) && safe_component(rim)) result.worn[car] = rim;
+    }
+    return result;
+}
+
 Image preview(const Sources& sources, std::string_view model, Angle angle) {
+    if (model.starts_with("rim/")) {
+        model.remove_prefix(4);
+        if (!safe_component(model) || sources.imports.empty()) return {};
+        return decode(sources.imports.parent_path() / "wheels" / (std::string(model) + ".png"));
+    }
     if (!safe_component(model)) return {};
     auto name = model;
     if (name.ends_with("_gta5")) name.remove_suffix(5);

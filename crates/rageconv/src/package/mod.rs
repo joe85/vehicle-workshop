@@ -12,11 +12,13 @@ mod vehicle_labels;
 #[path = "../../../../shared/vehicle_scripts.rs"]
 mod vehicle_scripts;
 use vehicle_scripts::popups;
+use vehicle_scripts::hydraulics as hydraulics_script;
 mod install;
 pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
+mod clip;
 mod roof;
 mod vehicle;
 mod wheels;
@@ -142,6 +144,9 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{}", rageconv::convert::pipeline::supports_plate(&files)?);
             return Ok(());
         }
+    }
+    if args.first().is_some_and(|s| s == "rims") {
+        return rims::run(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "isolate-identity") {
         return identity::run(&args[1..]);
@@ -277,4 +282,5 @@ mod tests {
 }
 mod assemblies;
 mod rim_paint;
+mod rims;
 mod whole_wheel;

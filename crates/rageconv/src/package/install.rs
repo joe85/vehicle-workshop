@@ -8,7 +8,7 @@ use identifier::Identifier;
 #[path = "../../../../shared/vehicle_limit.rs"]
 pub(super) mod vehicle_limit;
 
-type Fleet = BTreeMap<String, String>;
+pub(super) type Fleet = BTreeMap<String, String>;
 const INSTALLED: &str = "rvr-installed.txt";
 
 // A parked package keeps its old directory creation time on reinstall. Publish
@@ -161,7 +161,7 @@ fn has_convertible_roof(ini: &str) -> bool {
         .filter_map(|l| l.split_once('='))
         .any(|(k, v)| k.trim() == "roof" && v.trim() == "convertible")
 }
-fn snapshot(
+pub(super) fn snapshot(
     root: &Path,
     generated: &Path,
     catalog: &Path,
@@ -228,6 +228,7 @@ fn generate(
     models: &Fleet,
     dirs: &BTreeMap<String, PathBuf>,
     layouts: &BTreeMap<String, Layout>,
+    rims: Option<&Path>,
 ) -> Result<()> {
     println!("workshop:Registering {} vehicles", models.len());
     let mut d = Doc::stock(fs::read(vi.join(MASTER))?)?;
@@ -239,6 +240,7 @@ fn generate(
     let mut rhd = std::collections::BTreeSet::new();
     let mut tracks = BTreeMap::new();
     let mut popup_models = Vec::new();
+    let mut hydraulics_models = Vec::new();
     let mut clean_models = Vec::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
@@ -359,6 +361,10 @@ fn generate(
                 report["records"][n]["popup_headlights"] = json!(true);
                 popup_models.push((n.as_str(), door));
             }
+            if option("hydraulics", "true") {
+                report["records"][n]["hydraulics"] = json!(true);
+                hydraulics_models.push(n.as_str());
+            }
             if convertible {
                 report["records"][n]["roof"] = json!("convertible");
             } else if fixed {
@@ -383,6 +389,11 @@ fn generate(
         report["popup_script_sha256"] = json!(digest(script.as_bytes()));
         fs::write(stage.join(popups::SCRIPT), script)?;
     }
+    if !hydraulics_models.is_empty() {
+        let script = hydraulics_script::controller(&hydraulics_models)?;
+        report["hydraulics_script_sha256"] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(hydraulics_script::SCRIPT), script)?;
+    }
     if aircraft || !rhd.is_empty() {
         let streams = transport::overlays(vi, aircraft, &rhd)?;
         for ((file, key), data) in transport::STREAMS.into_iter().zip(streams) {
@@ -395,6 +406,9 @@ fn generate(
         if wheels::CUSTOM_WHEELS && p.join("rvr-wheels.txt").exists() {
             report["records"][n]["custom_wheels"] = wheels::link(&mut d, vi, p, n)?;
         }
+    }
+    if let Some(rims) = rims {
+        report["shared_rims"] = wheels::link_shared(&mut d, vi, rims)?;
     }
     for class in ["rhino", "maverick"] {
         for (n, t) in models {
@@ -578,6 +592,11 @@ fn stamp_with(
             files.push(p)
         }
     }
+    let addon_wheel = src.join(wheels::ADDON);
+    if addon_wheel.try_exists()? {
+        plain(&addon_wheel)?;
+        files.push(addon_wheel);
+    }
     if src.file_name().is_some_and(|s| s.eq_ignore_ascii_case("dmc12")) {
         let kit = src.join("bttf-kit");
         let pack = src.join(time_machine::PACK);
@@ -675,6 +694,7 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
 fn stage_controllers(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     for (file, key) in [
         (popups::SCRIPT, "popup_script_sha256"),
+        (hydraulics_script::SCRIPT, "hydraulics_script_sha256"),
         (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST),
     ] {
         stage_controller(mods, stage, file, before.get(key), moves)?;
@@ -821,9 +841,6 @@ fn prepare(
     }
     let temp = tempfile::tempdir_in(cache)?;
     let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
-    if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
-        fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
-    }
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
@@ -1102,6 +1119,33 @@ pub fn change(
         dirs.remove(name);
         moves.push((active, if delete { stage.join("deleted") } else { saved }))
     }
+    let shared = stream.join(rims::FOLDER);
+    let shared = shared.is_dir().then_some(shared.as_path());
+    commit(vi, root, stage, layouts, &before, &models, &dirs, name, shared, moves)?;
+    // The car is installed at this point, so a problem with the rims list must not report a failure.
+    if let Err(e) = rims::write_menu(stream, library, &models) {
+        println!("workshop:The rims menu was not updated: {e}");
+    }
+    Ok(())
+}
+
+/// Registers the vehicles and rims again and publishes that together with the moves of a change.
+pub(super) fn commit(
+    vi: &Path,
+    root: &Path,
+    stage: &Path,
+    layouts: &BTreeMap<String, Layout>,
+    before: &(Fleet, Value),
+    models: &Fleet,
+    dirs: &BTreeMap<String, PathBuf>,
+    name: &str,
+    rims: Option<&Path>,
+    mut moves: Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let stream = root.parent().ok_or("Missing stream folder")?;
+    let mods = stream.parent().ok_or("Missing mods folder")?;
+    let generated = stream.join("rvr_generated");
+    let catalog = mods.join("platform/data").join(CATALOG);
     if before.1.get("vtol").is_none()
         && catalog.exists()
         && models
@@ -1111,9 +1155,9 @@ pub fn change(
         return Err("An existing handling catalog is not managed by Workshop".into());
     }
     if !models.is_empty() {
-        generate(vi, stage, &models, &dirs, layouts)?;
+        generate(vi, stage, models, dirs, layouts, rims)?;
     }
-    if snapshot(root, &generated, &catalog, layouts)? != before {
+    if snapshot(root, &generated, &catalog, layouts)? != *before {
         return Err("VISE files changed during conversion".into());
     }
     dir(&generated)?;
@@ -1159,7 +1203,7 @@ pub fn change(
         }
     }
     println!("workshop:Publishing verified files");
-    vehicle_limit::check_install(mods, before.0.len(), usize::from(install))?;
+    vehicle_limit::check_install(mods, before.0.len(), models.len().saturating_sub(before.0.len()))?;
     publish(&moves)
 }
 #[cfg(test)]
@@ -1213,6 +1257,32 @@ mod tests {
         assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
         assert!(moves.is_empty());
         fs::write(&live, popups::SOURCE)?;
+        stage_controllers(&mods, &stage, &report, &mut moves)?;
+        publish(&moves)?;
+        assert!(!live.exists());
+        Ok(())
+    }
+    #[test]
+    fn hydraulics_script_publishes_and_retires_only_when_owned() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mods = temp.path().join("mods");
+        let stage = temp.path().join("stage");
+        let live = temp.path().join("scripts").join(hydraulics_script::SCRIPT);
+        fs::create_dir(&mods)?;
+        fs::create_dir(&stage)?;
+        fs::write(stage.join(hydraulics_script::SCRIPT), hydraulics_script::SOURCE)?;
+        let mut moves = Vec::new();
+        stage_controllers(&mods, &stage, &Value::Null, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(fs::read_to_string(&live)?, hydraulics_script::SOURCE);
+        let report = json!({"hydraulics_script_sha256": digest(hydraulics_script::SOURCE.as_bytes())});
+        moves.clear();
+        assert!(stage_controllers(&mods, &stage, &Value::Null, &mut moves).is_ok());
+        assert!(moves.is_empty());
+        fs::write(&live, "custom")?;
+        assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
+        assert!(moves.is_empty());
+        fs::write(&live, hydraulics_script::SOURCE)?;
         stage_controllers(&mods, &stage, &report, &mut moves)?;
         publish(&moves)?;
         assert!(!live.exists());
@@ -1401,7 +1471,7 @@ mod tests {
         let (names, info) = snapshot(&root, &old, &catalog, &layouts)?;
         let dirs = names.keys().map(|n| (n.clone(), root.join(n))).collect();
         let tmp = tempfile::tempdir()?;
-        generate(&vi, tmp.path(), &names, &dirs, &layouts)?;
+        generate(&vi, tmp.path(), &names, &dirs, &layouts, None)?;
         let rebuilt = read_json(&tmp.path().join(REPORT))?;
         assert_eq!(rebuilt["vtol"]["sha256"], info["vtol"]["sha256"]);
         assert_eq!(rebuilt["sha256"], info["sha256"]);

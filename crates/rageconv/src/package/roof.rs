@@ -1,11 +1,11 @@
 //! Convert a mod's own retractable roof to a per-model native clip dictionary.
 use super::*;
 use rageconv::ir::Bone;
+use super::clip::{encode, Key};
 
 #[path = "../../../../shared/roof.rs"]
 mod names;
 mod ycd;
-mod zcd;
 pub(super) mod popup;
 
 pub(super) struct Source {
@@ -33,26 +33,6 @@ pub(super) fn enable_channels(
         *flags |= mask;
     }
     Ok(())
-}
-
-type Key = [f32; 4];
-struct Track {
-    bone: u32,
-    rotation: bool,
-    keys: Vec<Key>,
-}
-impl Track {
-    fn joint_mask(&self) -> u8 {
-        if self.rotation {
-            0x07
-        } else {
-            0x70
-        }
-    }
-}
-struct Motion {
-    duration: f32,
-    tracks: Vec<Track>,
 }
 
 impl Source {
@@ -156,7 +136,7 @@ impl Source {
             }
         }
         Ok(Converted {
-            bytes: zcd::encode(dict, motion)?,
+            bytes: encode(dict, "roof", motion)?,
             channels,
         })
     }

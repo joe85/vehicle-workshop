@@ -70,6 +70,26 @@ void fixtures() {
     CHECK(!preview(s, "../a_b_gta5_gta5"));
     CHECK(!preview(s, "NUL_gta5"));
     CHECK(!preview(s, "_gta5"));
+
+    // The rims list, the saved choices and the library pictures. The app folder is the one above the imports.
+    CHECK(installedRims(s).rims.empty());
+    const auto menu = f.root / "mods/stream/workshop-rims/rvr-rims-menu.json";
+    fs::create_directories(menu.parent_path());
+    std::ofstream(menu, std::ios::binary) << R"({"rims":[{"name":"BBS 18\" \u00fc","part":"rim_ws_bbs","id":"bbs"},)"
+        R"({"name":"Bad","part":"../x","id":"x"}],"cars":{"zero":["rim_zero","rim_zero_rear"],"none":[]}})";
+    auto rims = catalog(s).rims;
+    CHECK(rims.rims.size() == 1 && rims.rims[0].name == "BBS 18\" \xc3\xbc" && rims.rims[0].part == "rim_ws_bbs");
+    CHECK(rims.cars.size() == 1 && (rims.cars["zero"] == Models{"rim_zero", "rim_zero_rear"}) && rims.worn.empty());
+    CHECK(saveRims(s, {{"zero", "rim_ws_bbs"}, {"../bad", "x"}}));
+    CHECK((installedRims(s).worn == RimChoices{{"zero", "rim_ws_bbs"}}));
+    CHECK(saveFavorites(s, {"zero"}) && catalog(s).favorites == Models{"zero"});
+    CHECK(!preview(s, "rim/bbs"));
+    png(f.root / "wheels/bbs.png", red);
+    CHECK(preview(s, "rim/bbs").width == 2 && !preview(s, "rim/../imports/zero"));
+    for (auto text : {"", "{", "[]", R"({"rims":[{"name":1}],"cars":{}})", R"({"rims":[]})"}) {
+        std::ofstream(menu, std::ios::binary | std::ios::trunc) << text;
+        CHECK(installedRims(s).rims.empty());
+    }
     for (int i = 0; i < 130; ++i) f.package("test_" + std::to_string(i));
     CHECK(discover(f.root).size() == 132);
     std::cout << "Discovery, path and PNG checks passed\n";

@@ -1,5 +1,5 @@
 //! Split reusable GTA V wheel meshes and transfer a native wheel rig.
-use super::{rim_paint::RimPaint, *};
+use super::{rim_paint::{RimColour, RimPaint}, *};
 use rageconv::{
     convert::wheels::shape_size,
     geometry::vertexblock as vb,
@@ -668,6 +668,124 @@ impl Assembly {
         Ok(())
     }
 }
+/// Whether a material is polished metal, from the average brightness of its colour and its specular map.
+fn polished(colour: f32, specular: f32) -> bool {
+    colour < 0.25 && specular > 0.35
+}
+/// GTA V wheels draw chrome as a dark colour under a bright specular map. Only the colour is converted, so chrome came
+/// out black. Such materials get a white colour and the chrome paint.
+pub(super) fn polish(shaders: &mut [Shader], textures: &[Texture]) -> Result<usize> {
+    let mut count = 0;
+    let mean = |s: &Shader, slots: [&str; 2]| -> Result<Option<f32>> {
+        let name = s
+            .params
+            .iter()
+            .find(|p| p.name.as_deref().is_some_and(|n| slots.contains(&n)))
+            .and_then(|p| p.value.get("name").and_then(V::as_str));
+        let found = name.and_then(|n| {
+            textures
+                .iter()
+                .find(|t| t.name.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(n)))
+        });
+        Ok(found.map(super::rim_paint::tones).transpose()?.map(|(mean, _)| mean))
+    };
+    for s in shaders {
+        let colour = mean(s, ["DiffuseSampler", "DiffuseTex"])?;
+        let specular = mean(s, ["SpecSampler", "SpecularTex"])?;
+        if !matches!((colour, specular), (Some(c), Some(s)) if polished(c, s)) {
+            continue;
+        }
+        count += 1;
+        // Gold plating keeps its hue as a colour of its own.
+        let own = super::rim_paint::plating(s, textures)?.map_or([2., 5., 5., 0.], |[r, g, b]| [r, g, b, 0.]);
+        for p in &mut s.params {
+            match p.name.as_deref() {
+                Some("DiffuseSampler" | "DiffuseTex") => {
+                    let mut white = Dict::new();
+                    white.set("name", V::Str("white".into()));
+                    p.value = V::Dict(white);
+                }
+                Some("matDiffuseColor" | "DiffuseColor") => {
+                    p.value = V::Nd(NdArray::from_f32(vec![4], &own));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(count)
+}
+#[test]
+fn chrome_is_dark_with_a_bright_specular_map() {
+    assert!(polished(0.008, 0.54)); // chrome
+    assert!(!polished(0., 0.14)); // black paint
+    assert!(!polished(0.006, 0.006)); // brake disc
+    assert!(!polished(1., 0.66)); // white paint
+}
+/// A mod shop wheel that replaces the design of the car's own wheels.
+struct AddonWheel {
+    file: Fragment,
+    lods: Vec<Split>,
+    textures: Vec<Texture>,
+}
+impl AddonWheel {
+    fn read(source: &Path, name: &str) -> Result<Option<Self>> {
+        let path = source.join(wheels::ADDON);
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        install::plain(&path)?;
+        // Its own key prefix keeps a texture from replacing one of the body with the same name.
+        Self::load(&path, &format!("{name}_addon_wheel")).map(Some)
+    }
+    fn load(path: &Path, owner: &str) -> Result<Self> {
+        let mut drawable = rageconv::gta5::read_ydr(path)?;
+        let textures: Vec<_> = std::mem::take(&mut drawable.embedded_textures)
+            .into_iter()
+            .filter_map(|t| rageconv::textures::embedded::prepare_texture(t, Some(owner), None))
+            .collect();
+        println!("workshop:Add-on wheel has {} chrome materials", polish(&mut drawable.shaders, &textures)?);
+        let mut lods = vec![];
+        for lod in drawable.lods.iter().flatten().filter(|l| !l.models.is_empty()) {
+            match split(lod) {
+                Ok(wheel) => lods.push(wheel),
+                Err(e) if lods.is_empty() => return Err(e),
+                // Some packs only put a plain disc in the far levels. The last good level serves those distances too.
+                Err(_) => break,
+            }
+        }
+        if lods.is_empty() {
+            return Err("The add-on wheel has no model".into());
+        }
+        let file = Fragment {
+            drawable,
+            ..Default::default()
+        };
+        Ok(Self { file, lods, textures })
+    }
+    /// Packs model their wheels at any scale, because GTA V sizes them. Resizes the wheel to the car's own.
+    fn fit(&mut self, target: WheelSize) -> Result<()> {
+        let own = WheelSize::of(self.lods.first().ok_or("No add-on wheel")?);
+        let (along, across) = (target.width() / own.width(), target.outer / own.outer);
+        if !(along.is_finite() && across.is_finite() && along > 0. && across > 0.) {
+            return Err("Unusable add-on wheel size".into());
+        }
+        for lod in &mut self.lods {
+            for g in lod.parts.iter_mut().flatten() {
+                let p = &mut g.vertices.positions;
+                let scaled: Vec<f32> = p
+                    .as_f64_vec()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| (x * if i % 3 == 0 { along } else { across }) as f32)
+                    .collect();
+                *p = NdArray::from_f32(p.shape.clone(), &scaled);
+            }
+            lod.radius *= across as f32;
+            lod.outer *= across as f32;
+        }
+        Ok(())
+    }
+}
 fn generate(
     vi: &Path,
     source: &Path,
@@ -678,23 +796,53 @@ fn generate(
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
     let f = rageconv::gta5::read_yft(if hi.is_file() { &hi } else { &path })?.fragment;
-    let high = models(&f)?;
+    let mut addon = AddonWheel::read(source, name)?;
+    // The car's own wheels still give the size, but an add-on wheel does not need them to convert.
+    let own = |f: &Fragment| if addon.is_some() { Ok(models(f).unwrap_or_default()) } else { models(f) };
+    let high = own(&f)?;
     let other = if hi.is_file() && path.is_file() {
         Some(rageconv::gta5::read_yft(path)?.fragment)
     } else {
         None
     };
     let low = other.as_ref().unwrap_or(&f);
-    let lower = models(low)?;
-    let designs = [0, 1].map(|axle| Design::new([(&f, &high), (low, &lower)], axle));
+    let lower = own(low)?;
+    let mut designs = [0, 1].map(|axle| Design::new([(&f, &high), (low, &lower)], axle));
     let shapes = LEFT_WHEELS.map(|wheel| shape_size(low, wheel).or_else(|| shape_size(&f, wheel)));
-    let models = designs.each_ref().map(|d| d.as_ref().map(Design::size));
+    let mut models = designs.each_ref().map(|d| d.as_ref().map(Design::size));
+    if let Some(wheel) = &mut addon {
+        if models.iter().all(Option::is_none) {
+            models[0] = shapes[0].map(|[outer, width]| WheelSize {
+                radius: outer * whole_wheel::RIM_SHARE,
+                outer,
+                tyre: [-width / 2., width / 2.],
+            });
+        }
+        // Mod shop wheels face -X, like the joints of most cars.
+        if LEFT_WHEELS.iter().any(|w| outside(&f, w).is_ok_and(|x| x > 0.)) {
+            return Err("The add-on wheel would face inwards on this car".into());
+        }
+        let fit = axle_sizes(models, shapes).ok_or("No size for the add-on wheel")?[0];
+        wheel.fit(fit)?;
+    }
+    if let Some(wheel) = &addon {
+        let lods = (&wheel.file, wheel.lods.as_slice());
+        designs = [Some(Design { near: lods, far: lods }), None];
+        println!("workshop:Using the add-on wheel ({} levels of detail)", wheel.lods.len());
+    }
     let sizes = axle_sizes(models, shapes).ok_or("No reusable wheel")?;
     let mut textures: BTreeMap<_, _> =
         rageconv::textures::embedded::prepare_textures(paths, Some(name), None)?
             .into_iter()
             .filter_map(|t| Some((t.name.as_ref()?.to_lowercase(), t)))
             .collect();
+    if let Some(wheel) = &addon {
+        for t in &wheel.textures {
+            if let Some(key) = &t.name {
+                textures.insert(key.to_lowercase(), t.clone());
+            }
+        }
+    }
     add_solids(name, &mut textures);
     // FIX: the recipes kept the donor's rim, wheel and width steps, so the game resized the car's own wheels.
     // They go, and the game's own 0.75 rim step takes their place.
@@ -717,8 +865,7 @@ fn generate(
     if inset != [0.; 2] {
         println!("workshop:Moving the brakes behind the car's own rims ({:.3} m front, {:.3} m rear)", inset[0], inset[1]);
     }
-    // The truck rim's template drew the rear wheels of a car backwards, so every rim uses the muscle car's.
-    let refs = ["rim_muscle_030", "tyre_track_002"];
+
     let stems = wheels::stems(name);
     let mut pieces = vec![(0, main), (TYRE, main)];
     // The front design would also cover the rear wheels.
@@ -726,10 +873,7 @@ fn generate(
         pieces.extend([(0, rear), (TYRE, rear)]);
     }
     for ((k, design), stem) in pieces.into_iter().zip(&stems) {
-        let template = refs[k];
-        let size = design.size();
-        let reference = reference(vi, template, k)?;
-        report["resources"][stem]["reference"] = json!(template);
+        draw_part(vi, name, stem, k, design, &textures, &mut report, &mut files)?;
         if *stem == stems[0] {
             let mut measurements: wheels::Measurements = Default::default();
             for ((size, tyre), out) in sizes.iter().zip(tyre_widths).zip(&mut measurements) {
@@ -741,102 +885,6 @@ fn generate(
             }
             report["resources"][stem]["measurements"] = json!(measurements);
         }
-        let ((near, high), (far, lower)) = (design.near, design.far);
-        for (suffix, src, samples) in [
-            ("_hi", near, &high[..1]),
-            ("_mid", far, &lower[..lower.len().min(2)]),
-            ("", far, &lower[lower.len() - 1..]),
-        ] {
-            let mut d = Drawable {
-                skeleton: Some(reference.sk.clone()),
-                ..Default::default()
-            };
-            // The game divides a rim by its box, so it keeps the native one even where the tyre reaches past it.
-            let half = whole_wheel::HALF_BOX;
-            d.bbox_min = Some(NdArray::from_f64(vec![3], &half.map(|x| -x)));
-            d.bbox_max = Some(NdArray::from_f64(vec![3], &half));
-            if k == TYRE {
-                d.shaders.push(neutral(&reference.sh));
-            }
-            let mut used = BTreeMap::new();
-            let mut ids = HashMap::new();
-            for (idx, sample) in samples.iter().enumerate() {
-                let mut model = Model {
-                    skinned: true,
-                    render_mask: 255,
-                    ..Default::default()
-                };
-                let mut info = Dict::new();
-                info.set("skin_flag", V::Int(0x25));
-                info.set("unk_16", V::Int(1));
-                model.extras.set("gta6", V::Dict(info));
-                // FIX: the game centres a tyre part on the joint and moves its bones, so the car's own tyre came off its
-                // rim. The rim part draws it, and the tyre part stays in place without anything to see.
-                if k == TYRE {
-                    whole_wheel::hide_tyre(&mut model, size.outer, &reference)?;
-                }
-                let rim = sample.parts[0].iter().filter(|_| k != TYRE).map(|g| (g, false));
-                let tyre = sample.parts[TYRE]
-                    .iter()
-                    .filter(|_| k != TYRE)
-                    .map(|g| (g, true));
-                for (g, is_tyre) in rim.chain(tyre) {
-                    let id = (g.shader_index, is_tyre);
-                    let material = src
-                        .drawable
-                        .shaders
-                        .get(id.0 as usize)
-                        .ok_or("Wheel shader index")?;
-                    if !ids.contains_key(&id) {
-                        ids.insert(id, d.shaders.len() as i64);
-                        d.shaders.push(if is_tyre {
-                            whole_wheel::tyre_shader(name, &textures, &reference.sh, material, &mut used)?
-                        } else {
-                            shader(name, material, &reference.sh, &textures, &mut used)?
-                        })
-                    }
-                    let mut v = vertices(g, Units::new(size.outer, size.width()), &reference)?;
-                    let paint = if is_tyre { whole_wheel::PAINT } else { RimPaint::of(material) };
-                    paint.apply(&mut v);
-                    whole_wheel::encode(&mut model, v, g, ids[&id], &reference.formats)?;
-                }
-                let distance = if suffix == "_hi" {
-                    15.
-                } else if idx == 0 && samples.len() > 1 {
-                    30.
-                } else {
-                    9998.
-                };
-                d.lods.push(Some(Lod {
-                    models: vec![model],
-                    distance,
-                    ..Default::default()
-                }))
-            }
-            let mut stats = ConversionReport::default();
-            let mut synth = Gta6Synthesizer::new(&mut stats, false)
-                .wheel(&d, &format!("{stem}{suffix}.#dr"))?;
-            rageconv::textures::embed::embed_textures(
-                &mut synth.graph,
-                &used.into_values().collect::<Vec<_>>(),
-                true,
-                None,
-                "object",
-            )?;
-            let out = synth.build("canonical")?;
-            let group = sg::parse_shader_group(
-                &sg::Space::new(&out.cpu, &out.gpu),
-                q(&out.cpu, 16),
-                "gta6",
-            )?;
-            if group.shaders.len() != d.shaders.len() {
-                return Err("Wheel shader count changed".into());
-            }
-            let data = loose(0xb1, out.cpu, &out.gpu);
-            let file = format!("{stem}{suffix}.zdr");
-            report["hashes"][&file] = json!(digest(&data));
-            files.insert(file, data);
-        }
     }
     Ok(Assembly {
         files,
@@ -846,6 +894,157 @@ fn generate(
     })
 }
 
+// The truck rim's template drew the rear wheels of a car backwards, so every rim uses the muscle car's.
+const TEMPLATES: [&str; 2] = ["rim_muscle_030", "tyre_track_002"];
+
+/// Draws one wheel part for its three distances and adds its files to the report.
+fn draw_part(
+    vi: &Path,
+    name: &str,
+    stem: &str,
+    k: usize,
+    design: &Design,
+    textures: &BTreeMap<String, Texture>,
+    report: &mut Value,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    let template = TEMPLATES[k];
+    let size = design.size();
+    if !(size.outer > 0. && size.width().is_finite() && size.width() > 0.) {
+        return Err("The wheel has no tyre to measure".into());
+    }
+    let reference = reference(vi, template, k)?;
+    report["resources"][stem]["reference"] = json!(template);
+    let ((near, high), (far, lower)) = (design.near, design.far);
+    for (suffix, src, samples) in [
+        ("_hi", near, &high[..1]),
+        ("_mid", far, &lower[..lower.len().min(2)]),
+        ("", far, &lower[lower.len() - 1..]),
+    ] {
+        let mut d = Drawable {
+            skeleton: Some(reference.sk.clone()),
+            ..Default::default()
+        };
+        // The game divides a rim by its box, so it keeps the native one even where the tyre reaches past it.
+        let half = whole_wheel::HALF_BOX;
+        d.bbox_min = Some(NdArray::from_f64(vec![3], &half.map(|x| -x)));
+        d.bbox_max = Some(NdArray::from_f64(vec![3], &half));
+        if k == TYRE {
+            d.shaders.push(neutral(&reference.sh));
+        }
+        let mut used = BTreeMap::new();
+        let mut ids = HashMap::new();
+        for (idx, sample) in samples.iter().enumerate() {
+            let mut model = Model {
+                skinned: true,
+                render_mask: 255,
+                ..Default::default()
+            };
+            let mut info = Dict::new();
+            info.set("skin_flag", V::Int(0x25));
+            info.set("unk_16", V::Int(1));
+            model.extras.set("gta6", V::Dict(info));
+            // FIX: the game centres a tyre part on the joint and moves its bones, so the car's own tyre came off its
+            // rim. The rim part draws it, and the tyre part stays in place without anything to see.
+            if k == TYRE {
+                whole_wheel::hide_tyre(&mut model, size.outer, &reference)?;
+            }
+            let rim = sample.parts[0].iter().filter(|_| k != TYRE).map(|g| (g, false));
+            let tyre = sample.parts[TYRE]
+                .iter()
+                .filter(|_| k != TYRE)
+                .map(|g| (g, true));
+            for (g, is_tyre) in rim.chain(tyre) {
+                let id = (g.shader_index, is_tyre);
+                let material = src
+                    .drawable
+                    .shaders
+                    .get(id.0 as usize)
+                    .ok_or("Wheel shader index")?;
+                if !ids.contains_key(&id) {
+                    ids.insert(id, d.shaders.len() as i64);
+                    d.shaders.push(if is_tyre {
+                        whole_wheel::tyre_shader(name, &textures, &reference.sh, material, &mut used)?
+                    } else {
+                        shader(name, material, &reference.sh, &textures, &mut used)?
+                    })
+                }
+                let mut v = vertices(g, Units::new(size.outer, size.width()), &reference)?;
+                let paint = if is_tyre { whole_wheel::PAINT } else { RimPaint::of(material) };
+                paint.apply(&mut v);
+                whole_wheel::encode(&mut model, v, g, ids[&id], &reference.formats)?;
+            }
+            let distance = if suffix == "_hi" {
+                15.
+            } else if idx == 0 && samples.len() > 1 {
+                30.
+            } else {
+                9998.
+            };
+            d.lods.push(Some(Lod {
+                models: vec![model],
+                distance,
+                ..Default::default()
+            }))
+        }
+        let mut stats = ConversionReport::default();
+        let mut synth = Gta6Synthesizer::new(&mut stats, false)
+            .wheel(&d, &format!("{stem}{suffix}.#dr"))?;
+        rageconv::textures::embed::embed_textures(
+            &mut synth.graph,
+            &used.into_values().collect::<Vec<_>>(),
+            true,
+            None,
+            "object",
+        )?;
+        let out = synth.build("canonical")?;
+        let group = sg::parse_shader_group(
+            &sg::Space::new(&out.cpu, &out.gpu),
+            q(&out.cpu, 16),
+            "gta6",
+        )?;
+        if group.shaders.len() != d.shaders.len() {
+            return Err("Wheel shader count changed".into());
+        }
+        let data = loose(0xb1, out.cpu, &out.gpu);
+        let file = format!("{stem}{suffix}.zdr");
+        report["hashes"][&file] = json!(digest(&data));
+        files.insert(file, data);
+    }
+    Ok(())
+}
+/// Converts a mod shop wheel that any car can wear. The game scales a rim to the wheels of the car, so one drawing fits
+/// them all.
+pub(super) fn shared_rim(
+    vi: &Path,
+    path: &Path,
+    stem: &str,
+    colour: RimColour,
+) -> Result<(BTreeMap<String, Vec<u8>>, Value)> {
+    let mut wheel = AddonWheel::load(path, stem)?;
+    let count = super::rim_paint::recolour(&mut wheel.file.drawable.shaders, &wheel.textures, colour)?;
+    println!("workshop:{stem} has {count} parts in {colour:?}");
+    let lods = (&wheel.file, wheel.lods.as_slice());
+    let design = Design { near: lods, far: lods };
+    let mut textures: BTreeMap<_, _> =
+        wheel.textures.iter().filter_map(|t| Some((t.name.as_ref()?.to_lowercase(), t.clone()))).collect();
+    add_solids(stem, &mut textures);
+    let mut report = json!({"resources":{},"hashes":{}});
+    let mut files = BTreeMap::new();
+    draw_part(vi, stem, stem, 0, &design, &textures, &mut report, &mut files)?;
+    Ok((files, report))
+}
+
+/// Whether a mod shop wheel shows its face on this car. The joints of a few cars are turned around.
+pub(super) fn wears_shared_rims(source: &Path, base: &str) -> Result<bool> {
+    let f = rageconv::gta5::read_yft(source.join(format!("{base}.yft")))?.fragment;
+    for wheel in LEFT_WHEELS {
+        if outside(&f, wheel)? > 0. {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 /// Reference wheel texture slots filled by a GTA V texture parameter. The colour texture becomes the finish map
 /// instead (see `rim_paint`). The specular map is not used: its channels mean something else in GTA VI.
 /// Legacy exports name the parameters `*Sampler`, Enhanced exports `*Tex`.

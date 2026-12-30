@@ -23,6 +23,7 @@ use launcher::vehicle_limit;
 mod psin;
 mod setup;
 mod updates;
+mod wheels;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -87,6 +88,7 @@ struct Dashboard {
     limit_warning: String,
     launcher: Option<PathBuf>,
     runner: Option<PathBuf>,
+    bogdy: bool,
     vise_version: Option<String>,
     browser: setup::PluginState,
     vtol: setup::PluginState,
@@ -292,6 +294,7 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         browser: setup::Plugin::Browser.state(runner.as_deref()),
         vtol: setup::Plugin::Vtol.state(runner.as_deref()),
         vise_version: runner.as_deref().and_then(setup::vise_version),
+        bogdy: runner.as_ref().is_some_and(|p| p.join(launcher::BOGDY_EXE).is_file()),
         runner,
         manual: dir.join("runner-path.txt").is_file(),
         packaging: converter::binary().is_file() && references::game(&dir).is_some(),
@@ -903,6 +906,12 @@ fn main() {
             car_plate,
             car_plate_support,
             change_package,
+            wheels::wheel_library,
+            wheels::wheel_picture,
+            wheels::choose_wheel_files,
+            wheels::import_wheels,
+            wheels::change_wheels,
+            wheels::color_wheel,
             jobs::cancel_vehicle_jobs,
             gallery_image
         ])

@@ -3,10 +3,12 @@
 #include "menu_abi.hpp"
 #include "shortcut.hpp"
 #include "spawn.hpp"
+#include "rims.hpp"
 #include <vise_game.hpp>
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <map>
 
 using namespace vise_menu;
 auto& registry = global_plugin_menu_registry();
@@ -75,6 +77,10 @@ struct Host {
         valid &= inTick;
         call.return_count = 1;
         call.returns[0] = 1;
+        if (native==PED::IS_PED_IN_ANY_VEHICLE) {
+            call.returns[0]=0;
+            return VISE_OK;
+        }
         if (native==MISC::_FORCE_LIGHTNING_STRIKE_AT_COORDS || native==FIRE::ADD_EXPLOSION) valid=false;
         if (layers) {
             // Exercise world rendering independently of the vehicle streaming mock.
@@ -482,8 +488,142 @@ void checkTransporter() {
     CHECK(host.releases==1);
 }
 
+// A car with separate rear rims, and the mod shop natives behind it.
+struct RimHost {
+    vise_host_api_v1 api{};
+    uint64_t car = 42, driver = 1, model = vise::game::model_hash64("demo_gta5");
+    std::map<uint32_t, uint32_t> fitted;
+    std::map<uint32_t, uint32_t> known;
+    bool stuck{}, valid = true;
+    int added{}, removed{};
+
+    static uint32_t part(const char* name) { return vise::game::joaat32(name); }
+    void factory() { fitted = {{part("rims"), part("rim_demo")}, {part("rims_rear"), part("rim_demo_rear")}}; }
+    bool wears(const char* front, const char* rear) {
+        return fitted[part("rims")] == part(front) && fitted[part("rims_rear")] == part(rear);
+    }
+    RimHost() {
+        for (auto name : {"rim_demo", "rim_ws_a", "rim_ws_b"}) {
+            known[part(name)] = part("rims");
+            known[part((std::string(name) + "_rear").c_str())] = part("rims_rear");
+        }
+        factory();
+        api.size = sizeof(api);
+        api.abi_major = VISE_ABI_MAJOR;
+        api.abi_minor = VISE_ABI_MINOR;
+        api.ctx = this;
+        api.query_capability = [](void*, vise_str_view_t, int32_t* present) { *present = 1; return VISE_OK; };
+        api.invoke_native = [](void* ctx, uint64_t native, vise_native_ctx_v1* call) {
+            return static_cast<RimHost*>(ctx)->invoke(native, *call);
+        };
+    }
+    vise_status_t invoke(uint64_t native, vise_native_ctx_v1& call) {
+        using namespace vise::natives;
+        call.return_count = 2;
+        call.returns[0] = call.returns[1] = 0;
+        const auto arg = uint32_t(call.args[2]);
+        if (native == PLAYER::PLAYER_PED_ID) call.returns[0] = 1;
+        else if (native == PED::IS_PED_IN_ANY_VEHICLE) call.returns[0] = car != 0;
+        else if (native == PED::GET_VEHICLE_PED_IS_USING) call.returns[0] = car;
+        else if (native == VEHICLE::GET_PED_IN_VEHICLE_SEAT) call.returns[0] = driver;
+        else if (native == ENTITY::GET_ENTITY_MODEL) call.returns[0] = model;
+        else if (native == ENTITY::DOES_ENTITY_EXIST) call.returns[0] = 1;
+        else if (native == VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT) {
+            const auto item = known.find(uint32_t(call.args[0]));
+            call.returns[0] = item == known.end() ? 0 : item->second;
+        } else if (native == VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE) {
+            valid &= call.arg_count == 3;
+            call.returns[0] = fitted[arg];
+        } else if (native == VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE) {
+            valid &= call.arg_count == 4 && call.args[0] == car && !call.args[3] && known.contains(arg);
+            ++added;
+            if (!stuck || !fitted[known[arg]]) fitted[known[arg]] = arg;
+        } else if (native == VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE) {
+            valid &= call.arg_count == 3 && fitted[known[arg]] == arg;
+            ++removed;
+            fitted[known[arg]] = 0;
+        } else valid = false;
+        return VISE_OK;
+    }
+};
+
+void checkRims() {
+    RimHost host;
+    workshop::Rims rims;
+    auto advance = [&](double dt) { rims.tick(&host.api, dt); CHECK(host.valid); };
+    auto put = [&](size_t choice) { rims.browse(choice); rims.select(); advance(.2); };
+    CHECK(rims.empty() && !rims.tick(&host.api, 1));
+    const workshop::RimList list{{{"A", "rim_ws_a", "a"}, {"B", "rim_ws_b", "b"}, {"Gone", "rim_ws_c", "c"}},
+                                 {{"demo_gta5", {"rim_demo", "rim_demo_rear"}}}, {}};
+    rims.load(list);
+    CHECK(rims.count() == 4 && rims.picture().empty());
+    advance(.2);
+    CHECK(rims.status() == "Original rims" && !host.added);
+
+    // Both axles change, and the choice is saved once the game has taken it.
+    put(1);
+    CHECK(rims.picture() == "a" && rims.status() == "Putting on A" && !rims.takeSave());
+    advance(1.6);
+    CHECK(rims.status() == "A" && host.wears("rim_ws_a", "rim_ws_a_rear") && host.added == 2);
+    CHECK((rims.takeSave() == workshop::RimChoices{{"demo_gta5", "rim_ws_a"}}) && !rims.takeSave());
+
+    // An old rim that blocks the new one comes off first.
+    host.stuck = true;
+    put(2);
+    advance(1.6);
+    CHECK(host.removed == 2);
+    advance(1.6);
+    CHECK(rims.status() == "B" && host.wears("rim_ws_b", "rim_ws_b_rear") && rims.takeSave());
+    host.stuck = false;
+
+    // A rim that the game does not know leaves the car and the saved choice alone.
+    put(3);
+    advance(1.6);
+    CHECK(rims.status() == "Not in the game: Gone" && host.wears("rim_ws_b", "rim_ws_b_rear") && !rims.takeSave());
+
+    // The next car of this model gets the saved rims, and a refresh of the menu does not lose them.
+    host.car = 43;
+    host.factory();
+    advance(.2);
+    CHECK(rims.status() == "Putting on B" && rims.index() == 2);
+    auto worn = list;
+    worn.worn = {{"demo_gta5", "rim_ws_b"}};
+    rims.load(worn);
+    advance(1.6);
+    CHECK(rims.status() == "B" && host.wears("rim_ws_b", "rim_ws_b_rear") && !rims.takeSave());
+
+    // Rims from the mod shop stay on when the player gets back in.
+    host.factory();
+    host.car = 0;
+    advance(.2);
+    CHECK(rims.status() == "Drive a Workshop car");
+    auto added = host.added;
+    host.car = 43;
+    advance(.2);
+    CHECK(host.added == added && host.wears("rim_demo", "rim_demo_rear"));
+
+    put(0);
+    advance(1.6);
+    CHECK(rims.status() == "Original rims" && rims.takeSave() == workshop::RimChoices{});
+
+    // Passengers and other cars can browse, but nothing happens to the car.
+    added = host.added;
+    host.driver = 9;
+    advance(.2);
+    put(1);
+    CHECK(rims.status() == "Drive a Workshop car" && rims.index() == 1);
+    host.driver = 1;
+    host.car = 44;
+    host.model = 5;
+    advance(.2);
+    put(1);
+    advance(1.6);
+    CHECK(rims.status() == "Not for this car" && host.added == added && !rims.takeSave());
+}
+
 int wmain(int argc, wchar_t** argv) try {
     CHECK(argc == 3);
+    checkRims();
     checkTransporter();
     checkLightning();
     checkWorldTransporter(2);
@@ -838,6 +978,28 @@ int wmain(int argc, wchar_t** argv) try {
     host.frame(.1);
     CHECK(host.visible && host.alpha==255 && host.restoredCars==3);
     CHECK(host.sets==host.destroyedSets);
+
+    // The rims rows only appear once Workshop has installed some. Browsing wraps like the vehicle row.
+    CHECK(!row("Rims").handle);
+    const auto list = f.root / "mods/stream/workshop-rims/rvr-rims-menu.json";
+    fs::create_directories(list.parent_path());
+    std::ofstream(list) << R"({"rims":[{"name":"First","part":"rim_ws_a","id":"a"},{"name":"Last","part":"rim_ws_b","id":"b"}],"cars":{}})";
+    action("Refresh vehicles");
+    host.until([]{ return row("Rims").handle; });
+    CHECK(row("Rims").info_text == "Drive a Workshop car");
+    auto browse = [&](const char* from, int value, const char* to) {
+        const auto h = row(from).handle;
+        CHECK(registry.set_int(h, value) == VISE_OK && registry.notify_int(h, value));
+        CHECK(row(to).handle == h);
+    };
+    CHECK(row("Original rims").int_max == 4 && row("Original rims").int_value == 1);
+    browse("Original rims", 0, "Last");
+    CHECK(row("Last").int_value == 3);
+    browse("Last", 4, "Original rims");
+    browse("Original rims", 2, "First");
+    browse("First", 2, "First");
+    for (int i = 0; i < 20; ++i) host.frame();
+    CHECK(row("Rims").info_text == "Drive a Workshop car" && selector().handle);
     shutdown(&host.api);
     CHECK(!registry.find_submenu(id));
     FreeLibrary(plugin);

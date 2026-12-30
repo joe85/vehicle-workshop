@@ -1,4 +1,5 @@
 use super::*;
+use crate::package::clip::encode;
 
 // A custom-named, three-frame folding joint with an X translation and a
 // rotation around Y. No game files or test-specific vehicle names needed.
@@ -67,7 +68,7 @@ fn custom_clip_becomes_model_specific_native_roof() -> Result<()> {
     assert_eq!(motion.tracks[0].keys[1][0], 0.5);
     assert!((motion.tracks[1].keys[2][3] - 0.75f32.sqrt()).abs() < 1e-6);
     let dict = "va_roadster_gta5";
-    let file = zcd::encode(dict, motion)?;
+    let file = encode(dict, "roof", motion)?;
     assert_eq!(&file[..8], b"RSC8\x41\x1f\0\0");
     let d = &file[16..];
     assert_eq!(u(d, 0x68), j(dict));
@@ -101,7 +102,7 @@ fn invalid_clips_do_not_produce_native_packages() {
     assert!(decode(&cycle, "other").is_err());
     let mut static_clip = source;
     static_clip[0x168..0x180].fill(0);
-    assert!(zcd::encode("va_static", decode(&static_clip, "fold").unwrap()).is_err());
+    assert!(encode("va_static", "roof", decode(&static_clip, "fold").unwrap()).is_err());
 }
 
 #[test]
