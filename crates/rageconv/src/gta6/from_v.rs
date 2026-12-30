@@ -1221,7 +1221,14 @@ pub(crate) fn prepare_level(
 // the outer pane can share both a bone and a VI shader. Use the original
 // material to distinguish them even when another LOD reorders the draws.
 // Authored glass records already identify their own source geometry.
-fn pane_draw(geos: &[Geometry], shaders: &[Shader], bone: i64, authored: Option<u16>) -> Option<u16> {
+#[derive(Debug, PartialEq, Eq)]
+enum PaneDraw {
+    Unique(u16),
+    Missing,
+    Ambiguous,
+}
+
+fn pane_draw_status(geos: &[Geometry], shaders: &[Shader], bone: i64, authored: Option<u16>) -> PaneDraw {
     let mut matches = geos.iter().enumerate().filter(|(_, g)| {
         if !g.bone_palette.as_ref().is_some_and(|p| p.contains(&bone)) {
             return false;
@@ -1232,9 +1239,17 @@ fn pane_draw(geos: &[Geometry], shaders: &[Shader], bone: i64, authored: Option<
             None => shader.extras.get("v_shader").and_then(Value::as_str) == Some("vehicle_vehglass"),
         }
     });
-    let (index, _) = matches.next()?;
-    if matches.next().is_some() { return None; }
-    u16::try_from(index).ok()
+    let Some((index, _)) = matches.next() else { return PaneDraw::Missing };
+    if matches.next().is_some() { return PaneDraw::Ambiguous; }
+    u16::try_from(index).map_or(PaneDraw::Missing, PaneDraw::Unique)
+}
+
+#[cfg(test)]
+fn pane_draw(geos: &[Geometry], shaders: &[Shader], bone: i64, authored: Option<u16>) -> Option<u16> {
+    match pane_draw_status(geos, shaders, bone, authored) {
+        PaneDraw::Unique(index) => Some(index),
+        PaneDraw::Missing | PaneDraw::Ambiguous => None,
+    }
 }
 
 fn has_exterior_glass_draw(geos: &[Geometry], shaders: &[Shader]) -> bool {
@@ -1260,11 +1275,13 @@ fn recovered_glass_distinguishes_inner_skin_from_breakable_pane() {
     assert_eq!(pane_draw(&geos, &shaders, 7, None), Some(1));
     assert_eq!(pane_draw(&geos, &shaders, 7, Some(10)), Some(0));
     assert_eq!(pane_draw(&geos, &shaders, 8, None), None);
+    assert_eq!(pane_draw_status(&geos, &shaders, 8, None), PaneDraw::Missing);
     assert_eq!(pane_draw(&geos[..1], &shaders, 7, None), None);
     geos.reverse();
     assert_eq!(pane_draw(&geos, &shaders, 7, None), Some(0));
     geos[1].shader_index = 1;
     assert_eq!(pane_draw(&geos, &shaders, 7, None), None);
+    assert_eq!(pane_draw_status(&geos, &shaders, 7, None), PaneDraw::Ambiguous);
 }
 
 #[test]
@@ -1421,10 +1438,17 @@ fn physics_stage(
         .and_then(Value::as_bytes)
     {
         let model = frag.drawable.lods.iter().flatten().next().and_then(|l| l.models.first());
-        let glass = super::window_collision::remap_glass(raw, &po.child_remap, |child, source| {
-            let bone = ph.groups[ph.children.get(child)?.group as usize].bone as i64;
-            let authored = src.extras.get("recovered_glass_raw").is_none().then_some(source);
-            pane_draw(&model?.geometries, &frag.drawable.shaders, bone, authored)
+        let recovered = src.extras.get("recovered_glass_raw").is_some();
+        let glass = super::window_collision::remap_glass_with(raw, &po.child_remap, |child, source| {
+            let bone = ph.groups[ph.children.get(child).ok_or(())?.group as usize].bone as i64;
+            let authored = (!recovered).then_some(source);
+            let geos = &model.ok_or(())?.geometries;
+            match pane_draw_status(geos, &frag.drawable.shaders, bone, authored) {
+                PaneDraw::Unique(index) => Ok(Some(index)),
+                // A duplicate/shadowed window bone folded into its parent door leaves no glass draw on that bone.
+                PaneDraw::Missing if recovered => Ok(None),
+                PaneDraw::Missing | PaneDraw::Ambiguous => Err(()),
+            }
         });
         if let Some(bytes) = glass {
             frag.extras.set("vehicle_glass_raw", Value::Bytes(bytes));

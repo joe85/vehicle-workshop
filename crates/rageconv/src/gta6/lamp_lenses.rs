@@ -603,14 +603,6 @@ fn switched_faces(
     if !known || palette.is_empty() || v.blend_indices.is_none() || v.blend_weights.is_none() {
         return None;
     }
-    if _diffuse(sh)
-        .ok()
-        .flatten()
-        .and_then(|t| t.get("source_texture").and_then(Value::as_str))
-        .is_some_and(|n| n.ends_with("_rvc_opaque"))
-    {
-        return None;
-    }
     let switches = |name: &str| is_lamp_joint(name) && (headlights || !is_headlight_joint(name));
     let switched: Vec<_> = palette.iter().map(|&b| switches(&bones[b as usize].name.to_ascii_lowercase())).collect();
     let (ids, weights) = dominant(v);
