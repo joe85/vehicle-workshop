@@ -22,7 +22,7 @@ type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";versi
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; hasMods?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
 type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
-type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; bogdy:boolean; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Wheels"|"Stock Vehicles"|"Settings"|"Queue"
 type VehicleList = "imports"|"installed"|"all"
 type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
@@ -1216,6 +1216,7 @@ function Workshop(){
     <article>
       {!data?<p>{t("dialogs.welcome.checking")}</p>:<>
         <div className="setupLine"><strong>{t("dialogs.welcome.runnerName")}</strong><span>{data.runner?data.manual?t("dialogs.welcome.selected"):t("dialogs.welcome.detected"):t("dialogs.welcome.folderNeeded")}</span></div>
+        {data.bogdy&&<p>{t("dialogs.welcome.bogdyMenu")}</p>}
         {data.runner?<code>{data.runner}</code>:<p>{t("dialogs.welcome.locatePrompt")}</p>}
         <div className="setupActions">
           <button className="outline" disabled={!!busy} onClick={()=>setupAction(t("dialogs.welcome.choosingFolder"),"choose_runner")}><FolderOpen size={17}/>{data.runner?t("dialogs.welcome.changeFolder"):t("dialogs.welcome.locateRunner")}</button>

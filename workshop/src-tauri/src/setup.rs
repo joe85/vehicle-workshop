@@ -65,7 +65,7 @@ pub(super) async fn check_vise_update(current: String) -> Result<Option<ViseRele
     }).await.map_err(err)?
 }
 
-const RUNNER_PROMPT: &str = "Choose the VODKA, Vodka Continued, VIctory Suspect or Darner runner folder, the LarpMoreBetter folder or its bin subfolder, or the Coroq folder or its VISE hook folder.";
+const RUNNER_PROMPT: &str = "Choose the VODKA, Vodka Continued, VIctory Suspect, VIctory Bogdy or Darner runner folder, the LarpMoreBetter folder or its bin subfolder, or the Coroq folder or its VISE hook folder.";
 const COROQ_PROMPT: &str = "Coroq has no VISE script hook yet. Add vise_kelvaroq_hook.dll from the VISE Kelvaroq bundle on its Mods page, then choose this folder again.";
 const COROQ_VISE: &str = "Coroq loads VISE as a script hook. Install or update it with the VISE Kelvaroq bundle.";
 
@@ -430,6 +430,12 @@ fn download_install(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Res
     run_installer(&bundle, folder, &release.version, &target.1)
 }
 
+fn bundled_bogdy_menu(folder: &Path) -> bool {
+    folder.join(launcher::BOGDY_EXE).is_file()
+        && folder.join("mods/BogdyMenu.asi").is_file()
+        && folder.join("mods/ViceHook.dll").is_file()
+}
+
 fn run_installer(bundle: &Path, folder: &Path, version: &str, menu: &str) -> Result<()> {
     // Keep the command fixed. Expand the picker path once inside quotes, with delayed expansion off.
     let mut cmd = system("cmd.exe")?;
@@ -441,6 +447,10 @@ fn run_installer(bundle: &Path, folder: &Path, version: &str, menu: &str) -> Res
         cmd.raw_arg(
             r#"/d /v:off /c .\Install-VISE.cmd /install "%WORKSHOP_VODKA_DIR%" -Menu "%WORKSHOP_VISE_MENU%""#,
         );
+        // Let VISE back up the bundled menu. Leave standalone ViceHook installs alone.
+        if bundled_bogdy_menu(folder) {
+            cmd.raw_arg("-DisableExternalViceHook");
+        }
     }
     #[cfg(not(windows))]
     return Err("VISE setup requires Windows.".into());
@@ -653,7 +663,7 @@ mod tests {
             return;
         }
         let src = Plugin::Vtol.source().unwrap();
-        for (exe, name) in [("vodka.exe", Some("jet")), ("victory-suspect.exe", None)] {
+        for (exe, name) in [("vodka.exe", Some("jet")), ("victory-suspect.exe", None), ("victory-amd.exe", None)] {
             let runner = dir.join(exe.replace(".exe", " runner"));
             fs::create_dir_all(runner.join("plugins")).unwrap();
             fs::write(dir.join("runner-path.txt"), runner.to_str().unwrap()).unwrap();
@@ -709,6 +719,26 @@ mod tests {
         fs::write(vise.join("plugins/vise-vfs.asi"), "").unwrap();
         assert_eq!(target(dir).unwrap(), vise.join("mods/stream/vehicles"));
         assert_eq!(check_target(dir, &vise, None).unwrap_err(), COROQ_VISE);
+    }
+
+    #[test]
+    fn bogdy_install_targets_the_runtime_and_only_parks_the_bundled_pair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::write(dir.join("runner-path.txt"), dir.to_str().unwrap()).unwrap();
+        fs::write(dir.join("VIctory-Bogdy-Launcher.exe"), "").unwrap();
+        assert!(runner(dir).is_none());
+        fs::write(dir.join("victory-amd.exe"), "").unwrap();
+        assert_eq!(runner(dir).as_deref(), Some(dir));
+        fs::create_dir(dir.join("mods")).unwrap();
+        fs::write(dir.join("mods/ViceHook.dll"), "").unwrap();
+        assert!(!bundled_bogdy_menu(dir));
+        fs::write(dir.join("mods/BogdyMenu.asi"), "").unwrap();
+        assert!(bundled_bogdy_menu(dir));
+        fs::create_dir(dir.join("plugins")).unwrap();
+        fs::write(dir.join("vise_core.dll"), "").unwrap();
+        fs::write(dir.join("plugins/vise-vfs.asi"), "").unwrap();
+        assert_eq!(target(dir).unwrap(), dir.join("mods/stream/vehicles"));
     }
 
     #[test]
@@ -806,6 +836,27 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let release = resolve(updates::latest_release(VISE_API).unwrap(), None).unwrap().unwrap();
         unpack(Path::new(&std::env::var_os("WORKSHOP_VISE_ZIP").unwrap()), t.path(), &release).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "downloads and runs official VISE in a disposable Bogdy directory"]
+    fn install_into_disposable_bogdy_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("VIctoryBogdy/launcher/versions/v3.4.1");
+        fs::create_dir_all(folder.join("mods")).unwrap();
+        fs::write(folder.join("victory-amd.exe"), b"test").unwrap();
+        let bundled = ["ViceHook.dll", "BogdyMenu.asi"];
+        for file in bundled {
+            fs::write(folder.join("mods").join(file), b"fixture").unwrap();
+        }
+        fs::write(tmp.path().join("runner-path.txt"), folder.to_str().unwrap()).unwrap();
+        download_install(tmp.path(), &folder, None).unwrap();
+        assert_eq!(target(tmp.path()).unwrap(), folder.join("mods/stream/vehicles"));
+        for file in bundled {
+            assert!(!folder.join("mods").join(file).exists());
+            assert_eq!(fs::read(folder.join("mods_disabled_external").join(file)).unwrap(), b"fixture");
+        }
     }
 
     #[cfg(windows)]
