@@ -12,6 +12,7 @@ use super::{
 use rageconv::{
     geometry::vertexblock as vb,
     ir::*,
+    textures::solid::solid_texture,
     value::{NdArray, Value as V},
 };
 

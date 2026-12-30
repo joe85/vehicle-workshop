@@ -97,7 +97,7 @@ pub(crate) fn bind_black_trim(
     bind_colour(mat, namespace, assets, generated, super::mapping::TRIM_BLACK, "trim")
 }
 
-fn bind_colour(
+pub(crate) fn bind_colour(
     mat: &mut MaterialInstance,
     namespace: &str,
     assets: &HashMap<String, Texture>,
@@ -207,7 +207,7 @@ fn paint_layer_keeps_the_base_under_transparent_pixels() {
     assert_eq!(rgba, [0, 0, 255, 255, 188, 0, 187, 255, 255, 0, 0, 255]);
 }
 
-pub(crate) enum ColourOp { Overlay, Tint, Panel }
+pub(crate) enum ColourOp { Overlay, OverlayPaint4, Tint, Panel }
 
 pub(crate) fn bind_colour_texture(
     mat: &mut MaterialInstance,
@@ -219,8 +219,8 @@ pub(crate) fn bind_colour_texture(
     op: ColourOp,
 ) -> Result<(), String> {
     let (name, label) = match op {
-        ColourOp::Overlay => (format!("rvc_layer_{:08x}", joaat(source)), "paint with livery"),
-        ColourOp::Tint => (format!("rvc_tint_{:08x}", joaat(source)), "secondary trim"),
+        ColourOp::Overlay | ColourOp::OverlayPaint4 => (format!("rvc_layer_{:08x}", joaat(source)), "paint with livery"),
+        ColourOp::Tint => (format!("rvc_tint_{:08x}_{:02x}{:02x}{:02x}", joaat(source), paint[0], paint[1], paint[2]), "palette trim"),
         ColourOp::Panel => (format!("rvc_panel_{:08x}", joaat(source)), "picked paint"),
     };
     let hash = joaat(&name) as i64;
@@ -233,11 +233,20 @@ pub(crate) fn bind_colour_texture(
         let tex = assets.get(source).ok_or("Missing paint layer")?;
         let mut mips = Vec::new();
         let (mut w, mut h) = (tex.width as usize, tex.height as usize);
-        for mip in &tex.mips {
+        // Baking a compressed paint4 mask as RGBA can add 85 MiB per
+        // level at 4K. Use the authored 2K mip when available, as in preview.
+        let mut levels = tex.mips.as_slice();
+        if matches!(op, ColourOp::OverlayPaint4) && w.max(h) > 2048 && levels.len() > 1 {
+            levels = &levels[1..];
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        let (width, height) = (w as i64, h as i64);
+        for mip in levels {
             let mut rgba = crate::textures::decode::decode_rgba(mip, w, h, tex.dxgi_format)
                 .map_err(|e| format!("Paint layer {source}: {e:?}"))?.data;
             match op {
-                ColourOp::Overlay => composite(&mut rgba, paint),
+                ColourOp::Overlay | ColourOp::OverlayPaint4 => composite(&mut rgba, paint),
                 ColourOp::Tint => crate::preview_style::tint_secondary(&mut rgba, paint),
                 ColourOp::Panel => {
                     crate::preview_style::tint_secondary(&mut rgba, paint);
@@ -249,7 +258,7 @@ pub(crate) fn bind_colour_texture(
             h = (h / 2).max(1);
         }
         generated.push(Texture {
-            name: Some(name.clone()), width: tex.width, height: tex.height,
+            name: Some(name.clone()), width, height,
             mip_count: mips.len() as i64, dxgi_format: 29, depth: 1, dimension: 2,
             mips, key64: Some(key), name_hash: Some(hash), extras: Dict::new(),
         });
@@ -332,17 +341,18 @@ fn trim_roughness(
     source: &str,
     assets: &HashMap<String, Texture>,
     generated: &mut Vec<Texture>,
+    secondary_panel: bool,
 ) -> Result<Option<String>, String> {
-    if plan.v_shader != "vehicle_mesh" || !plan.actions.iter().any(|a| {
+    if plan.v_shader != "vehicle_mesh" || !secondary_panel && !plan.actions.iter().any(|a| {
         a.source.eq_ignore_ascii_case("DiffuseColor")
-            && a.source_floats().is_some_and(|v| super::mapping::texture_driven(&v))
+            && a.source_floats().is_some_and(|v| super::mapping::texture_driven(&v) || v.starts_with(&[2., 7., 7.]))
     }) {
         return Ok(None);
     }
     let Some(base) = input(plan, "DiffuseTex").and_then(Value::as_str) else {
         return Ok(None);
     };
-    if base.eq_ignore_ascii_case(source) || !assets.contains_key(&base.to_lowercase()) {
+    if base.eq_ignore_ascii_case(source) || (!secondary_panel && !assets.contains_key(&base.to_lowercase())) {
         return Ok(None);
     }
     let Some(tex) = assets.get(source) else { return Ok(None) };
@@ -462,7 +472,7 @@ pub(crate) fn apply(
         binding
     } else if supplied {
         let converted = if slots == [SPEC] {
-            trim_roughness(plan, namespace, &source, assets, generated)?
+            trim_roughness(plan, namespace, &source, assets, generated, extras.get("secondary_panel").is_some())?
         } else {
             None
         };
@@ -492,12 +502,17 @@ pub(crate) fn apply(
     } else if let (Some(intensity), Some(falloff)) =
         (scalar(plan, "SpecularColor"), scalar(plan, "Specular"))
     {
-        let pearl = extras.get("fixed_pearl").is_some() && slots == [SPEC];
-        let code = endpoint(intensity, falloff) ^ if pearl { 0x07e0 } else { 0 };
+        let roughness = slots == [SPEC] && (paint || extras.get("fixed_pearl").is_some());
+        // V's specularIntensityMult is a multiplier, not an absolute
+        // reflectance. For baked paint with no supplied finish texture,
+        // estimate a clear coat (IOR 1.5, normal incidence reflectance 4%).
+        // Keep the highlight width from the authored falloff independent.
+        let strength = if paint && slots == [SPEC] { 0.04 * intensity } else { intensity };
+        let code = endpoint(strength, falloff) ^ if roughness { 0x07e0 } else { 0 };
         let name = swatch(namespace, code, assets, generated)?;
-        details.set("method", if pearl { "estimated pearl finish with linear roughness" } else { "estimated linear intensity and smoothness" });
+        details.set("method", if roughness { "estimated clear coat with linear roughness" } else { "estimated linear intensity and smoothness" });
         details.set("intensity", ((code >> 11) as f64) / 31.);
-        details.set(if pearl { "roughness" } else { "smoothness" }, (((code >> 5) & 63) as f64) / 63.);
+        details.set(if roughness { "roughness" } else { "smoothness" }, (((code >> 5) & 63) as f64) / 63.);
         handled.extend(["SpecularColor", "Specular"]);
         plan.approximations.push(format!("SpecularColor {intensity:.4}, falloff {falloff:.4} -> {name} (linear BC1, estimated highlight)"));
         name
@@ -665,7 +680,7 @@ mod tests {
             };
             let mut assets = HashMap::from([("packed".into(), tex)]);
             let mut output = vec![];
-            assert_eq!(trim_roughness(&src, "example", "packed", &assets, &mut output).unwrap(), None);
+            assert_eq!(trim_roughness(&src, "example", "packed", &assets, &mut output, false).unwrap(), None);
             assets.insert("base".into(), Texture::default());
             for _ in 0..2 {
                 let mut mat = reg.instantiate("standard_vehicle", None).unwrap();
@@ -683,6 +698,41 @@ mod tests {
                     assert!((255 - a[1]).abs_diff(b[1]) <= 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn single_layer_paint_converts_sharper_highlights_to_lower_roughness() {
+        let reg = ShaderRegistry::load().unwrap();
+        let mut mat = reg.instantiate("standard_vehicle", None).unwrap();
+        let mut generated = vec![];
+        for falloff in [10., 50.] {
+            let mut src = plan(1., falloff);
+            apply(&mut src, &mut mat, "car", &HashMap::new(), &mut generated, &mut Dict::new()).unwrap();
+        }
+        let green = |tex: &Texture| u16::from_le_bytes([tex.mips[0][0], tex.mips[0][1]]) & 0x07e0;
+        assert!(green(&generated[1]) < green(&generated[0]));
+        assert_eq!(green(&generated[1]) >> 5, 12);
+    }
+
+    #[test]
+    fn baked_paint_uses_coat_strength_without_changing_mesh_highlights() {
+        let reg = ShaderRegistry::load().unwrap();
+        let mut generated = Vec::new();
+        for (shader, multiplier, red) in [
+            ("vehicle_paint1", 1., 1), ("vehicle_paint4", 1., 1),
+            ("vehicle_paint4", 0., 0), ("vehicle_paint4", 2., 2),
+            ("vehicle_mesh", 1., 31),
+        ] {
+            let mut src = plan(multiplier, 50.);
+            src.v_shader = shader.into();
+            let mut mat = reg.instantiate("standard_vehicle", None).unwrap();
+            apply(&mut src, &mut mat, "car", &HashMap::new(), &mut generated, &mut Dict::new()).unwrap();
+            let binding = mat.texture(SPEC).unwrap().unwrap().get("source_texture").unwrap().as_str();
+            let tex = generated.iter().find(|t| t.name.as_deref() == binding).unwrap();
+            let code = u16::from_le_bytes([tex.mips[0][0], tex.mips[0][1]]);
+            assert_eq!(code >> 11, red);
+            assert_eq!((code >> 5) & 63, if shader == "vehicle_mesh" { 51 } else { 12 });
         }
     }
 
@@ -868,7 +918,8 @@ mod tests {
             assert_eq!(generated.len(), 1);
             let texture = &generated[0];
             assert_eq!(texture.dxgi_format, 71);
-            assert_eq!(texture.mips[0][..2], endpoint(0.6, 80.).to_le_bytes());
+            // R = round(.04 * .6 * 31), G = round(sqrt(2 / 82) * 63).
+            assert_eq!(texture.mips[0][..2], ((1u16 << 11) | (10 << 5)).to_le_bytes());
             assert_eq!(
                 mat.texture(SPEC)
                     .unwrap()

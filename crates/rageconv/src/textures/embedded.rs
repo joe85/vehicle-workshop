@@ -336,7 +336,7 @@ pub fn prepare_textures<P: AsRef<Path>>(
 }
 
 /// Apply the same key, color space and format conversion to YTD and YFT assets.
-pub(crate) fn prepare_texture(
+pub fn prepare_texture(
     mut t: Texture,
     model: Option<&str>,
     report: Option<&mut ConversionReport>,

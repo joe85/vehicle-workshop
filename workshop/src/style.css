@@ -366,3 +366,23 @@ body.motion{
   .selectionActions h2{font-size:16px}
   .vehicleBar .outline svg{display:none}
 }
+/* Wheels */
+.wheelGrid{grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+.wheelPicture{display:grid;place-items:center;width:100%;aspect-ratio:4/3;background:#2a2b2f;color:#77777d;overflow:hidden}
+.wheelGrid .card img,.wheelDetails .stage img{width:100%;height:100%;aspect-ratio:auto;object-fit:cover}
+.wheelGrid .info{grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.wheelGrid .info strong{font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wheelGrid .info small{min-width:0;overflow:hidden;white-space:nowrap}.wheelGrid .info small>i,.wheelGrid .info small>em{flex:none}.wheelGrid .info small>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.wheelHint{color:#aaaab0;margin:0 0 18px;font-size:14px}
+.wheelStatus{display:flex;align-items:center;gap:10px;color:var(--amber);margin:0 0 16px}
+.wheelEmpty{display:grid;justify-items:center;text-align:center;gap:14px;padding:clamp(40px,10vh,100px) 24px}
+.wheelEmpty>svg{color:var(--amber)}
+.wheelDetails{width:min(620px,90vw)}
+.wheelDetails>article>p{margin:14px 0 6px}
+.wheelColors{border:0;margin:18px 0 0;padding:0;min-width:0}
+.wheelColors legend{padding:0;margin-bottom:10px;font-weight:600}
+.wheelColors>div{display:flex;flex-wrap:wrap;gap:8px}
+.wheelColors button{display:flex;align-items:center;gap:8px;border:1px solid #505053;border-radius:7px;padding:7px 12px;background:#121214;color:inherit}
+.wheelColors button[aria-pressed=true]{border-color:var(--amber);color:var(--amber)}
+.wheelColors i{width:16px;height:16px;border-radius:50%;border:1px solid #0006}
+.wheelColors small{display:block;margin-top:10px;color:#aaaab0}

@@ -23,6 +23,7 @@ use launcher::vehicle_limit;
 mod psin;
 mod setup;
 mod updates;
+mod wheels;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -903,6 +904,12 @@ fn main() {
             car_plate,
             car_plate_support,
             change_package,
+            wheels::wheel_library,
+            wheels::wheel_picture,
+            wheels::choose_wheel_files,
+            wheels::import_wheels,
+            wheels::change_wheels,
+            wheels::color_wheel,
             jobs::cancel_vehicle_jobs,
             gallery_image
         ])

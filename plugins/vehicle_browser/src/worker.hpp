@@ -16,6 +16,7 @@ public:
     ~Worker();
     void request(std::string model, Angle angle = Angle::Quarter);
     void save(Models favorites);
+    void save(RimChoices worn);
     bool saveFailed();
     void cancel();
     void play(Cue cue);
@@ -42,6 +43,7 @@ private:
     Angle angle_{};
     std::optional<Catalog> catalog_;
     std::optional<Models> save_;
+    std::optional<RimChoices> saveRims_;
     bool saveFailed_{};
     std::optional<Image> image_;
     std::thread thread_;

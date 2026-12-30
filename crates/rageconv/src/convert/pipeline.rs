@@ -1080,6 +1080,10 @@ fn convert_level(
         crate::convert::glowing::tint_door_lights(&mut g5.fragment.drawable, colour);
     }
     let shaders = &mut g5.fragment.drawable.shaders;
+    let solids = crate::textures::draw_plain_meshes(shaders, name, |key| {
+        texs.iter().find(|t| t.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(key)))
+    });
+    texs.extend(solids);
     crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
     crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
     for (lamp, colour) in crate::convert::lens_colour::colour_lamps(&mut g5.fragment.drawable, &mut texs, name) {
@@ -1112,8 +1116,14 @@ fn convert_level(
     for tx in &texs {
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
+    let local = if o.textures == "embedded" && o.name.is_some() {
+        crate::preview_style::selected_finish(folder, &model, &g5.fragment.drawable, &assets, o.livery.as_deref())
+    } else {
+        Default::default()
+    };
     let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
-    let [authored, mut secondary_paint] = crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft);
+    let [authored, mut secondary_paint] = local.factory_pair.map(|pair| pair.map(Some))
+        .unwrap_or_else(|| crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft));
     let picked = o.paint.colour().filter(|_| !aircraft && !boat && !bike);
     if picked.is_some() && secondary_paint.is_some() && secondary_paint == authored {
         secondary_paint = picked; // A car in one colour stays in one colour.
@@ -1121,7 +1131,7 @@ fn convert_level(
     // Leave the panels on the native paint so they can be resprayed, unless artwork has to be blended into the colour.
     let repaintable = o.paint == crate::paint_choice::PaintChoice::Unlocked && !aircraft && authored.is_some()
         && crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets).is_empty()
-        && crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets).liveries.is_empty();
+        && local.liveries.is_empty();
     let primary = picked.or(authored).filter(|_| !repaintable);
     if repaintable {
         report.add("info", "materials", "Single factory colour left on repaintable native paint");
@@ -1195,11 +1205,6 @@ fn convert_level(
             report.add("approximation", "geometry", format!("Omitted {removed} duplicate faces under painted panels"));
         }
     }
-    let local = if o.textures == "embedded" && o.name.is_some() {
-        crate::preview_style::local_finish(folder, &model, &g5.fragment.drawable, &assets)
-    } else {
-        Default::default()
-    };
     if primary.or(bike_paint).is_some() {
         paint_layers.extend(local.liveries);
     }
@@ -1243,6 +1248,7 @@ fn convert_level(
         picked_paint: picked.is_some(),
         // The factory pearl belongs to the factory colour.
         pearl: crate::preview_style::car_pearl(folder, &model).filter(|_| picked.is_none()),
+        dashboard: crate::preview_style::dashboard_paint(folder, &model),
         secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
         bike_paint,
         paint_layers,
@@ -1252,6 +1258,7 @@ fn convert_level(
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
         preserve_skin: boat || fixed_wing,
         alpha_badges: boat || fixed_wing,
+        livery_bindings: local.bindings,
         livery: o.livery.clone(),
         livery_paintable: o.livery_paintable,
         livery_bg: o.livery_bg.or_else(|| {
@@ -1535,8 +1542,11 @@ pub fn convert_levels(
     let mut levels = BodyLevels::default();
     let mod_cache = (!base.mods.is_empty()).then(|| std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())));
     let (high, mid) = (&plan[0], &plan[1]);
+    // Opt-in test: allow a detailed near mesh even when the authored middle
+    // slots differ. Keep the usual rig, texture and triangle-count checks.
+    let test_near = option_env!("RAGECONV_TEST_NEAR_HI") == Some("1");
     if base.plate.is_none() && high.source != mid.source && level_suffix(&mid.source).is_empty()
-        && matches!(mid.lods.as_slice(), [a, b] if a == b)
+        && matches!(mid.lods.as_slice(), [a, b] if a == b || test_near)
     {
         levels.near = Some((high.source.clone(), high.lods[0]));
     }

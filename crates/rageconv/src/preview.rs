@@ -2,7 +2,7 @@
 mod cycles;
 pub static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 use rageconv::{ir::*, preview_style as style, textures::decode::decode_rgba};
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, path::{Path, PathBuf}};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Point = [f32; 3];
 const W: usize = 1920;
@@ -86,8 +86,8 @@ fn material_with(
                 Some(&supplied),
                 &selector,
             ));
-    let glass = key.contains("glass")
-        && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied));
+    let glass = rageconv::materials::mapping::flake_lens(s, assets)
+        || (key.contains("glass") && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied)));
     let secondary = s.params.iter().any(|p| {
         p.name.as_deref() == Some("matDiffuseColor")
             && p.value
@@ -99,7 +99,8 @@ fn material_with(
     use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
     let trim = shared_black_trim(s, assets)
         .or_else(|| extra_assets.and_then(|m| shared_black_trim(s, m)));
-    let chrome = trim == Some(TrimFinish::Chrome) || !paint
+    let chrome = rageconv::materials::mapping::polished_hardware(s, assets)
+        || trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -126,9 +127,8 @@ fn material_with(
     // without a _sign_ name. Keep supplied bases, masks and swatches intact.
     let overlay = if paint {
         let second = sampler("DiffuseSampler2");
-        if second.contains("_sign_")
-            || (key == "vehicle_paint4" && second == "blank"
-                && paint_layer == Some(rageconv::convert::mods::KIT_TEXTURE))
+        if rageconv::materials::mapping::sign_name(&second).is_some()
+            || (!second.is_empty() && paint_layer.is_some())
         {
             if paint_layer == Some("") {
                 None
@@ -146,6 +146,10 @@ fn material_with(
             decode(&second).filter(|(w, h, pixels)| {
                 *w >= 64 && *h >= 64 && rageconv::materials::mapping::is_colour_atlas(pixels)
             })
+        } else if key.starts_with("vehicle_paint") && !second.is_empty() {
+            decode(&second).filter(|(_, _, pixels)| {
+                rageconv::materials::mapping::unnumbered_artwork(s, &second, pixels)
+            })
         } else {
             None
         }
@@ -156,7 +160,7 @@ fn material_with(
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
     } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
-        if paint && overlay.is_none() && paint_layer.is_none() {
+        if paint && overlay.is_none() && paint_layer.is_none_or(str::is_empty) {
             name =
                 rageconv::materials::mapping::primary_paint_skin(s, Some(assets), &|b, w, h, f| {
                     decode_rgba(b, w as usize, h as usize, f)
@@ -196,7 +200,8 @@ fn material_with(
             1.
         } else if trim == Some(TrimFinish::Textured) {
             // The fallback renderer has a single gloss value per material.
-            decode(&sampler("SpecSampler"))
+            rageconv::materials::mapping::mesh_texture(s, "SpecSampler")
+                .and_then(|name| decode(&name.to_lowercase()))
                 .and_then(|(_, _, pixels)| pixels.get(1).copied())
                 .map_or(0.12, |g| (g as f32 / 255.).min(0.99))
         } else if paint && aircraft {
@@ -788,6 +793,11 @@ pub fn run(folder: &Path) -> Result<()> {
             }
         }
     }
+    for tex in rageconv::textures::draw_plain_meshes(&mut d.shaders, model, |key| assets.get(key)) {
+        if let Some(name) = &tex.name {
+            assets.insert(name.clone(), tex);
+        }
+    }
     let layers = rageconv::materials::mapping::paint_layers(d, &assets);
     let removed = rageconv::convert::extras::resolve_paint_overlap(d, &layers);
     if removed > 0 { eprintln!("Omitted {removed} duplicate faces under painted panels"); }
@@ -802,10 +812,19 @@ pub fn run(folder: &Path) -> Result<()> {
         }
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
-    let local = style::local_finish(folder, model, d, &assets);
+    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
+    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
+    let local = style::selected_finish(folder, model, d, &assets, selected_livery.as_deref());
     let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
-    let mut paints = style::paints(folder, model, None, &names);
-    let [authored, mut secondary] = style::fixed_car_paints(folder, model);
+    let mut paints = if let Some([p, s]) = local.factory_pair {
+        let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
+        (hex(p), hex(s))
+    } else {
+        style::paints(folder, model, None, &names)
+    };
+    let dashboard = style::dashboard_paint(folder, model);
+    let [authored, mut secondary] = local.factory_pair.map(|pair| pair.map(Some))
+        .unwrap_or_else(|| style::fixed_car_paints(folder, model));
     if let Some([r, g, b]) = picked {
         let hex = format!("{r:02x}{g:02x}{b:02x}");
         if paints.0 == paints.1 {
@@ -818,8 +837,6 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
-    let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
-    let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
     let mats: Vec<_> = d
         .shaders
         .iter()
@@ -832,13 +849,25 @@ pub fn run(folder: &Path) -> Result<()> {
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
-            let layer = rageconv::convert::mods::kit_layer(d, s)
-                .or(selected_livery.as_deref())
-                .or_else(|| local.liveries.get(&i).or_else(|| layers.get(&i)).map(String::as_str));
+            let layer = local.bindings.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
             let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
-            if style::secondary_mesh(s) {
-                if let (Some(tint), Some((_, _, data))) = (secondary, &mut m.tex) {
+            let tint = style::mesh_tint(s, secondary, dashboard);
+            let panel = m.tex.as_ref().filter(|_| m.uses_livery_uv).and_then(|(w,h,rgba)| {
+                rageconv::materials::livery::compose_panel(d, i, &assets, (*w,*h,rgba),
+                    tint.unwrap_or_else(|| m.color.map(|c| c as u8)))
+            });
+            if let Some(panel) = panel {
+                m.tex = Some(panel);
+                m.uses_livery_uv = false;
+            } else if let Some(tint) = tint {
+                if let Some((_, _, data)) = &mut m.tex {
                     style::tint_secondary(data, tint);
+                } else if style::secondary_mesh(s) && s.params.iter().any(|p| {
+                    p.name.as_deref() == Some("DiffuseSampler")
+                        && p.value.get("name").and_then(|v| v.as_str())
+                            .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_smallspecmap"))
+                }) {
+                    m.color = tint.map(f32::from);
                 }
             }
             if !assets.contains_key("vehicle_generic_smallspecmap") && m.tex.is_some() {
@@ -1095,6 +1124,100 @@ fn extra_draws(d: &Drawable, bone_name: &str) -> Vec<Draw> {
     out
 }
 
+/// Wheels borrow plain textures that ship with GTA V and are not in the pack, and draw chrome as a dark swatch that only
+/// the game's reflections brighten.
+fn wheel_finish(s: &Shader, assets: &HashMap<String, Texture>, mut m: Material) -> Material {
+    const SWATCH: i64 = 128;
+    let name = s
+        .params
+        .iter()
+        .filter(|p| p.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains("diffuse")))
+        .find_map(|p| Some(p.value.get("name")?.as_str()?.to_lowercase()))
+        .unwrap_or_default();
+    let plain = assets.get(&name).is_none_or(|t| (t.width.max(t.height) as i64) <= SWATCH);
+    let missing = !assets.contains_key(&name);
+    if plain && (["chrome", "crome", "mirror"].iter().any(|w| name.contains(w)))
+        || missing && name == "vehicle_generic_smallspecmap"
+    {
+        m.color = [160., 162., 164.];
+        m.tex = None;
+        m.gloss = 1.;
+        m.tire = false;
+    } else if missing && name.contains("black") {
+        m.color = [24., 25., 27.];
+    }
+    m
+}
+/// The linear colour of a repainted part, and how much brighter than its texture it is. Without that it is plain.
+type WheelPaint = Option<(Point, Option<f32>)>;
+/// Draws mod shop wheels, each from its file to its picture. A wheel that cannot be read is skipped.
+/// `paint` gives the parts of a wheel their chosen colours, and `tint` puts one on a texel.
+pub fn render_wheels(
+    wheels: &[(PathBuf, PathBuf)],
+    paint: impl Fn(usize, &[Shader], &[Texture]) -> Result<Vec<WheelPaint>> + Sync,
+    tint: fn([u8; 3], Point, f32) -> [u8; 3],
+) -> Result<()> {
+    const SIZE: [usize; 2] = [512, 384];
+    // The wheels face -X. A small turn shows how deep the rim is.
+    const ANGLE: f32 = -62.;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 8);
+    let paints = ("b4b7bc".to_string(), "b4b7bc".to_string());
+    let draw = |i: usize, from: &Path, to: &Path| -> Result<()> {
+        let d = rageconv::gta5::read_ydr(from)?;
+        let assets = d
+            .embedded_textures
+            .iter()
+            .filter_map(|t| Some((t.name.as_ref()?.to_lowercase(), t.clone())))
+            .collect();
+        let mut mats: Vec<_> = d.shaders.iter().map(|s| wheel_finish(s, &assets, material(s, &assets, &paints, false, None, None))).collect();
+        for (m, part) in mats.iter_mut().zip(paint(i, &d.shaders, &d.embedded_textures)?) {
+            let Some((colour, gain)) = part else { continue };
+            (m.paint, m.glass, m.tire) = (false, false, false);
+            m.gloss = m.gloss.max(0.48);
+            m.color = tint([255; 3], colour, 1.).map(f32::from);
+            match (gain, &mut m.tex) {
+                (Some(gain), Some((_, _, texels))) => {
+                    for p in texels.chunks_exact_mut(4) {
+                        let rgb = tint([p[0], p[1], p[2]], colour, gain);
+                        p[..3].copy_from_slice(&rgb);
+                    }
+                }
+                _ => m.tex = None,
+            }
+        }        let mut draws: Vec<_> = meshes(&d).map(|g| geometry(g, [0.; 3], false)).collect();
+        draws.retain(|d| d.mat < mats.len() && !d.faces.is_empty());
+        if draws.is_empty() {
+            return Err("Nothing to draw".into());
+        }
+        draws.sort_by_key(|d| mats[d.mat].glass);
+        let floor = studio::Floor::new(&draws, &mats);
+        let [w, h] = SIZE;
+        let img = studio::render_part(&draws, &mats, ANGLE, w, h, &floor);
+        let tmp = to.with_extension("png.tmp");
+        save_rgb(&tmp, &img, w as u32, h as u32)?;
+        fs::rename(tmp, to)?;
+        Ok(())
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((from, to)) = wheels.get(i) else { return };
+                    if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    match draw(i, from, to) {
+                        Ok(()) => println!("workshop:Picture {}", to.display()),
+                        Err(e) => println!("workshop:No picture for {}: {e}", from.display()),
+                    }
+                }
+            });
+        }
+    });
+    Ok(())
+}
 pub fn render_mods(folder: &Path) -> Result<()> {
     let model = folder
         .file_name()

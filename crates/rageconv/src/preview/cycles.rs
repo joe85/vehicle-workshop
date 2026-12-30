@@ -56,6 +56,10 @@ fn surface(
     let lantern = name.contains("glass") && !m.glass;
     let param = |key: &str| s.params.iter().find(|p| p.name.as_deref() == Some(key));
     let map = |sampler: &str| -> Option<&Texture> {
+        if name == "vehicle_mesh" {
+            let texture = rageconv::materials::mapping::mesh_texture(s, sampler)?;
+            return assets.get(&texture.to_lowercase());
+        }
         assets.get(&param(sampler)?.value.get("name")?.as_str()?.to_lowercase())
     };
     let packed = |key: &str, role: &str| -> Result<bool> {

@@ -3,6 +3,7 @@
 #include <vise_game.hpp>
 #include "pause.hpp"
 #include "panel.hpp"
+#include "rims.hpp"
 #include "spawn.hpp"
 #include "worker.hpp"
 #include "vehicle_pool.hpp"
@@ -54,6 +55,8 @@ struct Browser {
     Worker worker;
     Panel panel;
     Spawn spawn;
+    Rims rims;
+    bool viewingRims{};
     uint64_t soundDeadline{};
     SpawnShortcut shortcut;
     Garage garage;
@@ -75,7 +78,7 @@ struct Browser {
     HMODULE module{};
     const Menu* menu{};
     GetState state{};
-    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{}, hydraulicsRow{};
+    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{}, fitted{}, rim{}, hydraulicsRow{};
     std::string lastStatus;
     std::array<char, 32768> snapshot{};
 
@@ -112,7 +115,7 @@ struct Browser {
         menu = nullptr;
         state = nullptr;
         submenu = list = page = counter = gallery = refresh = 0;
-        feedback = inside = 0;
+        feedback = inside = fitted = rim = hydraulicsRow = 0;
         open = hidden = false;
         if (!scanning && !browsing) worker.cancel();
         panel.invalidate();
@@ -127,10 +130,39 @@ struct Browser {
         menu->set_description(list, description.c_str());
     }
 
+    // The panel follows the row used last: the vehicles or the rims.
+    std::string pictured() const {
+        const auto id = viewingRims ? rims.picture() : std::string{};
+        return id.empty() ? models[index] : "rim/" + id;
+    }
+
+    void updateRims() {
+        if (!rim) return;
+        menu->set_info_text(fitted, rims.status().c_str());
+        menu->set_label(rim, rims.name(rims.index()).c_str());
+        menu->set_int(rim, int32_t(rims.index() + 1));
+    }
+
+    void chooseRim(int32_t value) {
+        if (!resident() || scanning || !rim) return;
+        const auto count = int32_t(rims.count());
+        if (value < 0 || value > count + 1) return;
+        // The same extra stops as in the vehicle row, so Select can be told apart.
+        if (value == int32_t(rims.index()) + 1) {
+            if (currentPage() == Page::Workshop) rims.select();
+            return;
+        }
+        rims.browse(size_t(value == 0 ? count : value == count + 1 ? 1 : value) - 1);
+        viewingRims = true;
+        updateRims();
+        if (open) show(true);
+    }
+
     void show(bool enable) {
         open = enable && canPreview() && !models.empty() && !scanning;
         panel.invalidate();
-        if (open) worker.request(models[index]);
+        if (!enable) viewingRims = false;
+        if (open) worker.request(pictured());
         else if (!scanning) worker.cancel();
         if (gallery && canPreview()) menu->set_label(gallery, hidden ? "Open gallery" : "Close gallery");
     }
@@ -153,6 +185,7 @@ struct Browser {
         const size_t next = first + size_t(value - 1);
         if (next == index) return;
         index = next;
+        viewingRims = false;
         updateSelection();
         if (open) show(true);
     }
@@ -162,6 +195,7 @@ struct Browser {
         const size_t next = size_t(number - 1) * pageSize;
         if (next >= models.size() || next / pageSize == index / pageSize) return;
         index = next;
+        viewingRims = false;
         if (!rows()) detach();
         else if (open) show(true);
     }
@@ -203,7 +237,7 @@ struct Browser {
     }
 
     bool rows() {
-        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside, &hydraulicsRow}) {
+        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside, &fitted, &rim, &hydraulicsRow}) {
             if (*row) menu->unregister_item(*row);
             *row = 0;
         }
@@ -228,6 +262,13 @@ struct Browser {
             if (menu->register_toggle && menu->register_toggle(pageId, "Spawn inside",
                     "Enter the driver or pilot seat of the vehicle you spawn.", spawnInside,
                     &dispatch<&Browser::setSpawnInside, int32_t>, this, &inside) != VISE_OK) return false;
+            if (!rims.empty()) {
+                if (menu->register_info(pageId, "Rims", rims.status().c_str(), &fitted) != VISE_OK
+                    || menu->register_int(pageId, rims.name(rims.index()).c_str(),
+                        "Rims from Workshop's Wheels page. Left / Right to browse. Select to put them on the car you drive.",
+                        int32_t(rims.index() + 1), 0, int32_t(rims.count() + 1), 1,
+                        &dispatch<&Browser::chooseRim, int32_t>, this, &rim) != VISE_OK) return false;
+            }
             if (menu->register_int(pageId, "Hydraulics",
                     "1 Rotation, 2 Off. Left / Right to change.",
                     hydraulics + 1, 1, 2, 1,
@@ -456,6 +497,11 @@ struct Browser {
             if (!lastStatus.empty()) vise::Host(host).log(VISE_LOG_INFO,"[workshop-browser] "+lastStatus);
             if (feedback) menu->set_info_text(feedback, lastStatus.empty() ? "X / Select" : lastStatus.c_str());
         }
+        if (rims.tick(host, seconds)) {
+            updateRims();
+            if (open && viewingRims) show(true);
+        }
+        if (auto worn = rims.takeSave()) worker.save(std::move(*worn));
         loadVehicles();
         if (refreshRows && !browsing) {
             refreshRows=false;
@@ -472,6 +518,7 @@ struct Browser {
                 auto selected = models.empty() ? std::string{} : models[index];
                 models.clear();
                 for (const auto& car : result->cars) models.push_back(car.id);
+                rims.load(std::move(result->rims));
                 garage.load(std::move(*result));
                 const auto match = std::find(models.begin(), models.end(), selected);
                 index = match == models.end() ? 0 : size_t(match - models.begin());
@@ -577,7 +624,8 @@ struct Browser {
         }
         if (!open) show(true);
         if (auto image = worker.takeImage()) panel.upload(*d, *image);
-        panel.paint(*d, models[index], position);
+        if (viewingRims) panel.paint(*d, rims.name(rims.index()), "Rims");
+        else panel.paint(*d, models[index], position);
     }
 
     void unregister() {
