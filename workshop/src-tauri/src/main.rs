@@ -70,6 +70,7 @@ struct Vehicle {
     build: Option<PackageBuild>,
     dimensions: Option<Dimensions>,
     name: String,
+    model: String,
     imported_at: u64,
     files: Vec<String>,
     missing: Vec<String>,
@@ -187,6 +188,7 @@ fn installed(folder: PathBuf, thumbs: &Path, current: &semver::Version) -> Optio
     Some(Vehicle {
         build: Some(package_build(version, current)),
         imported_at: created_ms(&folder),
+        model: name.clone(),
         name,
         folder,
         files,
@@ -197,11 +199,33 @@ fn installed(folder: PathBuf, thumbs: &Path, current: &semver::Version) -> Optio
         package: true,
     })
 }
+fn source_model_name(folder: &Path) -> String {
+    let fallback = folder
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let Ok(text) = fs::read_to_string(folder.join("rvr-source-model.txt")) else {
+        return fallback;
+    };
+    let name = text.trim().to_ascii_lowercase();
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return fallback;
+    }
+    name
+}
+
 fn imported(folder: PathBuf) -> Option<Vehicle> {
     let name = folder.file_name()?.to_str()?.to_string();
     if !safe(&name) {
         return None;
     }
+    let model = source_model_name(&folder);
     let mut files: Vec<_> = fs::read_dir(&folder)
         .ok()?
         .flatten()
@@ -213,8 +237,8 @@ fn imported(folder: PathBuf) -> Option<Vehicle> {
         return None;
     }
     let mut missing = vec![];
-    if !files.contains(&format!("{name}.ytd")) {
-        missing.push(format!("{name}.ytd"))
+    if !files.contains(&format!("{model}.ytd")) {
+        missing.push(format!("{model}.ytd"))
     }
     let image = preview(&folder.join("preview.png"));
     Some(Vehicle {
@@ -222,6 +246,7 @@ fn imported(folder: PathBuf) -> Option<Vehicle> {
         dimensions: dimensions(&folder),
         imported_at: created_ms(&folder),
         name,
+        model,
         folder,
         files,
         missing,

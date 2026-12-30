@@ -745,10 +745,8 @@ fn preview_filters_grounded_bike_extras_before_rendering() {
 }
 
 pub fn run(folder: &Path) -> Result<()> {
-    let model = folder
-        .file_name()
-        .and_then(|x| x.to_str())
-        .ok_or("No model name")?;
+    let model_owned = crate::package::source_model(folder);
+    let model = model_owned.as_str();
     let hi = folder.join(format!("{model}_hi.yft"));
     let source = if hi.is_file() {
         hi

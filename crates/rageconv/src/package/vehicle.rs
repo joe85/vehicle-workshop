@@ -479,6 +479,7 @@ pub fn build(
     vi: &Path,
     source: &Path,
     name: &str,
+    source_base: &str,
     tmp: &Path,
     layouts: &BTreeMap<String, Layout>,
     settings: &handling::tuning::Settings,
@@ -487,10 +488,7 @@ pub fn build(
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
 ) -> Result<PathBuf> {
-    let base = name
-        .strip_suffix("_gta5")
-        .ok_or("Expected imported model")?;
-    let mut args = body_sources(source, base)?;
+    let mut args = body_sources(source, source_base)?;
     let mut textures: Vec<_> = fs::read_dir(source)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e == "ytd"))
@@ -502,7 +500,7 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof, mut windows }) = select(vi, source, source_base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
@@ -524,7 +522,7 @@ pub fn build(
     let movers = if car { windows.movers() } else { vec![] };
     println!("workshop:Converting all three levels");
     let mut options = rageconv::convert::pipeline::parse_convert_args(&args)?;
-    options.mods = mods::resolve(source, base, selected_mods)?;
+    options.mods = mods::resolve(source, source_base, selected_mods)?;
     options.popup_pods = pods.filter(|plan| car && !options.mods.iter().any(|m|
         m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&plan.bone))));
     // Require the same unoccupied door and transverse hinge in every source file.
@@ -543,7 +541,7 @@ pub fn build(
     options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
     options.livery_bg = mods::resolve_livery_bg(selected_mods);
     options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
-    options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
+    options.shells = mods::remaining_shells(source, source_base, selected_mods, rageconv::convert::shell::find_shells(source, source_base))?
         .into_iter().map(|p| p.display().to_string()).collect();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
@@ -552,7 +550,7 @@ pub fn build(
     options.recover_physics = car;
     options.driver_seat = steering.and_then(|s| s.fit(&t));
     if transport::supported(&t) {
-        options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
+        options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,source_base)
             .filter(|p| p.pilot_right || p.swap_panels);
     }
     options.high_beams = lights::high_beams(&front, |name| rig.contains_key(name));
@@ -573,7 +571,7 @@ pub fn build(
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures))
+        .then(|| assemblies::Assembly::convert(vi, source, name, source_base, &textures))
         .flatten();
     if let Some(own) = &assembly {
         options.brake_inset = own.brake_inset;

@@ -38,10 +38,8 @@ impl Identifier {
     }
 
     pub fn original(src: &Path) -> Self {
-        let Some(base) = src.file_name().and_then(|s| s.to_str()) else {
-            return Self::default();
-        };
-        let Some(row) = rageconv::preview_style::model_entry(src, "vehicles.meta", base) else {
+        let base = install::source_model(src);
+        let Some(row) = rageconv::preview_style::model_entry(src, "vehicles.meta", &base) else {
             return Self::default();
         };
         let field = |tag| {

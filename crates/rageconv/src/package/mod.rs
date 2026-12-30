@@ -21,6 +21,11 @@ mod roof;
 mod vehicle;
 mod wheels;
 mod windows;
+
+pub fn source_model(dir: &std::path::Path) -> String {
+    install::source_model(dir)
+}
+
 fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> &'a str {
     n.children()
         .find(|c| c.has_tag_name(tag))
@@ -127,18 +132,18 @@ pub fn run(args: &[String]) -> Result<()> {
             use rageconv::preview_style as style;
             let src = Path::new(path);
             install::plain(src)?;
-            let base = src.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
-            let factory = style::first_primary(src, base).map(|c| PaintChoice::Colour(c).text());
-            let fixed = style::fixed_car_paints(src, base)[0].is_some();
-            let car = !style::motorcycle(src, base, &[]) && !style::aircraft(src, base, &[]) && !style::watercraft(src, base, &[]);
+            let base = install::source_model(src);
+            let factory = style::first_primary(src, &base).map(|c| PaintChoice::Colour(c).text());
+            let fixed = style::fixed_car_paints(src, &base)[0].is_some();
+            let car = !style::motorcycle(src, &base, &[]) && !style::aircraft(src, &base, &[]) && !style::watercraft(src, &base, &[]);
             println!("{}", json!({"saved":PaintChoice::load(src)?.text(),"factory":factory,"fixed":fixed,"car":car}));
             return Ok(());
         }
         if action == "plate-support" {
             let source = Path::new(path);
             install::plain(source)?;
-            let base = source.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
-            let files = vehicle::body_sources(source, base)?;
+            let base = install::source_model(source);
+            let files = vehicle::body_sources(source, &base)?;
             println!("{}", rageconv::convert::pipeline::supports_plate(&files)?);
             return Ok(());
         }

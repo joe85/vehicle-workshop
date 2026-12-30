@@ -18,7 +18,7 @@ import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
-type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; hasMods?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
+type Vehicle = {name:string; model:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; hasMods?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
 type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
 type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
@@ -43,7 +43,7 @@ function combineVehicles(rows:Vehicle[],root:string){
     const name=source.name+"_gta5"
     const pkg=cars.get(name)
     cars.set(name,{...(pkg??source),name,source:source.name,imported_at:source.imported_at||pkg?.imported_at||0,
-      sourceReady:!source.missing.length&&["","_hi","_mid"].some(s=>source.files.includes(source.name+s+".yft")),
+      sourceReady:!source.missing.length&&["","_hi","_mid"].some(s=>source.files.includes(source.model+s+".yft")),
       hasMods:source.files.includes("carcols.meta"),
       image:source.image??pkg?.image??null,
       dimensions:source.dimensions,

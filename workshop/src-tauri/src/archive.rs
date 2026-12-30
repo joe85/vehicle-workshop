@@ -496,12 +496,12 @@ impl Catalog {
         let mut remaining = LIMIT;
         let mut plans = Vec::new();
         let mut remaining_files = MAX_FILES;
+        let reserved: BTreeSet<&String> = selected.iter().collect();
+        let mut targets = Vec::new();
+        let mut used = BTreeSet::new();
         for name in &selected {
             if !self.models.contains_key(name) || !unique.insert(name) {
                 return Err("Invalid vehicle selection.".into());
-            }
-            if library.join(name).exists() {
-                return Err(format!("{name} is already in Imports."));
             }
             let files = self.files(name)?;
             remaining_files = remaining_files
@@ -512,6 +512,17 @@ impl Catalog {
                     .checked_sub(bytes.len() as u64)
                     .ok_or("Selected vehicles exceed 1 GiB. Import fewer at a time.")?;
             }
+            let mut target = name.clone();
+            let mut suffix = 2;
+            while library.join(&target).exists()
+                || used.contains(&target)
+                || (target.as_str() != name.as_str() && reserved.iter().any(|n| n.as_str() == target))
+            {
+                target = format!("{name}_{suffix}");
+                suffix += 1;
+            }
+            used.insert(target.clone());
+            targets.push(target);
             plans.push(files);
         }
         if selected.is_empty() {
@@ -519,9 +530,12 @@ impl Catalog {
         }
         fs::create_dir_all(library).map_err(err)?;
         let stage = tempfile::tempdir_in(library).map_err(err)?;
-        for (name, files) in selected.iter().zip(plans) {
-            let dir = stage.path().join(name);
+        for ((name, target), files) in selected.iter().zip(&targets).zip(plans) {
+            let dir = stage.path().join(target);
             fs::create_dir(&dir).map_err(err)?;
+            if target.as_str() != name.as_str() {
+                fs::write(dir.join("rvr-source-model.txt"), name.as_bytes()).map_err(err)?;
+            }
             let kit = name == "dmc12" && files.contains_key(dmc::PACK);
             if kit { fs::create_dir(dir.join("bttf-kit")).map_err(err)?; }
             for (file, bytes) in files {
@@ -532,15 +546,15 @@ impl Catalog {
                     .map_err(err)?;
             }
         }
-        for (i, name) in selected.iter().enumerate() {
-            if let Err(e) = fs::rename(stage.path().join(name), library.join(name)) {
-                for previous in &selected[..i] {
+        for (i, target) in targets.iter().enumerate() {
+            if let Err(e) = fs::rename(stage.path().join(target), library.join(target)) {
+                for previous in &targets[..i] {
                     fs::rename(library.join(previous), stage.path().join(previous)).map_err(err)?;
                 }
                 return Err(err(e));
             }
         }
-        Ok(selected)
+        Ok(targets)
     }
 }
 
@@ -1170,6 +1184,22 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_import_gets_a_free_suffix_and_source_marker() {
+        let library = tempfile::tempdir().unwrap();
+        let first = pack(&[("car.yft", b"body"), ("car.ytd", b"texture")]);
+        let catalog = inspect(&first.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.publish(library.path(), vec!["car".into()]).unwrap(), ["car"]);
+        let second = pack(&[("car.yft", b"body2"), ("car.ytd", b"texture2")]);
+        let catalog = inspect(&second.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.publish(library.path(), vec!["car".into()]).unwrap(), ["car_2"]);
+        assert_eq!(
+            fs::read_to_string(library.path().join("car_2/rvr-source-model.txt")).unwrap().trim(),
+            "car"
+        );
+        assert_eq!(fs::read(library.path().join("car_2/car.yft")).unwrap(), b"body2");
+    }
+
+    #[test]
     fn nested_zips_keep_dlc_and_loose_vehicles_separate() {
         let dlc = nested(&[("coupe.yft", b"coupe"), ("vehicles.meta", b"coupe data")]);
         let a = pack(&[("dlc.rpf", &dlc)]);
@@ -1306,10 +1336,15 @@ mod tests {
         assert_eq!(fs::read_dir(library.join("a")).unwrap().count(), 6);
         assert!(library.join("a/a_mid.yft").exists());
         assert!(!library.join("a/b.ytd").exists());
-        assert!(scan()
-            .publish(&library, vec!["b".into(), "a".into()])
-            .is_err());
-        assert!(!library.join("b").exists());
+        assert_eq!(
+            scan().publish(&library, vec!["b".into(), "a".into()]).unwrap(),
+            ["b", "a_2"]
+        );
+        assert!(library.join("b").exists());
+        assert_eq!(
+            fs::read_to_string(library.join("a_2/rvr-source-model.txt")).unwrap().trim(),
+            "a"
+        );
     }
 
     #[test]

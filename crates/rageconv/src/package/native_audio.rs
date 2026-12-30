@@ -28,10 +28,8 @@ fn recording(src: &Path) -> Result<Option<(String, PathBuf)>> {
     if src.join("vehicles.meta").try_exists()? {
         install::plain(&src.join("vehicles.meta"))?;
     }
-    let Some(model) = src.file_name().and_then(|n| n.to_str()) else {
-        return Ok(None);
-    };
-    let key = rageconv::preview_style::model_entry(src, "vehicles.meta", model)
+    let model = install::source_model(src);
+    let key = rageconv::preview_style::model_entry(src, "vehicles.meta", &model)
         .map(|row| {
             row.findtext("audioNameHash", "")
                 .trim()
@@ -39,9 +37,9 @@ fn recording(src: &Path) -> Result<Option<(String, PathBuf)>> {
         })
         .unwrap_or_default();
     let key = if key.is_empty() || key == "null" {
-        model
+        model.as_str()
     } else {
-        &key
+        key.as_str()
     };
     if key.len() > 120
         || !key

@@ -651,9 +651,10 @@ impl Assembly {
         vi: &Path,
         source: &Path,
         name: &str,
+        source_base: &str,
         paths: &[PathBuf],
     ) -> Option<Self> {
-        generate(vi, source, name, paths)
+        generate(vi, source, name, source_base, paths)
             .inspect_err(|e| println!("workshop:Keeping native wheels ({e})"))
             .ok()
     }
@@ -672,9 +673,10 @@ fn generate(
     vi: &Path,
     source: &Path,
     name: &str,
+    source_base: &str,
     paths: &[PathBuf],
 ) -> Result<Assembly> {
-    let base = name.strip_suffix("_gta5").unwrap();
+    let base = source_base;
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
     let f = rageconv::gta5::read_yft(if hi.is_file() { &hi } else { &path })?.fragment;
