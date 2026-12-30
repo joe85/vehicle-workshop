@@ -41,6 +41,9 @@ try {
     Invoke-WorkshopBuildStep cmake @('-S','plugins/vtol','-B',$vtol,'-A','x64',"-DVISE_SOURCE=$sdk",'-DBUILD_TESTING=ON')
     Invoke-WorkshopBuildStep cmake @('--build',$vtol,'--config','Release')
     Invoke-WorkshopBuildStep ctest @('--test-dir',$vtol,'-C','Release','--output-on-failure')
+    $hydraulics = Join-Path $cli 'workshop-hydraulics'
+    Invoke-WorkshopBuildStep cmake @('-S','plugins/hydraulics','-B',$hydraulics,'-A','x64',"-DVISE_SOURCE=$sdk")
+    Invoke-WorkshopBuildStep cmake @('--build',$hydraulics,'--config','Release')
     Invoke-WorkshopBuildStep pwsh @('-NoProfile','-File',"$PSScriptRoot/delorean/build-fold.ps1",'-OutputDirectory',"$cli/dmc-fold")
     $app = Join-Path $root 'workshop/src-tauri/target'
     Invoke-WorkshopBuildStep cargo @('build','--release','--locked','--target-dir',$cli)
@@ -65,7 +68,7 @@ try {
         }
     }
     Copy-Item -LiteralPath 'LICENSE','MESHOPTIMIZER-LICENSE.md','workshop/src-tauri/vendor/vise/PREVIEW_NOTICES.md' -Destination $folder
-    Copy-Item -LiteralPath "$browser/Release/workshop-browser.asi","$vtol/Release/workshop-vtol.asi","$cli/dmc-fold/dmc-fold.asi" -Destination "$folder/rageconv/"
+    Copy-Item -LiteralPath "$browser/Release/workshop-browser.asi","$vtol/Release/workshop-vtol.asi","$hydraulics/Release/workshop-hydraulics.asi","$cli/dmc-fold/dmc-fold.asi" -Destination "$folder/rageconv/"
     Copy-Item -LiteralPath "$sdk/LICENSE" -Destination "$folder/VISE-LICENSE.txt"
     $zip = "$output/Vehicle-Workshop-windows-x64.zip"
     Compress-Archive -LiteralPath $folder -DestinationPath $zip

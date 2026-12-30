@@ -15,6 +15,7 @@ mod vehicle_labels;
 #[path = "../../../shared/vehicle_scripts.rs"]
 mod vehicle_scripts;
 use vehicle_scripts::popups;
+use vehicle_scripts::hydraulics;
 
 pub const SUSPECT_EXE: &str = "victory-suspect.exe";
 const RUNNERS: &[&str] = &["vodka.exe", "vodka-continued.exe", SUSPECT_EXE, "darner.exe"];
@@ -272,6 +273,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         check(&tmp.join(HANDLING), &info["vtol"]["sha256"])?;
     }
     let mut popup_models = Vec::new();
+    let mut hydraulics_models: Vec<String> = Vec::new();
     let mut clean_models = Vec::new();
     for id in names {
         let name = id
@@ -319,6 +321,11 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                 return Err(invalid("Pop-up headlights need an unused roof controller"));
             }
             popup_models.push((name, door));
+        }
+        let has_hydraulics = ini.lines().take_while(|s| s.trim() != "[files]")
+            .any(|s| s.trim() == "hydraulics = true");
+        if has_hydraulics {
+            hydraulics_models.push(name.to_string());
         }
         let mut animation = false;
         let mut section = "";
@@ -404,14 +411,21 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
     if has_cleanup != info.get(vehicle_scripts::CLEAN_DIGEST).is_some() {
         return Err(invalid("Inconsistent spawn cleanup registration"));
     }
-    if has_popups || has_cleanup {
+    let has_hydraulics = !hydraulics_models.is_empty();
+    if has_hydraulics != info.get("hydraulics_script_sha256").is_some() {
+        return Err(invalid("Inconsistent hydraulics registration"));
+    }
+    if has_popups || has_cleanup || has_hydraulics {
         // Never import executable scripts from a collection. Record the digest
         // of the local controller so future upgrades can check ownership.
         let clean = has_cleanup.then(|| vehicle_scripts::clean_spawn(&clean_models)).transpose()?;
         let popup = has_popups.then(|| popups::controller(&popup_models)).transpose()?;
+        let names: Vec<&str> = hydraulics_models.iter().map(String::as_str).collect();
+        let hydraulics = has_hydraulics.then(|| hydraulics::controller(&names)).transpose()?;
         let mut updated = info;
         for (file, key, script) in [
             (popups::SCRIPT, "popup_script_sha256", popup),
+            (hydraulics::SCRIPT, "hydraulics_script_sha256", hydraulics),
             (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST, clean),
         ] {
             let Some(script) = script else { continue };
@@ -499,7 +513,7 @@ fn publish(src: &Path, root: &Path) -> io::Result<usize> {
         super::time_machine::stage(mods, tmp, Some(&car), &mut paths)?;
     }
     let report = json(&tmp.join(REPORT))?;
-    for file in [popups::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
+    for file in [popups::SCRIPT, hydraulics::SCRIPT, vehicle_scripts::CLEAN_SCRIPT] {
         if !tmp.join(file).is_file() { continue; }
         let scripts = mods.parent().ok_or_else(|| invalid("Missing VISE folder"))?.join("scripts");
         mkdir(&scripts)?;
@@ -722,6 +736,37 @@ mod tests {
         assert_eq!(publish(&src, &root)?, 24);
         assert_eq!(fs::read_dir(root)?.count(), 24);
         Ok(())
+    }
+
+    #[test]
+    fn imports_hydraulics_packages_but_generates_the_controller_locally() {
+        let temp = tempfile::tempdir().unwrap();
+        let src = temp.path().join("source");
+        let runner = temp.path().join("runner");
+        let root = runner.join("mods/stream/vehicles");
+        let name = "low_gta5";
+        let model = src.join("stream/vehicles").join(name);
+        fs::create_dir(&runner).unwrap();
+        fs::create_dir_all(model.join("addon")).unwrap();
+        fs::create_dir_all(src.join("stream/rvr_generated")).unwrap();
+        fs::write(src.join(MASTER), b"demo").unwrap();
+        let sum: String = hash(&src.join(MASTER)).unwrap().iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(src.join(REPORT), serde_json::json!({
+            "addons":[name], "sha256":sum, "hydraulics_script_sha256":"old"
+        }).to_string()).unwrap();
+        let mut ini = format!("[package]\nname={name}\nconverter=rageconv\ntitle_build=1.0.2.1\nhydraulics = true\n[files]\n");
+        for file in [format!("{name}.zft"), format!("{name}_hi.zft"), format!("{name}_mid.zft"),
+                     format!("{name}_vehicleinfostr.zmt")] {
+            fs::write(model.join("addon").join(&file), b"demo").unwrap();
+            ini.push_str(&format!("{file}={sum}\n"));
+        }
+        fs::write(model.join("rvr-package.ini"), ini).unwrap();
+        fs::write(src.join(hydraulics::SCRIPT), "foreign").unwrap();
+        assert_eq!(publish(&src, &root).unwrap(), 1);
+        let script = runner.join("scripts").join(hydraulics::SCRIPT);
+        assert_eq!(fs::read_to_string(&script).unwrap(), hydraulics::controller(&[name]).unwrap());
+        let info = json(&runner.join("mods").join(REPORT)).unwrap();
+        check(&script, &info["hydraulics_script_sha256"]).unwrap();
     }
 
     #[test]

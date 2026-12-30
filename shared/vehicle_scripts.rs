@@ -1,6 +1,8 @@
 //! Build scripts from local templates only, including for collection imports.
 #[path = "popups.rs"]
 pub mod popups;
+#[path = "hydraulics.rs"]
+pub mod hydraulics;
 
 pub const CLEAN_SCRIPT: &str = "vehicle-workshop-clean-spawn.luau";
 pub const CLEAN_DIGEST: &str = "clean_spawn_script_sha256";
@@ -13,8 +15,18 @@ fn render<'a>(
     source: &str,
     names: impl Iterator<Item = (&'a str, bool)>,
 ) -> std::io::Result<String> {
-    let mut rows = String::new();
-    for (name, value) in names {
+    render_values(
+        source,
+        names.map(|(name, value)| (name, if value { "true" } else { "false" }.to_string())),
+    )
+}
+
+pub(super) fn render_values<'a>(
+    source: &str,
+    rows: impl Iterator<Item = (&'a str, String)>,
+) -> std::io::Result<String> {
+    let mut table = String::new();
+    for (name, value) in rows {
         if !name.ends_with("_gta5")
             || !name
                 .bytes()
@@ -25,7 +37,7 @@ fn render<'a>(
                 "Invalid Workshop vehicle name",
             ));
         }
-        rows.push_str(&format!("    [vise.mm3_64(\"{name}\")] = {value},\n"));
+        table.push_str(&format!("    [vise.mm3_64(\"{name}\")] = {value},\n"));
     }
     let (before, after) = source.split_once("    -- WORKSHOP_MODELS").ok_or_else(|| {
         std::io::Error::new(
@@ -33,7 +45,7 @@ fn render<'a>(
             "Missing controller template marker",
         )
     })?;
-    Ok(format!("{before}{rows}{after}"))
+    Ok(format!("{before}{table}{after}"))
 }
 
 #[test]

@@ -12,11 +12,13 @@ mod vehicle_labels;
 #[path = "../../../../shared/vehicle_scripts.rs"]
 mod vehicle_scripts;
 use vehicle_scripts::popups;
+use vehicle_scripts::hydraulics as hydraulics_script;
 mod install;
 pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
+mod clip;
 mod roof;
 mod vehicle;
 mod wheels;

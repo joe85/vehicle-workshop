@@ -16,10 +16,46 @@ use crate::value::{Dict, Obj, Value};
 use reader::{RResult, Res};
 use std::path::Path;
 
+/// Keep repaired text alive for the borrowed document. Valid metadata needs
+/// only one parse, and only a failed parse triggers closing-tag recovery.
+pub struct MetaXml<'a> {
+    text: std::borrow::Cow<'a, str>,
+    repaired: std::cell::OnceCell<String>,
+}
+
+impl<'a> MetaXml<'a> {
+    pub fn new(xml: &'a str) -> Self {
+        Self { text: clean_comments(xml), repaired: Default::default() }
+    }
+
+    pub fn parse(&self) -> Result<roxmltree::Document<'_>, roxmltree::Error> {
+        let err = match roxmltree::Document::parse(&self.text) {
+            Ok(doc) => return Ok(doc),
+            Err(err) => err,
+        };
+        let Some((clean, count)) = without_extra_closing_tags(&self.text) else {
+            return Err(err);
+        };
+        let doc = roxmltree::Document::parse(self.repaired.get_or_init(|| clean)).map_err(|_| err)?;
+        eprintln!("Vehicle metadata repaired in memory. Ignored {count} unmatched closing tag(s).");
+        Ok(doc)
+    }
+}
+
+pub fn meta_xml(xml: &str) -> std::borrow::Cow<'_, str> {
+    let meta = MetaXml::new(xml);
+    if meta.parse().is_ok() {
+        if let Some(clean) = meta.repaired.into_inner() {
+            return std::borrow::Cow::Owned(clean);
+        }
+    }
+    meta.text
+}
+
 /// Mod authors sometimes use runs of dashes as section dividers in XML
 /// comments. Blank the dashes in invalid comment bodies only, retaining
 /// element values, line numbers and the original file.
-pub fn meta_xml(xml: &str) -> std::borrow::Cow<'_, str> {
+fn clean_comments(xml: &str) -> std::borrow::Cow<'_, str> {
     use std::{borrow::Cow, sync::LazyLock};
     static BLOCK: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?s)<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<!--(.*?)-->").unwrap()
@@ -31,12 +67,6 @@ pub fn meta_xml(xml: &str) -> std::borrow::Cow<'_, str> {
             if text.contains("--") || text.ends_with('-') {
                 output.to_mut().replace_range(body.range(), &text.replace('-', " "));
             }
-        }
-    }
-    if roxmltree::Document::parse(&output).is_err() {
-        if let Some((clean, count)) = without_extra_closing_tags(&output) {
-            eprintln!("Vehicle metadata repaired in memory. Ignored {count} unmatched closing tag(s).");
-            return Cow::Owned(clean);
         }
     }
     output
@@ -73,7 +103,6 @@ fn without_extra_closing_tags(xml: &str) -> Option<(String, usize)> {
     }
     if count == 0 || !open.is_empty() { return None; }
     clean.push_str(xml.get(keep..)?);
-    roxmltree::Document::parse(&clean).ok()?;
     Some((clean, count))
 }
 

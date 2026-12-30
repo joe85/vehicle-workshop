@@ -27,6 +27,7 @@ enum Component {
     Body,
     Driving,
     Engine,
+    Suspension,
 }
 use Component::*;
 
@@ -36,6 +37,7 @@ impl Component {
             Body => (65, 208),
             Driving => (86, 528),
             Engine => (93, 352),
+            Suspension => (96, 72),
         }
     }
 }
@@ -153,6 +155,29 @@ pub fn load(source: &Path) -> Result<Settings> {
     Ok(tune)
 }
 
+const AXLE_SIZE: usize = 240;
+const AXLE_POOL: usize = 105;
+fn axles<'a>(p: &'a Pools, data: &[u8]) -> Result<&'a [u8]> {
+    let (pool, start) = loc(q(data, 8));
+    let n = u16at(data, 16);
+    if pool != AXLE_POOL || n == 0 || n != u16at(data, 18) {
+        return Err("Unexpected suspension array".into());
+    }
+    p[pool]
+        .get(start..start + n * AXLE_SIZE)
+        .ok_or_else(|| "Invalid suspension array".into())
+}
+
+// Applied only for cars whose source declares hydraulics. Not exposed as a user tune.
+const SUSPENSION: &[Field] = &[
+    Field::new("fSuspensionCompDamp", Suspension, 8, 0., 20., 0.1),
+    Field::new("fSuspensionReboundDamp", Suspension, 12, 0., 20., 0.1),
+    Field::new("fSuspensionUpperLimit", Suspension, 140, 0., 1., 1.),
+    Field::new("fSuspensionLowerLimit", Suspension, 144, -1., 0., 1.),
+    Field::new("fSuspensionRaise", Suspension, 156, -0.5, 0.5, 1.),
+    Field::new("fAntiRollBarForce", Suspension, 172, 0., 10., 1.),
+];
+
 fn link_index(links: &[u64], pool: usize) -> Result<usize> {
     links
         .iter()
@@ -186,6 +211,31 @@ pub(super) fn apply(p: &mut Pools, links: &mut [u64], params: &Value) -> Result<
             put(&mut p[pool], start + f.offset + 12, bits)
         }
     }
+    if params["__hydraulics"].as_f64().is_none() {
+        return Ok(());
+    }
+    for f in SUSPENSION {
+        let Some(value) = params[f.key].as_f64() else { continue };
+        if !f.accepts(value) {
+            return Err(format!("Out of range handling setting {}", f.key).into());
+        }
+        let (pool, size) = f.component.layout();
+        let idx = link_index(links, pool)?;
+        if cloned.insert(pool) {
+            let mut data = read(p, links[idx], size);
+            let copy = axles(p, &data)?.to_vec();
+            set(&mut data, 8, push(p, AXLE_POOL, &copy, 16));
+            // Pool 96 is a packed array of 72-byte records. Aligning to 16
+            // inserts a gap before every other record and breaks game loading.
+            links[idx] = push(p, pool, &data, 8);
+        }
+        let start = loc(links[idx]).1;
+        let bits = ((value * f.scale) as f32).to_bits();
+        let base = loc(q(&p[pool], start + 8)).1;
+        for axle in 0..u16at(&p[pool], start + 16) {
+            put(&mut p[AXLE_POOL], base + axle * AXLE_SIZE + f.offset, bits);
+        }
+    }
     Ok(())
 }
 
@@ -196,15 +246,16 @@ pub(super) struct Profile {
     skipped: Vec<String>,
 }
 
-pub(super) fn profile(source: &Path, base: &str, id: &str, car: bool) -> Result<Profile> {
+pub(super) fn profile(source: &Path, base: &str, id: &str, kind: Kind) -> Result<Profile> {
+    let car = kind != Kind::Other;
     let mut profile = Profile::default();
     let path = source.join("handling.meta");
     if !path.try_exists()? {
         return Ok(profile);
     }
     let xml = fs::read_to_string(path)?;
-    let xml = rageconv::gta5::meta_xml(&xml);
-    let doc = roxmltree::Document::parse(&xml)?;
+    let xml = rageconv::gta5::MetaXml::new(&xml);
+    let doc = xml.parse()?;
     let rows: Vec<_> = doc
         .descendants()
         .filter(|n| n.has_tag_name("Item") && !text(*n, "handlingName").is_empty())
@@ -222,11 +273,20 @@ pub(super) fn profile(source: &Path, base: &str, id: &str, car: bool) -> Result<
         return Err("Ambiguous handling ID".into());
     }
     profile.matched = Some(text(row, "handlingName").into());
+    // Suspension requires an exact match, even when ordinary tuning can
+    // fall back to the sole row when the model has no handling ID.
+    let suspension = kind == Kind::HydraulicCar && text(row, "handlingName").eq_ignore_ascii_case(key);
     for node in row
         .children()
         .filter(|n| n.is_element() && !n.has_tag_name("handlingName"))
     {
         let tag = node.tag_name().name();
+        if suspension && SUSPENSION.iter().any(|f| f.key == tag) {
+            if let Some(v) = number(node, "value") {
+                profile.values.entry(tag.into()).or_insert(v);
+            }
+            continue;
+        }
         let mut used = false;
         for f in FIELDS {
             if !car
@@ -273,7 +333,7 @@ pub fn describe(
     if !layouts[&recommended].group.starts_with("cars_") || !vehicle::car_donor(vi, layouts, &recommended) {
         return Err("Tuning requires a car with a supported handling profile.".into());
     }
-    let profile = profile(source, base, &id, true)?;
+    let profile = profile(source, base, &id, Kind::Car)?;
     let tune = load(source)?;
     let (_, p, _) = catalog(vi)?;
     let selected = tune.donor.as_ref().unwrap_or(&recommended);
@@ -302,10 +362,28 @@ pub fn describe(
 mod tests {
     use super::*;
     #[test]
+    fn hydraulic_cars_keep_suspension_records_contiguous() -> Result<()> {
+        let mut p = vec![vec![]; AXLE_POOL + 1];
+        p[AXLE_POOL] = vec![0; 2 * AXLE_SIZE];
+        let (pool, size) = Suspension.layout();
+        let mut donor = vec![0; size];
+        set(&mut donor, 8, AXLE_POOL as u64);
+        put(&mut donor, 16, 2 | (2 << 16));
+        p[pool] = donor.repeat(2);
+        for index in 2..=3 {
+            let mut links = [pool as u64];
+            apply(&mut p, &mut links, &json!({"__hydraulics":1, "fSuspensionRaise":0.03}))?;
+            assert_eq!(loc(links[0]), (pool, index * size));
+            assert_eq!(p[pool].len(), (index + 1) * size);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn source_selection_vectors_and_invalid_fields() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let src = tmp.path();
-        assert!(profile(src, "sample", "", true)?.values.is_empty());
+        assert!(profile(src, "sample", "", Kind::Car)?.values.is_empty());
         let path = src.join("handling.meta");
         fs::write(
             &path,
@@ -314,21 +392,21 @@ mod tests {
           <fDriveBiasFront value="NaN"/><vecCentreOfMassOffset x="-0.1" y="0.25" z="3"/>
           <fEngineInertia value="1.5"/><fTractionBiasFront value="2"/></Item></root>"#,
         )?;
-        let selected = profile(src, "other", "demo", true)?;
+        let selected = profile(src, "other", "demo", Kind::Car)?;
         assert_eq!(
             serde_json::to_value(&selected.values)?,
             json!({"fMass":1380.0,"fBrakeBiasFront":0.6,"vecCentreOfMassOffset.x":-0.1,"vecCentreOfMassOffset.y":0.25})
         );
         assert_eq!(selected.skipped.len(), 4);
-        assert_eq!(profile(src, "demo", "", true)?.values, selected.values);
-        assert!(profile(src, "other", "missing", true)?.values.is_empty());
-        assert!(profile(src, "unknown", "", true)?.values.is_empty());
-        assert_eq!(profile(src, "other", "demo", false)?.values.len(), 1);
+        assert_eq!(profile(src, "demo", "", Kind::Car)?.values, selected.values);
+        assert!(profile(src, "other", "missing", Kind::Car)?.values.is_empty());
+        assert!(profile(src, "unknown", "", Kind::Car)?.values.is_empty());
+        assert_eq!(profile(src, "other", "demo", Kind::Other)?.values.len(), 1);
         fs::write(
             &path,
             "<Item><handlingName>ONE</handlingName><fMass value=\"890\"/></Item>",
         )?;
-        assert_eq!(profile(src, "model", "", true)?.values["fMass"], 890.);
+        assert_eq!(profile(src, "model", "", Kind::Car)?.values["fMass"], 890.);
         Ok(())
     }
 
@@ -342,15 +420,15 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("handling.meta");
         fs::write(&path, input)?;
-        assert_eq!(profile(dir.path(), "car", "CAR", true)?.values["fMass"], 1450.);
+        assert_eq!(profile(dir.path(), "car", "CAR", Kind::Car)?.values["fMass"], 1450.);
         assert_eq!(fs::read_to_string(&path)?, input);
         fs::write(&path, invalid)?;
-        assert!(profile(dir.path(), "car", "CAR", true).is_err());
+        assert!(profile(dir.path(), "car", "CAR", Kind::Car).is_err());
         Ok(())
     }
 
     #[test]
-    fn imports_drag_and_skips_all_suspension_fields() -> Result<()> {
+    fn imports_drag_but_reserves_suspension_for_matching_hydraulic_cars() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         fs::write(
             tmp.path().join("handling.meta"),
@@ -362,7 +440,13 @@ mod tests {
             <fSuspensionRaise value="0"/><fAntiRollBarForce value="0.9"/>
             <vecInertiaMultiplier x="1" y="1" z="1.5"/></Item>"#,
         )?;
-        let imported = profile(tmp.path(), "test", "", true)?;
+        let imported = profile(tmp.path(), "test", "", Kind::Car)?;
+        let hydraulic = profile(tmp.path(), "other", "test", Kind::HydraulicCar)?;
+        assert_eq!(hydraulic.values.len(), imported.values.len() + SUSPENSION.len());
+        assert_eq!(hydraulic.values["fSuspensionLowerLimit"], -0.1);
+        assert_eq!(hydraulic.values["fAntiRollBarForce"], 0.9);
+        let fallback = profile(tmp.path(), "other", "", Kind::HydraulicCar)?;
+        assert_eq!(fallback.values, imported.values);
         assert_eq!(
             imported.skipped,
             [

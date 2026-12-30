@@ -74,10 +74,11 @@ struct Browser {
     size_t index{};
     std::string position;
     bool scanning = true, open = false, hidden = false, spawnInside = false;
+    int hydraulics{};
     HMODULE module{};
     const Menu* menu{};
     GetState state{};
-    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{}, fitted{}, rim{};
+    Handle submenu{}, list{}, page{}, counter{}, gallery{}, refresh{}, feedback{}, inside{}, fitted{}, rim{}, hydraulicsRow{};
     std::string lastStatus;
     std::array<char, 32768> snapshot{};
 
@@ -114,7 +115,7 @@ struct Browser {
         menu = nullptr;
         state = nullptr;
         submenu = list = page = counter = gallery = refresh = 0;
-        feedback = inside = fitted = rim = 0;
+        feedback = inside = fitted = rim = hydraulicsRow = 0;
         open = hidden = false;
         if (!scanning && !browsing) worker.cancel();
         panel.invalidate();
@@ -205,6 +206,22 @@ struct Browser {
         updateSelection();
     }
 
+    void setHydraulics(int32_t value) {
+        if (!resident() || scanning) return;
+        const int next = std::clamp(int(value) - 1, 0, 1);
+        if (next == hydraulics) return;
+        hydraulics = next;
+        if (menu->set_description)
+            menu->set_description(hydraulicsRow,
+                hydraulics == 0 ? "Hydraulics: Rotation" : "Hydraulics: Off");
+        if (host->emit_event) {
+            const std::string payload = hydraulics == 0
+                ? R"({"mode":"rotation"})" : R"({"mode":"off"})";
+            host->emit_event(host->ctx, vise::view("workshop:hydraulics:set_mode"),
+                             vise::view(payload), 0u);
+        }
+    }
+
     void toggle() {
         if (!resident() || scanning) return;
         hidden = !hidden;
@@ -220,7 +237,7 @@ struct Browser {
     }
 
     bool rows() {
-        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside, &fitted, &rim}) {
+        for (auto* row : {&list, &page, &counter, &gallery, &refresh, &feedback, &inside, &fitted, &rim, &hydraulicsRow}) {
             if (*row) menu->unregister_item(*row);
             *row = 0;
         }
@@ -252,6 +269,10 @@ struct Browser {
                         int32_t(rims.index() + 1), 0, int32_t(rims.count() + 1), 1,
                         &dispatch<&Browser::chooseRim, int32_t>, this, &rim) != VISE_OK) return false;
             }
+            if (menu->register_int(pageId, "Hydraulics",
+                    "1 Rotation, 2 Off. Left / Right to change.",
+                    hydraulics + 1, 1, 2, 1,
+                    &dispatch<&Browser::setHydraulics, int32_t>, this, &hydraulicsRow) != VISE_OK) return false;
             if (canPreview()) {
                 if (menu->register_action(pageId, hidden ? "Open gallery" : "Close gallery",
                         "Show or hide the preview until you leave Vehicle Workshop.",

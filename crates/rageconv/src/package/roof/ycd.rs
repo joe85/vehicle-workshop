@@ -1,5 +1,6 @@
 //! Bounded RSC7 reader for a named skeletal clip. All offsets refer to virtual data.
 use super::*;
+use super::super::clip::{Key, Motion, Track};
 #[cfg(test)]
 mod tests;
 use rageconv::container::rsc7::size_from_flags;
