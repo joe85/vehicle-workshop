@@ -168,6 +168,7 @@ pub(super) const PLANE: u32 = 1;
 pub(super) struct Fit {
     steering: Option<rageconv::convert::driver::Steering>,
     plane: bool,
+    hydraulics: bool,
     source_layout: String,
     enclosed: bool,
     roof: Option<roof::Source>,
@@ -177,6 +178,47 @@ pub(super) struct Fit {
     hinge: Option<roof::popup::Shared>,
     spare_roof: bool,
     windows: rageconv::gta6::window_tracks::Windows,
+}
+
+fn vehicle_xml(source: &Path) -> String {
+    let xml = fs::read_to_string(source.join("vehicles.meta")).unwrap_or_else(|_| "<root/>".into());
+    // Some archives leave an empty, nameless placeholder where an optional tag was removed.
+    xml.replace("< />", "")
+}
+
+fn model_row<'a, 'input>(
+    doc: &'a roxmltree::Document<'input>,
+    base: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    doc.descendants()
+        .find(|n| n.has_tag_name("Item") && text(*n, "modelName").eq_ignore_ascii_case(base))
+}
+
+const LOWRIDER_HYDRAULICS: &str = "FLAG_HAS_LOWRIDER_HYDRAULICS";
+
+fn has_flag(row: Option<roxmltree::Node<'_, '_>>, key: &str) -> bool {
+    row.is_some_and(|n| text(n, "flags").split_whitespace().any(|f| f == key))
+}
+
+#[test]
+fn hydraulics_uses_the_selected_model_after_placeholder_cleanup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("vehicles.meta");
+    let source = "<root><Item><modelName>CooperWorks</modelName>< />\
+        <flags>FLAG_HAS_LOWRIDER_HYDRAULICS_EXTRA</flags></Item>\
+        <Item><modelName>impalass</modelName>\
+        <flags>FLAG_POOR_CAR FLAG_HAS_LOWRIDER_HYDRAULICS</flags></Item></root>";
+    fs::write(&path, source)?;
+    let xml = vehicle_xml(dir.path());
+    let xml = rageconv::gta5::MetaXml::new(&xml);
+    let doc = xml.parse()?;
+    let hydraulic = |base| has_flag(model_row(&doc, base), LOWRIDER_HYDRAULICS);
+    assert!(model_row(&doc, "cooperworks").is_some());
+    assert!(!hydraulic("cooperworks"));
+    assert!(hydraulic("IMPALASS"));
+    assert!(!hydraulic("missing"));
+    assert_eq!(fs::read_to_string(path)?, source);
+    Ok(())
 }
 
 pub(super) fn select(
@@ -208,16 +250,13 @@ pub(super) fn select(
     let names: HashSet<_> = bones.iter().map(|b| b.name.to_lowercase()).collect();
     let has = |k: &str| names.contains(k);
     let all = |keys: &[&str]| keys.iter().all(|k| has(k));
-    let xml = fs::read_to_string(source.join("vehicles.meta")).unwrap_or_else(|_| "<root/>".into());
-    // Some archives leave an empty, nameless placeholder where an optional tag was removed.
-    let xml = xml.replace("< />", "");
-    let xml = rageconv::gta5::meta_xml(&xml);
-    let doc = roxmltree::Document::parse(&xml)?;
-    let row = doc
-        .descendants()
-        .find(|n| n.has_tag_name("Item") && text(*n, "modelName").eq_ignore_ascii_case(base));
+    let xml = vehicle_xml(source);
+    let xml = rageconv::gta5::MetaXml::new(&xml);
+    let doc = xml.parse()?;
+    let row = model_row(&doc, base);
     let get = |key: &str| row.map(|n| text(n, key)).unwrap_or_default();
-    let flags = |key: &str| get("flags").split_whitespace().any(|f| f == key);
+    let flags = |key: &str| has_flag(row, key);
+    let hydraulics = flags(LOWRIDER_HYDRAULICS);
     let source_layout = get("layout").to_owned();
     let roof = roof::Source::find(source, base, get("animConvRoofDictName"), get("animConvRoofName"), bones);
     let tank = flags("FLAG_IS_TANK");
@@ -253,7 +292,7 @@ pub(super) fn select(
                 && !names.iter().any(|b| b.starts_with("roof_") || b.starts_with("softtop")) {
                 rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable)
             } else { None };
-            return Ok(("banshee".into(), get("handlingId").into(), Fit { windows: windows(), source_layout, roof, front: front()?, pods, ..Fit::default() }));
+            return Ok(("banshee".into(), get("handlingId").into(), Fit { windows: windows(), source_layout, hydraulics, roof, front: front()?, pods, ..Fit::default() }));
         };
     }
     let amphib = ty == "AMPHIBIOUS_AUTOMOBILE" && class == 19;
@@ -283,7 +322,7 @@ pub(super) fn select(
         "HELI" => 5,
         "BIKE" => 7,
         "BOAT" => 9,
-        _ => return Ok(("banshee".into(), id, Fit { windows: windows(), source_layout, roof, front: front()?, ..Fit::default() })),
+        _ => return Ok(("banshee".into(), id, Fit { windows: windows(), source_layout, hydraulics, roof, front: front()?, ..Fit::default() })),
     };
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
@@ -446,7 +485,7 @@ pub(super) fn select(
             mods::paired_pods(source, base, &input.fragment.drawable, [l, r])
         }).or_else(|| rageconv::convert::model_customizations::popup_pods(base, &input.fragment.drawable))
     } else { None };
-    Ok((template, id, Fit { windows: windows(), plane: kind == PLANE, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof: available }))
+    Ok((template, id, Fit { windows: windows(), plane: kind == PLANE, source_layout, hydraulics, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof: available }))
 }
 /// The file with the car's own identity.
 ///
@@ -473,6 +512,25 @@ pub(super) fn body_sources(source: &Path, base: &str) -> Result<Vec<String>> {
         }
     }
     Ok(files)
+}
+
+fn handling_kind(car: bool, hydraulics: bool, time_machine: bool) -> handling::Kind {
+    // The BTTF source declares lowrider hydraulics, but its flight controller
+    // owns the wheel stance. Keep both the suspension overrides and L3 off.
+    match (car, hydraulics && !time_machine) {
+        (false, _) => handling::Kind::Other,
+        (true, true) => handling::Kind::HydraulicCar,
+        (true, false) => handling::Kind::Car,
+    }
+}
+
+#[test]
+fn time_machine_keeps_normal_car_handling_despite_the_lowrider_flag() {
+    use handling::Kind;
+    assert!(handling_kind(true, true, true) == Kind::Car);
+    assert!(handling_kind(true, true, false) == Kind::HydraulicCar);
+    assert!(handling_kind(true, false, false) == Kind::Car);
+    assert!(handling_kind(false, true, false) == Kind::Other);
 }
 
 pub fn build(
@@ -503,11 +561,13 @@ pub fn build(
     }
     args.extend(["--name", name, "--levels", "--textures", "embedded", "-o"].map(String::from));
     args.push(tmp.display().to_string());
-    let (t, id, Fit { plane, source_layout, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
+    let (t, id, Fit { plane, source_layout, hydraulics, enclosed, roof, cabin, front, steering, pods, hinge, spare_roof, mut windows }) = select(vi, source, base, layouts)?;
     let t = resolve_donor(vi, layouts, t, settings.donor.as_deref())?;
     let tune = &settings.values;
     let d = &layouts[&t];
     let car = settings.donor.is_some() || d.group.starts_with("cars_");
+    let time_machine = name == time_machine::MODEL && source.join(time_machine::PACK).try_exists()?;
+    let kind = handling_kind(car, hydraulics, time_machine);
     if settings.donor.is_some() && !handling::ai_path(vi, &t).is_file() {
         return Err(format!("Missing stock donor resources for {t}").into());
     }
@@ -783,7 +843,7 @@ pub fn build(
     if plane {
         handling::flight(source, &folder, &id)?;
     } else if !marine && d.group != "flyers" {
-        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, car, tune)? {
+        if let Some(bytes) = handling::create(vi, source, &folder, &t, name, &id, kind, tune)? {
             write(format!("{name}_handlinginfo.zmt"), bytes)?;
             handling = "private"
         }
@@ -830,6 +890,9 @@ pub fn build(
     if options.popup_door.is_some() {
         ini.push_str("popup_headlights = door_dside_r\n");
     }
+    if kind == handling::Kind::HydraulicCar {
+        ini.push_str("hydraulics = true\n");
+    }
     if handling == "private" {
         ini.push_str("family_handling = private\n");
     } else if plane && folder.join(handling::FLIGHT).is_file() {
@@ -846,6 +909,10 @@ pub fn build(
     fs::write(folder.join("rvr-package.ini"), ini)?;
     if let Some(assembly) = assembly {
         assembly.write(&folder)?
+    }
+    if time_machine {
+        let pack = time_machine::read_pack(&source.join(time_machine::PACK))?;
+        fs::write(folder.join(time_machine::PACK), pack)?;
     }
     Ok(folder)
 }

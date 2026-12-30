@@ -240,6 +240,7 @@ fn generate(
     let mut rhd = std::collections::BTreeSet::new();
     let mut tracks = BTreeMap::new();
     let mut popup_models = Vec::new();
+    let mut hydraulics_models = Vec::new();
     let mut clean_models = Vec::new();
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
@@ -360,6 +361,10 @@ fn generate(
                 report["records"][n]["popup_headlights"] = json!(true);
                 popup_models.push((n.as_str(), door));
             }
+            if option("hydraulics", "true") {
+                report["records"][n]["hydraulics"] = json!(true);
+                hydraulics_models.push(n.as_str());
+            }
             if convertible {
                 report["records"][n]["roof"] = json!("convertible");
             } else if fixed {
@@ -385,6 +390,11 @@ fn generate(
         let script = popups::controller(&popup_models)?;
         report["popup_script_sha256"] = json!(digest(script.as_bytes()));
         fs::write(stage.join(popups::SCRIPT), script)?;
+    }
+    if !hydraulics_models.is_empty() {
+        let script = hydraulics_script::controller(&hydraulics_models)?;
+        report["hydraulics_script_sha256"] = json!(digest(script.as_bytes()));
+        fs::write(stage.join(hydraulics_script::SCRIPT), script)?;
     }
     if aircraft || !rhd.is_empty() {
         let streams = transport::overlays(vi, aircraft, &rhd)?;
@@ -686,6 +696,7 @@ fn stage_plate(src: &Path, temp: &Path, plate: Option<&plate::Plate>, moves: &mu
 fn stage_controllers(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     for (file, key) in [
         (popups::SCRIPT, "popup_script_sha256"),
+        (hydraulics_script::SCRIPT, "hydraulics_script_sha256"),
         (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST),
     ] {
         stage_controller(mods, stage, file, before.get(key), moves)?;
@@ -1281,6 +1292,32 @@ mod tests {
         assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
         assert!(moves.is_empty());
         fs::write(&live, popups::SOURCE)?;
+        stage_controllers(&mods, &stage, &report, &mut moves)?;
+        publish(&moves)?;
+        assert!(!live.exists());
+        Ok(())
+    }
+    #[test]
+    fn hydraulics_script_publishes_and_retires_only_when_owned() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mods = temp.path().join("mods");
+        let stage = temp.path().join("stage");
+        let live = temp.path().join("scripts").join(hydraulics_script::SCRIPT);
+        fs::create_dir(&mods)?;
+        fs::create_dir(&stage)?;
+        fs::write(stage.join(hydraulics_script::SCRIPT), hydraulics_script::SOURCE)?;
+        let mut moves = Vec::new();
+        stage_controllers(&mods, &stage, &Value::Null, &mut moves)?;
+        publish(&moves)?;
+        assert_eq!(fs::read_to_string(&live)?, hydraulics_script::SOURCE);
+        let report = json!({"hydraulics_script_sha256": digest(hydraulics_script::SOURCE.as_bytes())});
+        moves.clear();
+        assert!(stage_controllers(&mods, &stage, &Value::Null, &mut moves).is_ok());
+        assert!(moves.is_empty());
+        fs::write(&live, "custom")?;
+        assert!(stage_controllers(&mods, &stage, &report, &mut moves).is_err());
+        assert!(moves.is_empty());
+        fs::write(&live, hydraulics_script::SOURCE)?;
         stage_controllers(&mods, &stage, &report, &mut moves)?;
         publish(&moves)?;
         assert!(!live.exists());
