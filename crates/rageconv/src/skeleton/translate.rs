@@ -287,8 +287,17 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
     let mut eff_parent = Vec::with_capacity(n);
     for b in &src.bones {
         let mut p = b.parent;
+        let mut last_shadowed = None;
         while p >= 0 && shadowed.contains(&(p as usize)) {
+            last_shadowed = Some(p as usize);
             p = src.bones[p as usize].parent;
+        }
+        if p < 0 {
+            // A shadowed root has no surviving ancestor; its children belong to
+            // the surviving bone with the same name, never to a negative index.
+            if let Some(s) = last_shadowed.and_then(|i| survivor[i]) {
+                p = s as i64;
+            }
         }
         eff_parent.push(p);
     }
@@ -450,6 +459,23 @@ fn bone_controls_are_removed_before_hashing_and_collisions_still_fail() {
     assert!(translate_skeleton(&src, None, None).unwrap_err().contains("tags collide"));
 }
 
+
+#[test]
+fn child_of_shadowed_root_attaches_to_its_survivor() {
+    let src = Skeleton {
+        bones: vec![
+            named_bone("chassis", -1),
+            named_bone("chassis", -1),
+            named_bone("wheel_lf", 1),
+        ],
+        ..Default::default()
+    };
+    let (out, _) = fold_shadowed_bones(&src, None).unwrap();
+    assert_eq!(out.bones.len(), 2);
+    let wheel = out.bones.iter().find(|b| b.name == "wheel_lf").unwrap();
+    assert!(wheel.parent >= 0);
+    assert_eq!(out.bones[wheel.parent as usize].name, "chassis");
+}
 
 #[test]
 fn parentless_shadowed_bone_folds_into_its_survivor() {

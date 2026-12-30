@@ -22,10 +22,11 @@ structural validator rejects it.
 1. **Sanitize at read time.** A `printable_name` helper maps characters outside `0x20..=0x7E` to `_`
    immediately after the bone name is read. Hashing, duplicate grouping and tag resolution then all
    use the same sanitized string, so the fold and the written name cannot disagree.
-2. **Fold a parentless shadowed bone into its survivor.** During group processing, remember the
-   surviving index for every shadowed bone. When `eff_parent` is negative, map the bone to that
-   survivor, emit an `approximation` report entry, and skip the parent-world comparison. Conversion
-   continues with the surviving root's transform.
+2. **Fold a parentless shadowed bone into its survivor, and reparent its children there.** During group
+   processing, remember the surviving index for every shadowed bone. When the effective parent chain
+   ends at a shadowed root, use that survivor as the parent for both the folded bone and its children.
+   Only if no survivor exists fall back to the same-named bone in the fold loop. This avoids the
+   negative parent index that previously produced an invalid root transform.
 3. **Leave printable names alone.** The sanitizer only rewrites out-of-range characters, so
    `chassis`, wheel and suspension names keep their exact bytes and hashes.
 
