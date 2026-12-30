@@ -1066,7 +1066,7 @@ pub fn change(
         let incoming = if replacing && reuse_package(old, &src, &source_base, rebuild)? {
             saved
         } else {
-            if !has_source(&src, base) {
+            if !has_source(&src, &source_base) {
                 return Err("Re-import the original vehicle archive before rebuilding.".into());
             }
             if replacing {

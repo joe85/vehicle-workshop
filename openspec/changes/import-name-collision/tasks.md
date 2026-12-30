@@ -14,7 +14,7 @@
 ## 3. Verification
 
 - [x] 3.1 Import `Cars/97604-volkswagen-fox-v20-replace.zip` after the existing `blista`, convert it, and verify the package is `blista_2_gta5` while the source uses `blista` files.
-- [ ] 3.2 Verify the original `blista_gta5` is unchanged and both add-ons can be installed.
+- [x] 3.2 Verify the original `blista_gta5` is unchanged and both add-ons can be installed.
 - [x] 3.3 Run `cargo test --workspace` and the Tauri archive tests; verify green.
 
 ## Workflow follow-up
