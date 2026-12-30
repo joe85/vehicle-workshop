@@ -9,7 +9,7 @@
 
 ## 2. Verification
 
-- [ ] 2.1 Rebuild `rageconv` and convert the `prairie`, `oracle2` and `oracle` imports from the OpenIV pack; verify no `shadowed bone` or `string.nonprintable` error.
+- [x] 2.1 Rebuild `rageconv` and convert the `prairie`, `oracle2` and `oracle` imports from the OpenIV pack; verify no `shadowed bone` or `string.nonprintable` error.
 - [x] 2.2 Run `cargo test -p rageconv` and verify the suite is green.
 
 ## Workflow follow-up
