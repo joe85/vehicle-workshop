@@ -64,7 +64,9 @@ if (!$StageOnly) {
     $cuda = @("-DCUDA_TOOLKIT_ROOT_DIR:PATH=$cudaRoot", "-DCUDA_NVCC_EXECUTABLE:FILEPATH=$($nvcc.Source)")
     $disabled = 'HYDRA_RENDER_DELEGATE','USD','ALEMBIC','OPENSUBDIV','OPENVDB','NANOVDB','OSL','DEVICE_OPTIX','DEVICE_HIP','DEVICE_ONEAPI'
     $off = $disabled | ForEach-Object { "-DWITH_CYCLES_$_=OFF" }
-    Invoke-CheckedTool cmake -S $src -B "$work/cyc-native" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$runtime" -DWITH_CYCLES_STANDALONE=ON -DWITH_CYCLES_DEVICE_CUDA=ON -DWITH_CYCLES_CUDA_BINARIES=ON -DWITH_CUDA_DYNLOAD=ON @cuda @off
+    Invoke-CheckedTool cmake -S $src -B "$work/cyc-native" -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$runtime" `
+        "-DCMAKE_PROJECT_Cycles_INCLUDE:FILEPATH=$PSScriptRoot/msvc.cmake" `
+        -DWITH_CYCLES_STANDALONE=ON -DWITH_CYCLES_DEVICE_CUDA=ON -DWITH_CYCLES_CUDA_BINARIES=ON -DWITH_CUDA_DYNLOAD=ON @cuda @off
     Invoke-CheckedTool cmake --build "$work/cyc-native" --target install --parallel 8
 }
 foreach ($item in (Get-Content "$PSScriptRoot/data.json" -Raw | ConvertFrom-Json)) {

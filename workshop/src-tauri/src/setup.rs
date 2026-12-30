@@ -133,15 +133,31 @@ impl Plugin {
     }
 
     fn source(self) -> Result<PathBuf> {
-        super::converter::portable_dir()
-            .map(|p| p.join("rageconv").join(self.name()))
-            .filter(|p| p.is_file())
-            .ok_or_else(|| {
-                format!(
-                    "Missing rageconv/{}. Extract the complete Workshop ZIP.",
-                    self.name()
-                )
-            })
+        self.source_in(&super::project())
+    }
+
+    fn source_in(self, root: &Path) -> Result<PathBuf> {
+        // A portable app always uses its own bundle, even inside a checkout.
+        if root.join("rageconv.exe").is_file() {
+            let file = root.join("rageconv").join(self.name());
+            if file.is_file() {
+                return Ok(file);
+            }
+        } else if root.join("workshop/src-tauri/Cargo.toml").is_file() {
+            let build = match self {
+                Self::Browser => "vehicle-browser",
+                Self::Vtol => "workshop-vtol",
+            };
+            let file = root.join("target").join(build).join("Release").join(self.name());
+            if file.is_file() {
+                return Ok(file);
+            }
+            return Err(format!(
+                "Missing {}. Run `npm.cmd --prefix workshop run build:menu-plugins` from the repository root.",
+                self.name()
+            ));
+        }
+        Err(format!("Missing rageconv/{}. Extract the complete Workshop ZIP.", self.name()))
     }
 
     pub(super) fn state(self, folder: Option<&Path>) -> PluginState {
@@ -474,6 +490,33 @@ fn run_installer(bundle: &Path, folder: &Path, version: &str, menu: &str) -> Res
 mod tests {
     use super::*;
     #[test]
+    fn menu_plugins_use_checkout_builds_only_outside_portable_bundles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("workshop/src-tauri")).unwrap();
+        fs::write(root.join("workshop/src-tauri/Cargo.toml"), "").unwrap();
+        for (plugin, build) in [
+            (Plugin::Browser, "target/vehicle-browser/Release"),
+            (Plugin::Vtol, "target/workshop-vtol/Release"),
+        ] {
+            assert!(plugin.source_in(root).unwrap_err().contains("build:menu-plugins"));
+            let src = root.join(build).join(plugin.name());
+            fs::create_dir_all(src.parent().unwrap()).unwrap();
+            fs::write(&src, b"local").unwrap();
+            assert_eq!(plugin.source_in(root).unwrap(), src);
+        }
+
+        fs::write(root.join("rageconv.exe"), b"converter").unwrap();
+        fs::create_dir(root.join("rageconv")).unwrap();
+        for plugin in [Plugin::Browser, Plugin::Vtol] {
+            assert!(plugin.source_in(root).unwrap_err().contains("Workshop ZIP"));
+            let bundled = root.join("rageconv").join(plugin.name());
+            fs::write(&bundled, b"bundled").unwrap();
+            assert_eq!(plugin.source_in(root).unwrap(), bundled);
+        }
+    }
+
+    #[test]
     fn selected_runner_is_distinct_from_vise() {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path();
@@ -560,6 +603,30 @@ mod tests {
             assert!(flight_plugin(dir, &root, name).unwrap().contains("differs"));
         }
         assert!(!dir.join("plugins/workshop-vtol.asi").exists());
+    }
+
+    #[test]
+    #[ignore = "requires build:menu-plugins in this checkout and the game closed"]
+    fn checkout_vehicle_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let runner = dir.join("test runner");
+        fs::create_dir_all(runner.join("plugins")).unwrap();
+        fs::write(dir.join("runner-path.txt"), runner.to_str().unwrap()).unwrap();
+        for file in ["vodka.exe", "vise_core.dll", "plugins/vise-vfs.asi", "plugins/vise-menu.asi"] {
+            fs::write(runner.join(file), b"fixture").unwrap();
+        }
+        // Leave the vehicle directory absent so arrivals need no game assets.
+        let root = target(dir).unwrap();
+        assert_eq!(vehicle_plugins(dir, &root, Some("car")), None);
+        assert_eq!(Plugin::Browser.state(Some(&runner)), PluginState::Installed);
+        assert_eq!(Plugin::Vtol.state(Some(&runner)), PluginState::Missing);
+        fs::write(runner.join("plugins/workshop-vtol.asi"), b"old").unwrap();
+        assert_eq!(vehicle_plugins(dir, &root, None), None);
+        for plugin in [Plugin::Browser, Plugin::Vtol] {
+            let dest = runner.join("plugins").join(plugin.name());
+            assert!(same_file(&plugin.source().unwrap(), &dest));
+        }
     }
 
     #[test]

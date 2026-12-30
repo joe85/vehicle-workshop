@@ -8,6 +8,7 @@
 <p align="center">
   <a href="https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip"><strong>Download for Windows x64</strong></a>
   · <a href="#getting-started">Getting started</a>
+  · <a href="dev-setup.md">Build from source</a>
   · <a href="#tune-a-car">Tune a car</a>
   · <a href="#report-a-problem">Report a problem</a>
   · <a href="#submit-a-pull-request">Submit a pull request</a>
