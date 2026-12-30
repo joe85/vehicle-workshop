@@ -417,6 +417,26 @@ async fn car_paint(app: tauri::AppHandle, name: String) -> Result<serde_json::Va
 }
 
 #[tauri::command]
+async fn car_lights(app: tauri::AppHandle, name: String, mods: Option<serde_json::Value>) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.current_dir(project()).args(["workshop", "lights-inspect"]).arg(source);
+        if let Some(mods) = mods {
+            cmd.arg("--mods").arg(serde_json::to_string(&mods).map_err(err)?);
+        }
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -464,6 +484,7 @@ async fn change_package(
     mods: Option<serde_json::Value>,
     wheels: Option<String>,
     paint: Option<String>,
+    lights: Option<serde_json::Value>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -543,6 +564,17 @@ async fn change_package(
             let mut file = tempfile::NamedTempFile::new().map_err(err)?;
             serde_json::to_writer(file.as_file_mut(), &plate).map_err(err)?;
             cmd.arg("--plate").arg(file.path());
+            Some(file)
+        } else {
+            None
+        };
+        let _lights_file = if let Some(lights) = lights {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected lights overrides for this operation".into());
+            }
+            let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(file.as_file_mut(), &lights).map_err(err)?;
+            cmd.arg("--lights").arg(file.path());
             Some(file)
         } else {
             None
@@ -943,6 +975,7 @@ fn main() {
             car_identifier,
             car_mods,
             car_paint,
+            car_lights,
             engine_audio,
             engine_clip,
             car_plate,

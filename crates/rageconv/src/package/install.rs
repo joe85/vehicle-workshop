@@ -785,6 +785,25 @@ fn stage_paint(src: &Path, temp: &Path, paint: PaintChoice, moves: &mut Vec<(Pat
     Ok(())
 }
 
+fn stage_lights(
+    src: &Path,
+    temp: &Path,
+    lights: &rageconv::convert::light_overrides::LightOverridesFile,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let file = src.join(rageconv::convert::light_overrides::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-lights")));
+    }
+    if !lights.is_empty() {
+        let staged = temp.join("new-lights");
+        fs::write(&staged, serde_json::to_vec(lights)?)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -798,6 +817,7 @@ fn prepare(
     mod_edits: Option<&mods::Selection>,
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
+    lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -812,6 +832,9 @@ fn prepare(
     let active_wheels = wheel_edit.unwrap_or(saved_wheels);
     let prior_paint = saved_paint(src)?;
     let colours = paint.unwrap_or(prior_paint);
+    let saved_lights = rageconv::convert::light_overrides::LightOverridesFile::load(src)
+        .map_err(|e| format!("{name}: {e}"))?;
+    let active_lights = lights_edit.or(saved_lights.as_ref());
     let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
     let ready = cache.join("rust-ready");
     if !force
@@ -822,7 +845,7 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours, active_lights)?;
     if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
         fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
     }
@@ -881,6 +904,7 @@ pub fn change(
     mod_edits: Option<&mods::Selection>,
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
+    lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
 ) -> Result<()> {
     let base = name
         .strip_suffix("_gta5")
@@ -914,8 +938,8 @@ pub fn change(
             });
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some() || lights_edit.is_some();
+        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -936,6 +960,9 @@ pub fn change(
             }
             if let Some(paint) = paint {
                 stage_paint(&src, temp.path(), paint, &mut moves)?;
+            }
+            if let Some(lights) = lights_edit {
+                stage_lights(&src, temp.path(), lights, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -1052,7 +1079,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -1070,6 +1097,9 @@ pub fn change(
             }
             if let Some(paint) = paint {
                 stage_paint(&src, trash.path(), paint, &mut moves)?;
+            }
+            if let Some(lights) = lights_edit {
+                stage_lights(&src, trash.path(), lights, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             fs::create_dir_all(dst.join("addon"))?;

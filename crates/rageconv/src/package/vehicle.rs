@@ -486,6 +486,7 @@ pub fn build(
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
+    light_overrides: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -545,6 +546,9 @@ pub fn build(
     options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
     options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
         .into_iter().map(|p| p.display().to_string()).collect();
+    options.light_overrides = light_overrides
+        .filter(|l| !l.is_empty())
+        .cloned();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;

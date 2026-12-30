@@ -1582,6 +1582,13 @@ fn add_records(
             let mut record = records[original].clone();
             material_colour::clear_textures(&mut record, shader, names);
             record
+        } else if let Some(original) = shader
+            .extras
+            .get("light_override_source")
+            .and_then(Value::as_int)
+            .and_then(|i| usize::try_from(i).ok())
+        {
+            records[original].clone()
         } else {
             shells.next().ok_or("an attached part has more materials than records")?.clone()
         };
@@ -2154,6 +2161,13 @@ pub fn materials_and_geometry(
                 let gain = crate::convert::glowing::strength(source);
                 let boosted = (gain * 8.).clamp(20., 30.);
                 mat.set_value("emissivemultiplier", &[boosted], "unattached emissive sign")?;
+            }
+            if let Some(scale) = source.extras.get("emissive_scale").and_then(Value::as_f64) {
+                extras.set("emissive_scale", scale);
+                if let Ok(cur) = mat.value("emissivemultiplier") {
+                    let scaled = (f64::from(cur[0]) * scale).max(0.0);
+                    mat.set_value("emissivemultiplier", &[scaled], "user light intensity override")?;
+                }
             }
         }
         extras.set("source_material", crate::materials::audit::source(index, rec, &names, &plan, assets));

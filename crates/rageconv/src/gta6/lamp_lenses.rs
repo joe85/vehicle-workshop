@@ -942,6 +942,11 @@ impl<'a> RearEmitters<'a> {
                         mat.set_value("emissivemultiplier", &[full * share], "part dimmer than the rest of the lamp")?;
                         variant.extras.set(LAMP_SHARE, Value::Float(share));
                     }
+                    if let Some(scale) = layer.extras.get("emissive_scale").and_then(Value::as_f64) {
+                        let mat = variant.material.as_deref_mut().ok_or("Missing rear lamp material")?;
+                        let full = f64::from(mat.value("emissivemultiplier")?[0]);
+                        mat.set_value("emissivemultiplier", &[(full * scale).max(0.0)], "user light intensity override")?;
+                    }
                     shaders.push(variant);
                     let index = shaders.len() as i64 - 1;
                     self.strips.push((key, index));

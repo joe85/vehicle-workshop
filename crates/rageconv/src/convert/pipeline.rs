@@ -425,6 +425,7 @@ pub struct ConvertArgs {
     pub livery_bg: Option<[u8; 3]>,
     pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<String>,
+    pub light_overrides: Option<crate::convert::light_overrides::LightOverridesFile>,
 }
 
 const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
@@ -640,6 +641,7 @@ pub struct ConvertOptions {
     pub livery_bg: Option<[u8; 3]>,
     pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<PathBuf>,
+    pub light_overrides: Option<crate::convert::light_overrides::LightOverridesFile>,
 }
 
 impl Default for ConvertOptions {
@@ -647,6 +649,7 @@ impl Default for ConvertOptions {
         ConvertOptions {
             driver_seat: None,
             paint: Default::default(),
+            light_overrides: None,
             group_draw_buckets: false,
             recover_physics: false,
             door_hinges: false,
@@ -765,6 +768,12 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
     }
     for (joint, n) in crate::convert::lamps::bind_lamps_to_joints(&mut g5.fragment, o.derived_bones == "native")? {
         report.add("info", "lights", format!("{n} lamp triangles moved to {joint}"));
+    }
+    if let Some(overrides) = &o.light_overrides {
+        let n = crate::convert::light_overrides::apply_overrides(&mut g5.fragment, overrides)?;
+        if n > 0 {
+            report.add("info", "lights", format!("Applied {n} custom light overrides"));
+        }
     }
     let parted = crate::convert::lamp_glass::part_lamps_from_glass(&mut g5.fragment);
     if parted > 0 {
@@ -1844,6 +1853,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         livery_bg: a.livery_bg,
         hidden_extras: a.hidden_extras.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
+        light_overrides: a.light_overrides.clone(),
         ..Default::default()
     };
     if a.levels || a.sources.len() > 1 {
