@@ -43,12 +43,9 @@ pub(crate) fn thumb_hash(key: &str) -> String {
 }
 
 pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
-    let base = source
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("Invalid vehicle folder")?;
+    let base = install::source_model(source);
     let mut out = Vec::new();
-    if let Some(kit) = load_kit(source, base)? {
+    if let Some(kit) = load_kit(source, &base)? {
         for item in kit.visible {
             let mut paths = Vec::with_capacity(1 + item.linked_models.len());
             let main_yft = source.join(format!("{}.yft", item.model_name));
@@ -83,7 +80,7 @@ pub(crate) fn preview_entries(source: &Path) -> Result<Vec<PreviewEntry>> {
             angle: 0.0,
         });
     }
-    for extra in extra_bones(source, base) {
+    for extra in extra_bones(source, &base) {
         out.push(PreviewEntry {
             thumb_name: thumb_hash(&extra),
             kit_livery: false,
@@ -543,15 +540,12 @@ pub(crate) fn remaining_shells(
 }
 
 pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
-    let base = source
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("Invalid vehicle folder")?;
+    let base = install::source_model(source);
     let wheels = super::wheels::choice(source)?;
 
     let mut categories: Vec<CategorySummary> = vec![];
     let mut index_by_type: HashMap<String, usize> = HashMap::new();
-    if let Some(kit) = load_kit(source, base)? {
+    if let Some(kit) = load_kit(source, &base)? {
         for item in &kit.visible {
             let idx = if let Some(&idx) = index_by_type.get(&item.mod_type) {
                 idx
@@ -598,7 +592,7 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
         });
     }
 
-    let extras = extra_bones(source, base);
+    let extras = extra_bones(source, &base);
     if !extras.is_empty() {
         let idx = categories.len();
         index_by_type.insert("WORKSHOP_EXTRA".into(), idx);

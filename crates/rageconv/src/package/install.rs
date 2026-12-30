@@ -512,6 +512,29 @@ fn has_source(src: &Path, base: &str) -> bool {
             .any(|suffix| src.join(format!("{base}{suffix}.yft")).is_file())
 }
 
+/// Original model name for an import. A suffixed import keeps its source name
+/// in `rvr-source-model.txt`; every other import uses its folder name.
+pub fn source_model(dir: &Path) -> String {
+    let fallback = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let Ok(text) = fs::read_to_string(dir.join("rvr-source-model.txt")) else {
+        return fallback;
+    };
+    let name = text.trim().to_ascii_lowercase();
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return fallback;
+    }
+    name
+}
+
 fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bool> {
     plain(old)?;
     let current = workshop_version()?;
@@ -787,6 +810,7 @@ fn prepare(
     vi: &Path,
     src: &Path,
     name: &str,
+    source_base: &str,
     cache: &Path,
     layouts: &BTreeMap<String, Layout>,
     force: bool,
@@ -820,7 +844,7 @@ fn prepare(
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
+    let folder = vehicle::build(vi, src, name, source_base, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
     if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
         fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
     }
@@ -892,11 +916,12 @@ pub fn change(
         return Err("Invalid vehicle name".into());
     }
     let src = library.join(base);
+    let source_base = source_model(&src);
     let app = library.parent().ok_or("Invalid library")?;
     if action == "tuning" {
         plain(library)?;
         plain(&src)?;
-        println!("{}", tuning::describe(vi, &src, base, layouts)?);
+        println!("{}", tuning::describe(vi, &src, &source_base, layouts)?);
         return Ok(());
     }
     let prepared = app.join("prepared");
@@ -913,7 +938,7 @@ pub fn change(
         }
         dir(&cache)?;
         let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+        prepare(vi, &src, name, &source_base, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -955,7 +980,7 @@ pub fn change(
     {
         plain(library)?;
         plain(&src)?;
-        if !src.join(format!("{base}.yft")).is_file() {
+        if !src.join(format!("{source_base}.yft")).is_file() {
             return Err("Unrecognized import".into());
         }
         let trash = tempfile::tempdir_in(app)?;
@@ -1005,7 +1030,7 @@ pub fn change(
             plain(&src)?;
             if !["", "_hi", "_mid"]
                 .iter()
-                .any(|s| src.join(format!("{base}{s}.yft")).is_file())
+                .any(|s| src.join(format!("{source_base}{s}.yft")).is_file())
             {
                 return Err("Unrecognized import".into());
             }
@@ -1038,7 +1063,7 @@ pub fn change(
     if install || rebuild {
         let old = if rebuild { &active } else { &saved };
         let replacing = old.try_exists()?;
-        let incoming = if replacing && reuse_package(old, &src, base, rebuild)? {
+        let incoming = if replacing && reuse_package(old, &src, &source_base, rebuild)? {
             saved
         } else {
             if !has_source(&src, base) {
@@ -1050,7 +1075,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+            let ready = prepare(vi, &src, name, &source_base, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -1165,6 +1190,22 @@ pub fn change(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_model_prefers_the_marker_and_rejects_unsafe_names() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let plain = temp.path().join("vigero");
+        fs::create_dir(&plain)?;
+        assert_eq!(source_model(&plain), "vigero");
+        let suffixed = temp.path().join("blista_2");
+        fs::create_dir(&suffixed)?;
+        fs::write(suffixed.join("rvr-source-model.txt"), "blista\n")?;
+        assert_eq!(source_model(&suffixed), "blista");
+        fs::write(suffixed.join("rvr-source-model.txt"), "../evil")?;
+        assert_eq!(source_model(&suffixed), "blista_2");
+        Ok(())
+    }
+
     #[test]
     fn install_time_survives_rebuild_and_refreshes_on_reinstall() -> Result<()> {
         let temp = tempfile::tempdir()?;
