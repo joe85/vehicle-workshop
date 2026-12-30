@@ -196,7 +196,7 @@ pub fn draw_plain_meshes<'a>(
     model: &str,
     lookup: impl Fn(&str) -> Option<&'a Texture>,
 ) -> Vec<Texture> {
-    use crate::materials::mapping::{shared_solid_trim, TrimFinish};
+    use crate::materials::mapping::{mesh_trim, TrimFinish};
     let private_name = |base: &str| {
         let mut name = copy_name(base, "mesh");
         let mut suffix = 0;
@@ -220,7 +220,7 @@ pub fn draw_plain_meshes<'a>(
     let mut generated = Vec::new();
     for shader in shaders {
         let resolve = |n: &str| lookup(n).or_else(|| spec.as_ref().filter(|t| is_named(t, n)));
-        let Some((base, TrimFinish::Textured)) = shared_solid_trim(shader, resolve) else { continue };
+        let Some((base, TrimFinish::Textured)) = mesh_trim(shader, resolve) else { continue };
         let Some((reference, _)) = picture(shader) else { continue };
         let name = private_name(&base);
         if !generated.iter().any(|t| is_named(t, &name)) {

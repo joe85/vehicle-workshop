@@ -945,6 +945,7 @@ mod tests {
         let mats = [Material {
             tire: true,
             glass: false,
+            mirror: false,
             inner: false,
             paint: false,
             gloss: 0.,
@@ -967,6 +968,7 @@ mod tests {
         let mats = [Material {
             tire: false,
             glass: false,
+            mirror: false,
             inner: false,
             paint: false,
             gloss: 0.,

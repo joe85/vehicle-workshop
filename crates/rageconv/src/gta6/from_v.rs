@@ -1627,6 +1627,8 @@ pub fn materials_and_geometry(
     let mut shaders: Vec<Shader> = vec![];
     let mut primary_panels: HashSet<i64> = HashSet::new();
     let mut livery_uv = HashSet::new();
+    let mut mirror_candidates = HashSet::new();
+    let mut mirror_variants = HashMap::new();
     let mut chrome_candidates: HashSet<i64> = HashSet::new();
     let mut chrome_variants: Vec<(i64, i64)> = vec![];
     let mut white_modulation: HashSet<i64> = HashSet::new();
@@ -1679,9 +1681,9 @@ pub fn materials_and_geometry(
                 || (o.alpha_badges && shader.name.as_deref() == Some("vehicle_badges"))
         });
         let body_atlas = assets.is_some_and(|a| mapping::emissive_body_atlas(d5, index, a));
-        let shared_trim = d5.shaders.get(index)
-            .and_then(|s| mapping::shared_black_trim(s, assets?));
         let source = d5.shaders.get(index);
+        let mesh_finish = source.zip(assets)
+            .and_then(|(s, a)| mapping::mesh_trim_finish(s, |name| a.get(name)));
         let plate = source.is_some_and(|s| s.name.as_deref() == Some("vehicle_licenseplate"));
         let trim = source.and_then(|s| {
             let paint = crate::preview_style::mesh_tint(s, o.secondary_trim, o.dashboard)?;
@@ -1704,10 +1706,8 @@ pub fn materials_and_geometry(
         });
         let finish = if trim.is_some() || plate || o.matte_trim.contains(&index) {
             Some(mapping::TrimFinish::Textured)
-        } else if source.zip(assets).is_some_and(|(s, a)| mapping::polished_hardware(s, a)) {
-            Some(mapping::TrimFinish::Chrome)
         } else {
-            shared_trim
+            mesh_finish
         };
         let chrome = finish == Some(mapping::TrimFinish::Chrome);
         let mut plan = mapping::translate_with_streams(
@@ -1754,7 +1754,7 @@ pub fn materials_and_geometry(
             }
             white_modulation.insert(here);
         }
-        if !custom && shared_trim.is_some() && plan.target.as_deref() == Some("standard_vehicle") {
+        if !custom && mesh_finish == Some(mapping::TrimFinish::Textured) && plan.target.as_deref() == Some("standard_vehicle") {
             let m = mat.as_mut().ok_or("Missing trim material")?;
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 crate::materials::finish::bind_black_trim(m, namespace, assets, finishes)?;
@@ -2135,6 +2135,9 @@ pub fn materials_and_geometry(
             }
         }
         extras.set("source_material", crate::materials::audit::source(index, rec, &names, &plan, assets));
+        if white_modulation.contains(&here) || full_livery_applied || custom || o.matte_trim.contains(&index) {
+            extras.set("finish_override", true);
+        }
         if plan.v_shader == "vehicle_vehglass"
             && !plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("DiffuseColorTint"))
             && plan.actions.iter().any(|a| {
@@ -2160,6 +2163,13 @@ pub fn materials_and_geometry(
             a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
         });
+        if two_lyr && extras.get("finish_override").is_none()
+            && d5.shaders.get(index).zip(assets).is_some_and(|(s, textures)| {
+                crate::materials::mirror_glass::candidate(s, textures)
+            })
+        {
+            mirror_candidates.insert(here);
+        }
         if two_lyr && (chrome || chrome_base) {
             mapping::_panel_defaults(&mut mat)?;
             extras.set("explicit_chrome", true);
@@ -2355,6 +2365,30 @@ pub fn materials_and_geometry(
                     })? {
                         report.items.extend(pre2);
                         for (pre3, mut g3) in staged(report, |r| {
+                            let si = g2.shader_index;
+                            if mirror_candidates.contains(&si) {
+                                if let Some((rest, mut pair)) = crate::materials::mirror_glass::split_pair(&g2) {
+                                    if let std::collections::hash_map::Entry::Vacant(e) = mirror_variants.entry(si) {
+                                        let mut sh = shaders[si as usize].clone();
+                                        let name = sh.name.as_deref().unwrap_or("standard_vehicle_2lyr");
+                                        let mut mat = reg.instantiate(name, Some(0))?;
+                                        mapping::_panel_defaults(&mut mat)?;
+                                        sh.material = Some(Box::new(mat));
+                                        let mut finish = Dict::new();
+                                        finish.set("method", "native side mirror preset");
+                                        finish.set("preset", 34);
+                                        sh.extras.set("finish", Value::Dict(finish));
+                                        sh.extras.set("mirror_glass", true);
+                                        e.insert(shaders.len() as i64);
+                                        shaders.push(sh);
+                                        r.add("approximation", "materials", format!(
+                                            "shader {si}: paired side mirror faces mapped to preset 34"
+                                        ));
+                                    }
+                                    pair.shader_index = mirror_variants[&si];
+                                    return Ok(rest.into_iter().chain([pair]).collect());
+                                }
+                            }
                             split_emblem(
                                 g2,
                                 d5,
@@ -2620,7 +2654,12 @@ fn geometry_body(
                 report.add("approximation", "materials", format!("{where_}: made {count} glass vertices visible"));
             }
         }
-        if primary_panels.contains(&si) {
+        if shaders[si as usize].extras.get("mirror_glass").is_some() {
+            let count = g.vertices.count();
+            g.vertices.colors = vec![Some(NdArray::from_u8(
+                vec![count, 4], &[0u8, 0, 0, 34].repeat(count),
+            ))];
+        } else if primary_panels.contains(&si) {
             g.vertices = primary_panel_colors(&g.vertices);
         } else if shaders[si as usize].extras.get("explicit_chrome").is_some() {
             let count = g.vertices.count();

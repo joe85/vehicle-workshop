@@ -14,6 +14,7 @@ struct Material {
     color: Point,
     tex: Option<(usize, usize, Vec<u8>)>,
     glass: bool,
+    mirror: bool,
     inner: bool,
     paint: bool,
     uses_livery_uv: bool,
@@ -22,6 +23,28 @@ struct Material {
     gloss: f32,
     tire: bool,
     lit: bool,
+}
+impl Material {
+    fn side_mirror() -> Self {
+        Self { mirror: true, gloss: 1., ..Self::opaque_trim([225., 230., 234.]) }
+    }
+
+    fn opaque_trim(color: Point) -> Self {
+        Self {
+            color,
+            tex: None,
+            mirror: false,
+            gloss: 0.35,
+            glass: false,
+            inner: false,
+            paint: false,
+            uses_livery_uv: false,
+            body_atlas: false,
+            pearl: None,
+            tire: false,
+            lit: false,
+        }
+    }
 }
 fn material(
     s: &Shader,
@@ -96,11 +119,9 @@ fn material_with(
     });
     let rgb =
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
-    use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
-    let trim = shared_black_trim(s, assets)
-        .or_else(|| extra_assets.and_then(|m| shared_black_trim(s, m)));
-    let chrome = rageconv::materials::mapping::polished_hardware(s, assets)
-        || trim == Some(TrimFinish::Chrome) || !paint
+    use rageconv::materials::mapping::{mesh_trim_finish, TrimFinish};
+    let trim = mesh_trim_finish(s, lookup);
+    let chrome = trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -191,6 +212,7 @@ fn material_with(
         color,
         tex,
         glass,
+        mirror: false,
         inner: glass && key.contains("inner"),
         paint,
         uses_livery_uv,
@@ -502,11 +524,11 @@ fn paint_backings_require_matching_material_position_and_uv() {
     assert_eq!(body[0].faces, [[0, 1, 2]]);
 }
 
+fn preview_level(d: &Drawable) -> Option<usize> {
+    d.lods.iter().position(|l| l.as_ref().is_some_and(|l| !l.models.is_empty()))
+}
 fn meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
-    d.lods
-        .iter()
-        .flatten()
-        .find(|l| !l.models.is_empty())
+    preview_level(d).and_then(|level| d.lods[level].as_ref())
         .into_iter()
         .flat_map(|l| &l.models)
         .flat_map(|m| &m.geometries)
@@ -807,7 +829,7 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let artwork = saved.as_ref().map(|p|p.texture(model)).transpose()?;
     if artwork.is_some() {
-        if let Some(slot) = d.lods.iter().position(|l|l.as_ref().is_some_and(|l|!l.models.is_empty())) {
+        if let Some(slot) = preview_level(d) {
             rageconv::convert::plates::select(d, &[slot])?;
         }
     }
@@ -837,7 +859,8 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
     let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
-    let mats: Vec<_> = d
+    let level = preview_level(d).ok_or("No preview geometry")?;
+    let mut mats: Vec<_> = d
         .shaders
         .iter()
         .enumerate()
@@ -845,7 +868,7 @@ pub fn run(folder: &Path) -> Result<()> {
             if let Some(tx) = artwork.as_ref().filter(|_|rageconv::convert::plates::source(s).is_some()) {
                 return Material {
                     color: [255.;3], tex: Some((tx.width as usize, tx.height as usize, tx.mips[0].clone())),
-                    glass:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false,
+                    glass:false, mirror:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false,
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
@@ -889,6 +912,51 @@ pub fn run(folder: &Path) -> Result<()> {
             m
         })
         .collect();
+    // The source swatch can also cover wheel hardware and the cabin mirror.
+    // Keep its original slot intact for the remaining draws and wheel instances.
+    let mut mirror_slot = None;
+    for model in &mut d.lods[level].as_mut().unwrap().models {
+        let mut extra = Vec::new();
+        let mut faces = Vec::new();
+        for g in &mut model.geometries {
+            let i = g.shader_index as usize;
+            if local.matte.contains(&i) || local.bindings.contains_key(&i) || layers.contains_key(&i)
+                || !d.shaders.get(i).is_some_and(|s| rageconv::materials::mirror_glass::candidate(s, &assets))
+            {
+                continue;
+            }
+            if let Some((rest, mut pair)) = rageconv::materials::mirror_glass::split_pair(g) {
+                faces.extend(pair.vertices.positions.to_f32());
+                pair.shader_index = *mirror_slot.get_or_insert_with(|| {
+                    d.shaders.push(Shader { name: Some("vehicle_mesh".into()), ..Default::default() });
+                    mats.push(Material::side_mirror());
+                    (mats.len() - 1) as i64
+                });
+                if let Some(rest) = rest {
+                    *g = rest;
+                    extra.push(pair);
+                } else {
+                    *g = pair;
+                }
+            }
+        }
+        if !faces.is_empty() {
+            for g in &mut model.geometries {
+                let i = g.shader_index as usize;
+                if !mats.get(i).is_some_and(|m| m.glass) {
+                    continue;
+                }
+                if let Some(rgb) = rageconv::materials::mirror_glass::housing_color(g, &d.shaders[i], &assets, &faces) {
+                    // Use a separate opaque draw so other glass sharing this slot
+                    // retains its opacity and the casing cannot emit lamp light.
+                    g.shader_index = mats.len() as i64;
+                    d.shaders.push(Shader::default());
+                    mats.push(Material::opaque_trim(rgb.map(f32::from)));
+                }
+            }
+        }
+        model.geometries.extend(extra);
+    }
     for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
         .flat_map(|m| &mut m.geometries)
     {

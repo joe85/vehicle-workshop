@@ -96,7 +96,9 @@ fn surface(
         && packed("SpecSampler", "spec")?;
     let metallic = m.body_atlas && packed("SpecSampler", "metal")?;
     let matte = name == "vehicle_mesh" && m.gloss == 0. && !spec;
-    let (metal, rough, coat) = if matte {
+    let (metal, rough, coat) = if m.mirror {
+        (1., 0.035, 0.)
+    } else if matte {
         (0., 0.95, 0.)
     } else if m.glass {
         (0.3, 0.075, 0.45)
@@ -125,7 +127,9 @@ fn surface(
     } else {
         1.
     };
-    let color = xyz(if m.glass {
+    let color = xyz(if m.mirror {
+        linear(m.color)
+    } else if m.glass {
         [0.12, 0.15, 0.18]
     } else if m.gloss == 1. {
         [0.66, 0.68, 0.7]
@@ -971,6 +975,7 @@ mod tests {
             color: [0.8, 0.3, 0.1],
             tex: Some((1, 1, vec![255, 125, 0, 90])),
             glass: false,
+            mirror: false,
             inner: false,
             paint,
             gloss: 0.,
@@ -994,6 +999,17 @@ mod tests {
         .unwrap();
         assert!(dir.path().join("t0.png").is_file());
         String::from_utf8(xml).unwrap()
+    }
+
+    #[test]
+    fn side_mirror_reflects_studio_without_a_diffuse_swatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut xml = Vec::new();
+        let s = Shader { name: Some("vehicle_mesh".into()), ..Default::default() };
+        surface(&mut xml, dir.path(), 0, &Material::side_mirror(), &s, false, &HashMap::new(), 0.).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"metallic="1" roughness="0.035" coat_weight="0" alpha="1""#));
+        assert!(!xml.contains("image_texture"));
     }
 
     #[test]
@@ -1052,12 +1068,12 @@ mod tests {
         assert_eq!(grain.color, [10.; 3]);
         shader.params.pop();
 
-        use rageconv::materials::mapping::shared_black_trim;
+        use rageconv::materials::mapping::mesh_trim_finish;
         assets.insert("black".into(), texture);
-        assert!(shared_black_trim(&shader, &assets).is_none());
+        assert!(mesh_trim_finish(&shader, |n| assets.get(n)).is_none());
         assets.remove("black");
         shader.params[2].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.]));
-        assert!(shared_black_trim(&shader, &assets).is_none());
+        assert!(mesh_trim_finish(&shader, |n| assets.get(n)).is_none());
     }
 
     #[test]
