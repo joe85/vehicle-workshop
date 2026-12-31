@@ -5,6 +5,7 @@ mod document;
 mod donors;
 mod handling;
 mod transport;
+mod id_snapshot;
 mod identity;
 mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]

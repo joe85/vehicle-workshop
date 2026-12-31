@@ -290,11 +290,7 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
         .filter(|(_, r)| features.contains(&u(r, 8)) && u(r, 24) == body)
         .map(|(block, r)| (block, r.to_vec())).collect();
     let mut map = Ids::new();
-    let taken: Vec<u8> = d
-        .blocks
-        .iter()
-        .flat_map(|(_, bytes)| bytes.iter().copied())
-        .collect();
+    d.id_snapshot.refresh(&d.blocks);
     for id in [body, old, parent]
         .into_iter()
         .chain(children.iter().chain(&profiles).map(|(_, r)| u(r, 8)))
@@ -312,7 +308,7 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
             .find(|v| {
                 *v != 0
                     && !map.values().any(|x| x == v)
-                    && memchr::memmem::find(&taken, &v.to_le_bytes()).is_none()
+                    && !d.id_snapshot.contains(*v)
             })
             .ok_or("No unused component ID")?;
         map.insert(id, v);
