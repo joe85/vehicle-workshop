@@ -127,6 +127,7 @@
       "time_travel": "Time Travel",
       "tuned": "Tuned",
       "custom_wheels": "Custom Wheels",
+      "custom_engine_sounds": "Custom Engine Sounds",
       "laser": "Laser"
     },
     "missingList": "Missing {{files}}",

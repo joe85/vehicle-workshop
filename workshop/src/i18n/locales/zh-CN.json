@@ -127,6 +127,7 @@
       "time_travel": "时间旅行",
       "tuned": "已改装",
       "custom_wheels": "自定义车轮",
+      "custom_engine_sounds": "自定义引擎声音",
       "laser": "激光"
     },
     "missingList": "缺少 {{files}}",

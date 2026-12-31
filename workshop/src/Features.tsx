@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { Disc3, Rocket, SlidersHorizontal } from "lucide-react"
+import { AudioLines, Disc3, Rocket, SlidersHorizontal } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
 const drawing=(paths:ReactNode)=><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
@@ -22,6 +22,7 @@ const icons={
   time_travel:drawing(<><circle cx="12" cy="12" r="9"/><path d="M12 12.5V18M12 12.5 7.5 8M12 12.5 16.5 8"/><circle cx="12" cy="12.5" r="1"/></>),
   tuned:<SlidersHorizontal strokeWidth={1.7}/>,
   custom_wheels:<Disc3 strokeWidth={1.7}/>,
+  custom_engine_sounds:<AudioLines strokeWidth={1.7}/>,
   laser:drawing(<><path d="M10 12h12M6 12H2M6 12 3.5 9.5M6 12l-2.5 2.5M6 12V7.5M6 12v4.5M6 12l2.5-2.5M6 12l2.5 2.5"/></>),
 }
 type Feature=keyof typeof icons

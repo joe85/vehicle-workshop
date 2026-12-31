@@ -18,7 +18,7 @@ struct Package {
 type Rule = fn(&Package) -> Result<bool>;
 
 /// All known features in the order in which they are shown. A new one also needs a label and an icon in the app.
-const FEATURES: [(&str, Option<Rule>); 11] = [
+const FEATURES: [(&str, Option<Rule>); 12] = [
     ("convertible", Some(|p| Ok(p.controllers.as_ref().is_some_and(|c| c.convertible)))),
     ("hydraulics", Some(|p| Ok(p.controllers.as_ref().is_some_and(|c| c.hydraulics)))),
     ("rockets", Some(rockets)),
@@ -31,6 +31,8 @@ const FEATURES: [(&str, Option<Rule>); 11] = [
     ("time_travel", Some(time_machine_kit)),
     ("tuned", Some(tuned)),
     ("custom_wheels", Some(custom_wheels)),
+    // Only packages with a converted recording have one. A car keeps the donor's sound if its recording is unsupported.
+    ("custom_engine_sounds", Some(|p| native_audio::custom(&p.folder))),
     // Reserved. No vehicle has one yet.
     ("laser", None),
 ];
@@ -318,6 +320,21 @@ mod tests {
         w.package(&w.installed(), NAME, "banshee", "customized = false")?;
         fs::write(w.installed().join("rvr-wheels.txt"), "{}")?;
         assert_eq!(w.find(NAME)?, ["custom_wheels"]);
+        Ok(())
+    }
+
+    #[test]
+    fn engine_sounds_need_a_recording_that_the_installer_accepts() -> Result<()> {
+        let w = Workshop::new()?;
+        // A recording in the import is not enough: the package may keep the donor's sound.
+        fs::write(w.path("imports/car/car.awc"), "unsupported")?;
+        w.package(&w.installed(), NAME, "banshee", "customized = false")?;
+        assert!(w.find(NAME)?.is_empty());
+        native_audio::tests::add_recording(&w.installed())?;
+        assert_eq!(w.find(NAME)?, ["custom_engine_sounds"]);
+        // The installer refuses a damaged one.
+        fs::write(w.installed().join("rvr-engine-source.bin"), "damaged")?;
+        assert!(w.find(NAME).is_err());
         Ok(())
     }
 

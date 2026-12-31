@@ -127,6 +127,7 @@
       "time_travel": "Viagem no tempo",
       "tuned": "Modificado",
       "custom_wheels": "Rodas personalizadas",
+      "custom_engine_sounds": "Som de motor personalizado",
       "laser": "Laser"
     },
     "missingList": "Faltam {{files}}",
