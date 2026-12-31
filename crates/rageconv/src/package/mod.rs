@@ -198,6 +198,17 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let vi = Path::new(vi);
     let layouts = donors::all();
+    if action == "rebuild-batch" {
+        if !extra.is_empty() {
+            return Err("Unexpected customization for this operation".into());
+        }
+        // The names are in a file because a large fleet doesn't fit on a Windows command line.
+        let names: Vec<String> = serde_json::from_slice(&fs::read(name)?)?;
+        let batch = install::rebuild_batch(Path::new(root), Path::new(lib), &names, vi, &layouts)?;
+        println!("batch:{}", serde_json::to_string(&batch)?);
+        return Ok(());
+    }
+    let mut force = false;
     let mut identifier = None;
     let mut paint = None;
     let mut plate = None;
@@ -210,6 +221,7 @@ pub fn run(args: &[String]) -> Result<()> {
             return Err("Unexpected customization for this operation".into());
         }
         match flag.as_str() {
+            "--force" if action == "prepare" && !force => force = true,
             "--tune" if tune.is_none() => {
                 let values: handling::tuning::Settings = serde_json::from_str(args.next().ok_or("Missing tune")?)?;
                 handling::tuning::validate(&values.values)?;
@@ -239,7 +251,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint)
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint, force)
 }
 #[cfg(test)]
 mod tests {

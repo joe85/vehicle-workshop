@@ -406,7 +406,7 @@ use crate::ir::{
 use crate::materials::mapping::{self, MaterialPlan};
 use crate::materials::registry::ShaderRegistry;
 use crate::materials::shadergroup::ShaderRecord;
-use crate::skeleton::derive::{derive_with_lights, tuck_brakes, DerivationPlan};
+use crate::skeleton::derive::{derive_for_file, tuck_brakes, DerivationPlan};
 use crate::skeleton::shared::SharedRig;
 use crate::textures::material_colour;
 use std::borrow::Cow;
@@ -435,6 +435,8 @@ pub struct PrepareOptions {
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
     /// Joints of all detail files. Without them the file gets joints of its own.
     pub shared_rig: Option<SharedRig>,
+    /// The joints of an earlier file probably decide where the plate lamps are.
+    pub skip_plate_search: bool,
     pub lods: Option<Vec<usize>>,
     pub lod_distances: Option<Vec<f64>>,
     pub prune_shaders: bool,
@@ -540,9 +542,9 @@ fn empty_livery(tex: &Texture) -> bool {
     if tex.width <= 0 || tex.height <= 0 || pixels > 4096 * 4096 {
         return false;
     }
-    decode_rgba_bytes(data, tex.width, tex.height, tex.dxgi_format).is_ok_and(|rgba| {
+    tex.cached("transparent", || decode_rgba_bytes(data, tex.width, tex.height, tex.dxgi_format).is_ok_and(|rgba| {
         rgba.len() == pixels as usize * 4 && rgba.chunks_exact(4).all(|p| p[3] == 0)
-    })
+    }))
 }
 
 #[test]
@@ -551,7 +553,7 @@ fn only_completely_transparent_liveries_allow_fixed_paint() {
         width: 2,
         height: 1,
         dxgi_format: 28,
-        mips: vec![vec![255, 255, 255, 0, 0, 0, 0, 0]],
+        mips: vec![vec![255, 255, 255, 0, 0, 0, 0, 0]].into(),
         ..Default::default()
     };
     assert!(empty_livery(&tex));
@@ -608,7 +610,7 @@ fn only_a_patterned_panel_texture_is_kept_under_a_picked_colour() {
         ..Default::default()
     };
     let assets = |pixels: Vec<u8>| HashMap::from([("paint".to_string(), Texture {
-        width: 2, height: 1, dxgi_format: 28, mips: vec![pixels], ..Default::default()
+        width: 2, height: 1, dxgi_format: 28, mips: vec![pixels].into(), ..Default::default()
     })]);
     assert_eq!(patterned_base(&shader, &assets(vec![218, 218, 218, 255, 218, 218, 218, 255])), None);
     assert_eq!(patterned_base(&shader, &assets(vec![218, 218, 218, 255, 90, 90, 90, 255])).as_deref(), Some("paint"));
@@ -640,7 +642,7 @@ fn fixed_paint_requires_a_known_empty_overlay_and_no_local_detail_map() {
         width: 1,
         height: 1,
         dxgi_format: 28,
-        mips: vec![vec![255, 255, 255, 0]],
+        mips: vec![vec![255, 255, 255, 0]].into(),
         ..Default::default()
     };
     let assets = HashMap::from([("overlay".into(), tex), ("detail".into(), Texture::default())]);
@@ -934,7 +936,9 @@ impl<'a> Rigged<'a> {
         let own = drawable.skeleton.as_ref().ok_or("'NoneType' object has no attribute 'bones'")?;
         let cabin = o.cabin_light.map(|lamp| lamp.position());
         let (mut skeleton, plan) =
-            derive_with_lights(own, &o.derived_bones, Some(drawable), Some(&mut *report), cabin, o.high_beams)?;
+            derive_for_file(own, &o.derived_bones, Some(drawable), Some(&mut *report), cabin, o.high_beams,
+                // The shared joints replace the ones made here.
+                o.shared_rig.is_none() && !o.skip_plate_search)?;
         if native {
             tuck_brakes(&mut skeleton, o.brake_inset, report)?;
         }
@@ -1916,7 +1920,7 @@ fn translate_drawable(
                                             dimension: 2,
                                             mip_count: 1,
                                             dxgi_format: 29,
-                                            mips: vec![rgba],
+                                            mips: vec![rgba].into(),
                                             ..Default::default()
                                         });
                                     }

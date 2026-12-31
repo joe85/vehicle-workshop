@@ -365,7 +365,7 @@ mod tests {
             height: 4,
             mip_count: 1,
             dxgi_format,
-            mips: vec![mip],
+            mips: vec![mip].into(),
             ..Default::default()
         }
     }

@@ -2,7 +2,7 @@
 pub mod derive;
 pub mod la;
 pub(crate) mod lamp_light;
-mod plate_lamp;
+pub(crate) mod plate_lamp;
 pub mod shared;
 mod shell;
 pub mod translate;

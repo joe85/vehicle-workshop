@@ -145,7 +145,7 @@ pub(super) fn flat_glass(name: &str, namespace: &str, rgb: [u8; 3], alpha: u8) -
         dxgi_format: BC3_UNORM,
         depth: 1,
         dimension: 2,
-        mips: vec![block],
+        mips: vec![block].into(),
         key64: Some(name_hash(&format!("{namespace}/{name}").to_lowercase())),
         name_hash: Some(joaat(name) as i64),
         extras: Dict::new(),
@@ -160,7 +160,7 @@ mod tests {
     /// Left half solid red, right half clear green.
     fn textures() -> HashMap<String, Texture> {
         let mips = vec![[200, 10, 10, 255, 10, 200, 10, 60].repeat(2)];
-        HashMap::from([("lamp".into(), Texture { width: 2, height: 2, dxgi_format: 28, mips, ..Default::default() })])
+        HashMap::from([("lamp".into(), Texture { width: 2, height: 2, dxgi_format: 28, mips: mips.into(), ..Default::default() })])
     }
 
     #[test]

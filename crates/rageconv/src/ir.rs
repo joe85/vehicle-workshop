@@ -237,7 +237,7 @@ pyobj! {
         pub dxgi_format: i64,
         pub depth: i64,
         pub dimension: i64,
-        pub mips: Vec<Vec<u8>>,
+        pub mips: crate::textures::mips::Mips,
         pub key64: Option<u64>,
         pub name_hash: Option<i64>,
         pub extras: Dict,

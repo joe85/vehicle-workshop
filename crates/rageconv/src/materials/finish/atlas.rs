@@ -200,7 +200,7 @@ mod tests {
             dimension: 2,
             dxgi_format: 77,
             mip_count: 1,
-            mips: vec![codes.iter().copied().flat_map(bc3).collect()],
+            mips: vec![codes.iter().copied().flat_map(bc3).collect()].into(),
             name: None,
             name_hash: None,
             key64: None,

@@ -183,9 +183,19 @@ li{padding:3px;overflow-wrap:anywhere}
 .rebuildDialog{width:min(510px,90vw)}
 .rebuildDialog h2{margin:0;font-size:24px;overflow-wrap:anywhere}
 .rebuildDialog p{line-height:1.5}
+.rebuildActions{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}
+.rebuildActions label{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600}
+.rebuildActions select{font:inherit;font-variant-numeric:tabular-nums;color:inherit;background:#121214;border:1px solid #505053;border-radius:7px;padding:7px 10px;min-width:68px;cursor:pointer}
+.rebuildActions select:focus-visible{outline:2px solid var(--amber)}
+.rebuildActions select:disabled{opacity:.6;cursor:wait}
+.rebuildActions+small{display:block;line-height:1.5;margin-top:9px}
 .batchDialog{width:min(580px,90vw)}
 .batchDialog progress{width:100%;accent-color:var(--amber)}
 .batchDialog ul{columns:1;max-height:22vh;overflow:auto;overflow-wrap:anywhere;user-select:text;line-height:1.6;padding-left:22px}
+.batchDialog .rebuildWorkers{padding:0;list-style:none;max-height:40vh}
+.rebuildWorkers li{padding:6px 0;color:#bbbabe}
+.rebuildWorkers li+li{border-top:1px solid var(--border)}
+.rebuildWorkers strong{color:#f6f6f7}
 .batchDialog summary,.batchDialog [role=alert]{color:var(--amber)}
 .batchDialog summary{cursor:pointer}
 .saveWarning{width:min(490px,90vw);color:#f6f6f7}

@@ -2083,7 +2083,7 @@ mod rear_tests {
                 width: 1,
                 height: 1,
                 dxgi_format: 28,
-                mips: vec![pixel.to_vec()],
+                mips: vec![pixel.to_vec()].into(),
                 ..Default::default()
             };
             let textures = colour.map(|c| ("fixture".to_string(), picture(c))).into_iter().collect();
@@ -2401,7 +2401,7 @@ mod rear_tests {
     #[test]
     fn glass_that_hides_its_lamp_becomes_see_through() {
         let mips = vec![[74, 76, 74, 255].repeat(16)];
-        let solid = ir::Texture { width: 4, height: 4, dxgi_format: 28, mips, ..Default::default() };
+        let solid = ir::Texture { width: 4, height: 4, dxgi_format: 28, mips: mips.into(), ..Default::default() };
         let textures = HashMap::from([("lights".to_string(), solid)]);
         let square = |y: f64| vec![[[-0.8, y, 0.5], [-0.7, y, 0.5], [-0.7, y, 0.6]]];
         let lens = |y: f32| Geometry {
@@ -2503,7 +2503,7 @@ mod rear_tests {
             .map(|name| Bone { name: name.into(), ..Default::default() });
         let atlas = ir::Texture {
             width: 4, height: 1, dxgi_format: 28,
-            mips: vec![vec![90, 0, 0, 200, 120, 40, 0, 180, 60, 60, 60, 255, 0, 0, 0, 255]],
+            mips: vec![vec![90, 0, 0, 200, 120, 40, 0, 180, 60, 60, 60, 255, 0, 0, 0, 255]].into(),
             ..Default::default()
         };
         let textures = HashMap::from([("fixture".to_owned(), atlas)]);
@@ -2565,7 +2565,7 @@ mod rear_tests {
             width: 2,
             height: 1,
             dxgi_format: 28,
-            mips: vec![vec![80, 0, 0, 255, 255, 255, 255, 255]],
+            mips: vec![vec![80, 0, 0, 255, 255, 255, 255, 255]].into(),
             ..Default::default()
         };
         let textures = HashMap::from([("fixture".to_string(), atlas)]);
@@ -2608,7 +2608,7 @@ mod rear_tests {
         let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
         let mut shaders = vec![mapped(&reg, &source, LAYER_LAMP, 3)?];
         let mips = vec![[100, 188, 255].map(|r| [r, 0, 0, 255]).concat()];
-        let atlas = ir::Texture { width: 3, height: 1, dxgi_format: 28, mips, ..Default::default() };
+        let atlas = ir::Texture { width: 3, height: 1, dxgi_format: 28, mips: mips.into(), ..Default::default() };
         let textures = HashMap::from([("fixture".to_string(), atlas)]);
         let bones =
             ["taillight_l", "taillight_r", "taillight_m"].map(|n| Bone { name: n.into(), ..Default::default() });
@@ -2733,7 +2733,7 @@ mod rear_tests {
         let reg = ShaderRegistry::load()?;
         let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
         let mips = vec![[89, 188, 255].map(|v| [v, v, v, 255]).concat()];
-        let atlas = ir::Texture { width: 3, height: 1, dxgi_format: 28, mips, ..Default::default() };
+        let atlas = ir::Texture { width: 3, height: 1, dxgi_format: 28, mips: mips.into(), ..Default::default() };
         let textures = HashMap::from([("fixture".to_string(), atlas)]);
         let [tenth, half, white] = [0.2, 0.5, 0.8];
         // Strength of the two materials, the picture on them, and how much of the lamps shines.

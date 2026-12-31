@@ -85,6 +85,10 @@ fn extract_entries(game: &Path, folder: &Path, index: Index) -> Result<()> {
 }
 
 pub fn extract(game: &Path, folder: &Path, donor: Option<&str>, registering: bool) -> Result<()> {
+    // The reference files and class copies are shared. Release this lock before
+    // starting each converter so independent vehicles can build concurrently.
+    static EXTRACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = EXTRACTION.lock().map_err(err)?;
     let mut index: Index =
         serde_json::from_str(include_str!("stock-1.0.2.1.json")).map_err(err)?;
     // Rebuilding the shared document needs every active class registry.

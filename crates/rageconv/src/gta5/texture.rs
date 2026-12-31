@@ -386,7 +386,7 @@ fn read_texture_inner(ctx: &mut Ctx, ptr: u64, gen9: bool, full: bool) -> RResul
         dxgi_format: fmt,
         depth: depth.max(1),
         dimension: dim,
-        mips: vec![],
+        mips: vec![].into(),
         key64: None,
         name_hash,
         extras: Dict::new(),

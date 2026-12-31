@@ -32,7 +32,7 @@ pub fn solid_texture(model: &str, texture: &str, [r, g, b]: [u8; 3]) -> Texture 
         dxgi_format: BC1_SRGB,
         depth: 1,
         dimension: 2,
-        mips: vec![block],
+        mips: vec![block].into(),
         key64: Some(name_hash(&crate::convert::pipeline::texture_key_name(
             model, texture,
         ))),

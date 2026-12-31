@@ -1,12 +1,11 @@
-//! Body YFTs belong to one conversion. Inspection is serial, so only the
-//! immutable shader source needs to be shared between level workers.
+//! Body YFTs belong to one conversion. The level workers share the immutable
+//! shader source, and every worker edits a fragment of its own.
 use super::pipeline::LevelSpec;
 use crate::{container::rsc7::Rsc7, ir::Fragment};
 use std::{
-    cell::OnceCell,
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Clone)]
@@ -27,7 +26,7 @@ impl Body {
     }
 }
 
-type Source = OnceCell<Result<Body, String>>;
+type Source = OnceLock<Result<Body, String>>;
 
 pub struct BodySources(BTreeMap<PathBuf, Source>);
 

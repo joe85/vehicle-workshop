@@ -15,6 +15,7 @@ import { Updates, ViseUpdates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
 import { Wheels } from "./Wheels"
 import { RebuildAll } from "./RebuildAll"
+import type { Batch } from "./rebuild"
 import "./style.css"
 import { Gallery, PreviewImage } from "./Gallery"
 import { Features, useFeatures } from "./Features"
@@ -454,6 +455,8 @@ function Workshop(){
     if(message==="Keeping native wheel models from previous installation")return t("queue.wheels")
     const native=message.match(/^Using native (.+) registration$/)
     if(native)return t("queue.native",{model:native[1]})
+    const copying=message.match(/^Copying vehicle ([0-9]+) of ([0-9]+)$/)
+    if(copying)return t("queue.copying",{current:copying[1],total:copying[2]})
     const register=message.match(/^Registering ([0-9]+) vehicles$/)
     if(register)return t("queue.register",{count:Number(register[1])})
     const materials=message.match(/^Review ([0-9]+) material bindings across three levels in rvr-materials[.]json$/)
@@ -466,12 +469,14 @@ function Workshop(){
     if(wheels)return t("queue.nativeWheels",{reason:wheels[1]})
     return message
   }
-  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes){
+  async function packageJob(root:string,name:string,action:"prepare"|"reconvert"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,packageProgress(message))}
     const {donor,tune,...other}=change??{}
     const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
+    // Bulk rebuilds keep using the old package until installation succeeds.
+    if(action==="reconvert")return
     setPackageRevisions(prev=>({...prev,[name]:(prev[name]??0)+1}))
     if(action==="prepare")return
     // Queued installs can finish while a different vehicle is open.
@@ -1013,9 +1018,24 @@ function Workshop(){
       </article>}
       <article><h3>{t("settings.conversion.title")}</h3><p>{t("settings.conversion.status", { packaging: data?.packaging?t("common.available"):t("common.unavailable"), previews: data?.previews?t("common.available"):t("common.unavailable") })}</p></article>
       <RebuildAll data={data} busy={exclusive} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
-        rebuild={async(root,name)=>{
+        convert={async(root,name)=>{
           setPrepErrors(prev=>({...prev,[name]:""}))
-          try{await packageJob(root,name,"rebuild")}finally{stage(name,"")}
+          try{await packageJob(root,name,"reconvert")}finally{stage(name,"")}
+        }}
+        install={async(root,names,show)=>{
+          const progress=new Channel<string>()
+          progress.onmessage=message=>show(packageProgress(message))
+          const batch=await invoke<Batch>("install_rebuilt",{root,names,progress,wheelWidthPct:readWheelWidthPct()})
+          setPackageRevisions(prev=>{
+            const next={...prev}
+            for(const name of batch.installed)next[name]=(prev[name]??0)+1
+            return next
+          })
+          setVehicleWarnings(prev=>({...prev,...Object.fromEntries(batch.installed.map(name=>[name,""]))}))
+          try{
+            for(const name of batch.installed)localStorage.setItem(installKey(root,name),String(Date.now()))
+          }catch{ /* A successful install can still use the package folder date. */ }
+          return batch
         }}/>
       <RendererOptions/>
       <WheelWidthOptions/>

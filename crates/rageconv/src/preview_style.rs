@@ -918,7 +918,7 @@ fn livery_bindings_respect_factory_slots_manual_choices_and_kit_artwork() {
     let mut d = Drawable::default();
     d.shaders = vec![panel("black"), panel("Body_sign_1")];
     let tex = Texture { width: 4, height: 4, dxgi_format: 28,
-        mips: vec![[0, 0, 0, 255].repeat(16)], ..Default::default() };
+        mips: vec![[0, 0, 0, 255].repeat(16)].into(), ..Default::default() };
     let assets = ["black", "body_sign_1", "body_sign_2"].into_iter()
         .map(|key| (key.to_string(), tex.clone())).collect();
     let resolve = |d: &Drawable, choice: Option<&str>| selected_finish(folder, "car", d, &assets, choice).bindings;
@@ -981,7 +981,7 @@ fn local_finish_requires_one_available_livery_and_respects_supplied_specular() {
     )).unwrap();
     factory("");
     assert!(resolve(&assets).liveries.is_empty());
-    assets.insert("body_sign_4".into(), Texture { mips: vec![vec![255; 4]], ..Default::default() });
+    assets.insert("body_sign_4".into(), Texture { mips: vec![vec![255; 4]].into(), ..Default::default() });
     assert_eq!(resolve(&assets).liveries[&0], "body_sign_4");
     factory("<Item><indices>0 1</indices></Item>");
     assert!(resolve(&assets).liveries.is_empty());
@@ -989,7 +989,7 @@ fn local_finish_requires_one_available_livery_and_respects_supplied_specular() {
     // A local selection takes precedence even when its artwork is absent.
     set(false);
     assert!(resolve(&assets).liveries.is_empty());
-    assets.insert("body_sign_2".into(), Texture { mips: vec![vec![255; 4]], ..Default::default() });
+    assets.insert("body_sign_2".into(), Texture { mips: vec![vec![255; 4]].into(), ..Default::default() });
     let choices = resolve(&assets);
     assert_eq!(choices.liveries[&0], "body_sign_2");
     assert!(choices.matte.contains(&1));
@@ -1030,7 +1030,7 @@ fn blank_paint4_selects_a_matching_pair_and_respects_palette_slots() {
         ..Default::default()
     });
     let image = |alpha| Texture { width: 2, height: 1, dxgi_format: 28,
-        mips: vec![vec![0, 0, 0, 0, 255, 255, 255, alpha]], ..Default::default() };
+        mips: vec![vec![0, 0, 0, 0, 255, 255, 255, alpha]].into(), ..Default::default() };
     let mut assets = std::collections::HashMap::from([("car_sign_1".into(), image(0))]);
     assert!(local_finish(folder, "car", &d, &assets).liveries.is_empty());
     assets.insert("car_sign_2".into(), image(255));

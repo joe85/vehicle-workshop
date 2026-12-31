@@ -449,8 +449,10 @@ pub(crate) fn masked_overlay(
         .and_then(|p| p.value.get("name")?.as_str())
         .and_then(|name| assets?.get(&name.to_lowercase()))
     else { return false };
-    tex.mips.first().and_then(|mip| decode(mip, tex.width, tex.height, tex.dxgi_format).ok())
-        .is_some_and(|rgba| needs_overlay_alpha(&rgba))
+    tex.cached("overlay alpha", || {
+        tex.mips.first().and_then(|mip| decode(mip, tex.width, tex.height, tex.dxgi_format).ok())
+            .is_some_and(|rgba| needs_overlay_alpha(&rgba))
+    })
 }
 
 /// Whether a decoded RGBA texture carries a usable transparency mask.
@@ -529,7 +531,7 @@ fn chrome_swatch(name: &str, tex: &ir::Texture) -> bool {
 #[test]
 fn chrome_requires_a_dedicated_opaque_uniform_specular_swatch() {
     let swatch = |pixel: [u8; 4]| ir::Texture {
-        width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)],
+        width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)].into(),
         ..Default::default()
     };
     assert!(chrome_swatch("polish", &swatch([216, 216, 216, 255])));
@@ -774,7 +776,7 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
         ir::ShaderParam { name: Some(key.into()), value: Value::Dict(data), ..Default::default() }
     };
     let swatch = |pixel: [u8; 4]| ir::Texture {
-        width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)], ..Default::default()
+        width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)].into(), ..Default::default()
     };
     let mut assets = HashMap::from([
         ("grey".into(), swatch([90, 90, 90, 255])),
@@ -816,7 +818,7 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
     // A uniform BC3 block interpolated between two RGB565 endpoints.
     let bc3 = ir::Texture {
         width: 4, height: 4, dxgi_format: 77,
-        mips: vec![vec![255, 255, 0, 0, 0, 0, 0, 0, 0x55, 0xad, 0x20, 0, 0xaa, 0xaa, 0xaa, 0xaa]],
+        mips: vec![vec![255, 255, 0, 0, 0, 0, 0, 0, 0x55, 0xad, 0x20, 0, 0xaa, 0xaa, 0xaa, 0xaa]].into(),
         ..Default::default()
     };
     assert_eq!(uniform_pixel(&bc3), Some([115, 114, 115, 255]));
@@ -856,7 +858,7 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
     let grain = |low: u8, high: u8| {
         let mut t = swatch([low, low, low, 255]);
         (t.width, t.height) = (256, 256);
-        t.mips = vec![[[low, low, low, 255], [high, high, high, 255]].concat().repeat(256 * 128)];
+        t.mips = vec![[[low, low, low, 255], [high, high, high, 255]].concat().repeat(256 * 128)].into();
         t
     };
     let mut fat_boy = mesh.clone();
@@ -1305,7 +1307,7 @@ fn opaque_white(tex: &ir::Texture) -> bool {
 fn neutral_paint_requires_every_channel_of_the_full_base() {
     let mut tex = ir::Texture {
         width: 512, height: 512, dxgi_format: 87, mip_count: 1,
-        mips: vec![vec![255; 512 * 512 * 4]], ..Default::default()
+        mips: vec![vec![255; 512 * 512 * 4]].into(), ..Default::default()
     };
     assert!(opaque_white(&tex));
     assert!(!white_swatch(&tex)); // Keep the small-swatch limit for livery substitution.
@@ -1380,8 +1382,10 @@ pub fn primary_paint_skin(
     {
         return None;
     }
-    let rgba = decode(tex.mips.first()?, tex.width, tex.height, tex.dxgi_format).ok()?;
-    complete_base(kind, &selector, &rgba).then_some(name)
+    tex.cached(format!("complete base {kind} {selector:?}"), || {
+        tex.mips.first().and_then(|mip| decode(mip, tex.width, tex.height, tex.dxgi_format).ok())
+            .is_some_and(|rgba| complete_base(kind, &selector, &rgba))
+    }).then_some(name)
 }
 
 /// A numbered livery can also be bound directly to paint1's UV0 under
@@ -1456,7 +1460,7 @@ fn paint3_repeated_opaque_map_supplies_body_colour_without_a_naming_convention()
             ..Default::default()
         };
         let texture = ir::Texture {
-            width: 64, height: 64, mips: vec![pixel.repeat(64 * 64)],
+            width: 64, height: 64, mips: vec![pixel.repeat(64 * 64)].into(),
             ..Default::default()
         };
         let assets = HashMap::from([("body".into(), texture)]);
@@ -1518,7 +1522,7 @@ pub fn bike_livery<'a>(
 fn bike_livery_matches_only_complete_siblings_of_the_default_skin() {
     let tex = |rgba: [u8; 4]| ir::Texture {
         width: 64, height: 64, dxgi_format: 28,
-        mips: vec![rgba.repeat(64 * 64)],
+        mips: vec![rgba.repeat(64 * 64)].into(),
         ..Default::default()
     };
     let red = [192, 14, 26];
@@ -1612,15 +1616,15 @@ pub fn opaque_liveries(
                 || (t.width.min(t.height) >= 64 && t.width.max(t.height) <= 8192)) => t,
             _ => continue,
         };
-        if let Ok(rgba) = decode(&tex.mips[0], tex.width, tex.height, tex.dxgi_format) {
-            let complete = if tables().sign.is_match(&name) {
-                all_alpha_opaque(&rgba)
-            } else {
-                is_colour_atlas(&rgba)
-            };
-            if complete {
-                skins.insert(name);
-            }
+        let (operation, complete): (_, fn(&[u8]) -> bool) = if tables().sign.is_match(&name) {
+            ("opaque", all_alpha_opaque)
+        } else {
+            ("colour atlas", is_colour_atlas)
+        };
+        if tex.cached(operation, || {
+            decode(&tex.mips[0], tex.width, tex.height, tex.dxgi_format).is_ok_and(|rgba| complete(&rgba))
+        }) {
+            skins.insert(name);
         }
     }
     skins

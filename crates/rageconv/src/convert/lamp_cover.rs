@@ -160,7 +160,7 @@ mod tests {
             width: 1,
             height: 1,
             dxgi_format: RGBA8_UNORM,
-            mips: vec![vec![0, 0, 0, opacity]],
+            mips: vec![vec![0, 0, 0, opacity]].into(),
             ..Default::default()
         }
     }

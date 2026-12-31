@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn picture(pixels: [[u8; 4]; 2]) -> Texture {
-        Texture { width: 2, height: 1, dxgi_format: 28, mips: vec![pixels.concat()], ..Default::default() }
+        Texture { width: 2, height: 1, dxgi_format: 28, mips: vec![pixels.concat()].into(), ..Default::default() }
     }
 
     fn glass(registry: &ShaderRegistry, picture: Option<&str>) -> Result<Shader, String> {
