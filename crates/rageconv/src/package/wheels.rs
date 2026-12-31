@@ -615,11 +615,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
     let rear_measures = &manifest["resources"][&stems[REAR_RIM]]["measurements"];
     let mut refs = vec![];
     let mut assigned = [None; SLOTS.len()];
-    let taken: Vec<u8> = d
-        .blocks
-        .iter()
-        .flat_map(|(_, b)| b.iter().copied())
-        .collect();
+    d.id_snapshot.refresh(&d.blocks);
     let mut used = HashSet::new();
     let mut reference_parts = vec![];
     for (k, stem) in stems.iter().enumerate() {
@@ -659,7 +655,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
                 })
                 .find(|v| {
                     *v != 0
-                        && memchr::memmem::find(&taken, &v.to_le_bytes()).is_none()
+                        && !d.id_snapshot.contains(*v)
                         && used.insert(*v)
                 })
                 .ok_or("Wheel ID conflict".into())
@@ -670,7 +666,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
             let key = j(stem);
             if slots.contains_key(&key)
                 || !used.insert(key)
-                || memchr::memmem::find(&taken, &key.to_le_bytes()).is_some()
+                || d.id_snapshot.contains(key)
             {
                 return Err("Wheel part conflict".into());
             }

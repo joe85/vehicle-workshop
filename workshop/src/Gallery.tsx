@@ -1,59 +1,71 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { ChevronLeft, ChevronRight, Maximize2, X, ZoomIn, ZoomOut } from "lucide-react"
+import { ChevronLeft, ChevronRight, LoaderCircle, Maximize2, X, ZoomIn, ZoomOut } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { displayAngle, views, type Angle, type Frames } from "./previewFrames"
 
-export const views = [
-  { view: "quarter", labelKey: "gallery.views.quarter" },
-  { view: "front", labelKey: "gallery.views.front" },
-  { view: "side", labelKey: "gallery.views.side" },
-  { view: "rear", labelKey: "gallery.views.rear" },
-] as const
-export type Angle = typeof views[number]["view"]
-type Shot = typeof views[number] & { url: string }
 type Car = {name:string; installed:boolean; image:string|null}
 
-export function Gallery({car, title, preferred}: {car:Car; title:string; preferred:Angle}) {
+// Each mounted image owns its URL, even if the gallery and a card share a frame.
+export function PreviewImage({frame,...attrs}: ImgHTMLAttributes<HTMLImageElement> & {frame:Blob|string}) {
+  const ref = useRef<HTMLImageElement>(null)
+  useLayoutEffect(() => {
+    if (typeof frame === "string") {
+      ref.current!.src = frame
+      return
+    }
+    const url = URL.createObjectURL(frame)
+    ref.current!.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [frame])
+  return <img {...attrs} ref={ref}/>
+}
+
+export function Gallery({car, title, preferred, pending, live}: {
+  car:Car; title:string; preferred:Angle; pending:boolean; live?:Frames
+}) {
   const { t } = useTranslation()
-  const [shots, setShots] = useState<Shot[]>([])
-  const [index, setIndex] = useState(0)
+  const [saved, setSaved] = useState<Frames>({})
+  const [chosen, setChosen] = useState<Angle>()
   const [zoom, setZoom] = useState(false)
   const [size, setSize] = useState("")
   const viewer = useRef<HTMLDialogElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const {name,installed,image} = car
-  useEffect(() => {
+  const streamed = useRef<Frames | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (pending) {
+      streamed.current = live
+      if (live) setSaved(live)
+      return
+    }
+    // The completed stream is the saved gallery. Keep its images, selection
+    // and full-screen viewer mounted across the dashboard refresh.
+    const received = streamed.current
+    streamed.current = undefined
+    if (received && views.every(({view}) => received[view])) return
     let active = true
-    const urls: string[] = []
-    setShots([])
-    setIndex(0)
-    Promise.all(views.map(async item => {
-      try {
-        const bytes = await invoke<ArrayBuffer>("gallery_image", {name,installed,view:item.view})
+    for (const {view} of views) {
+      if (received?.[view]) continue
+      invoke<ArrayBuffer>("gallery_image", {name,installed,view}).then(bytes => {
         if (!active) return
-        const url = URL.createObjectURL(new Blob([bytes], {type:"image/png"}))
-        urls.push(url)
-        const preload = new Image()
-        preload.src = url
-        await preload.decode()
-        return {...item, url}
-      } catch {
-        // Older imports only have the original single image.
-        if (item.view === "quarter" && image) return {...item,url:image}
-      }
-    })).then(results => {
-      if(active) {
-        const available=results.filter((s):s is Shot => !!s)
-        setIndex(Math.max(0,available.findIndex(s=>s.view===preferred)))
-        setShots(available)
-      }
-    })
-    return () => {active = false; urls.forEach(url => URL.revokeObjectURL(url))}
-  }, [name, installed, image, preferred])
+        const frame = new Blob([bytes], {type:"image/png"})
+        setSaved(prev => ({...prev, [view]:frame}))
+      }).catch(() => {
+        // Older imports can have only the original single image.
+        if (active && view === "quarter" && image) setSaved(prev => ({...prev, quarter:image}))
+      })
+    }
+    return () => {active = false}
+  }, [name, installed, image, pending, live])
 
+  const frames = live ?? saved
+  const shots = views.filter(s => frames[s.view])
+  const current = displayAngle(frames, preferred, chosen)
+  const index = shots.findIndex(s => s.view === current)
   function choose(i:number) {
     setZoom(false)
-    setIndex((i+shots.length)%shots.length)
+    setChosen(shots[(i+shots.length)%shots.length].view)
   }
   useEffect(() => {
     function navigate(e:KeyboardEvent) {
@@ -65,15 +77,18 @@ export function Gallery({car, title, preferred}: {car:Car; title:string; preferr
     }
     window.addEventListener("keydown",navigate)
     return () => window.removeEventListener("keydown",navigate)
-  },[index,shots.length])
+  },[index,frames])
   useEffect(() => {
     const box = viewport.current
     if (box && zoom) box.scrollTo((box.scrollWidth-box.clientWidth)/2,(box.scrollHeight-box.clientHeight)/2)
   },[zoom])
 
   const shot = shots[index]
-  if(!shot) return image ? <div className="gallery" aria-busy="true">
-    <div className="stage"><img src={image} alt={title}/></div>
+  if(!shot) return pending || image ? <div className="gallery" aria-busy="true">
+    {pending ? <div className="stage rendering" role="status">
+      <LoaderCircle className="spin" size={36}/>
+      {live?t("vehicle.previewCard.rendering"):t("vehicle.previewCard.queued")}
+    </div> : <div className="stage"><img src={image!} alt={title}/></div>}
     <div className="angles pending" aria-hidden="true"><div/><div/><div/></div>
   </div> : null
   const arrows = shots.length>1 && <>
@@ -82,20 +97,29 @@ export function Gallery({car, title, preferred}: {car:Car; title:string; preferr
   </>
   const shotLabel = t(shot.labelKey)
   return <>
-    <div className={'gallery'+(shots.length===1?' single':'')}>
+    <div className={'gallery'+(!pending && shots.length===1?' single':'')}>
       <div className="stage">
-        <button className="picture" aria-label={t("gallery.openFull")} onClick={()=>viewer.current?.showModal()}>
-          <img key={shot.view} alt={title+' '+shotLabel} src={shot.url} onLoad={e=>setSize(e.currentTarget.naturalWidth+' × '+e.currentTarget.naturalHeight)}/>
+        <button className="picture" aria-label={t("gallery.openFull")} onClick={()=>{
+          setChosen(shot.view)
+          viewer.current?.showModal()
+        }}>
+          <PreviewImage key={shot.view} alt={title+' '+shotLabel} frame={frames[shot.view]!}
+            onLoad={e=>setSize(e.currentTarget.naturalWidth+' × '+e.currentTarget.naturalHeight)}/>
           <span>{shotLabel}</span><Maximize2 size={19}/>
         </button>
+        {pending && <span className="frameProgress" role="status">
+          <LoaderCircle className="spin" size={14}/>{t("vehicle.previewCard.rendering")} {shots.length}/{views.length}
+        </span>}
         {arrows}
       </div>
-      {shots.length>1&&<div className="angles">{shots.map((s,i)=>{
+      {(pending || shots.length>1)&&<div className="angles">{views.map(s=>{
+        if(s.view===shot.view) return null
         const label = t(s.labelKey)
-        return i!==index&&
-          <button key={s.view} onClick={()=>choose(i)} aria-label={t("gallery.showView", { label })}>
-            <img src={s.url} alt=""/><span>{label}</span>
-          </button>
+        const frame = frames[s.view]
+        if(!frame) return pending ? <div className="waitingAngle" key={s.view}><span>{label}</span></div> : null
+        return <button key={s.view} onClick={()=>{setChosen(s.view);setZoom(false)}} aria-label={t("gallery.showView", { label })}>
+          <PreviewImage frame={frame} alt=""/><span>{label}</span>
+        </button>
       })}</div>}
     </div>
     <dialog ref={viewer} className="viewer" aria-label={t("gallery.fullGallery")} onClose={e=>{e.stopPropagation();setZoom(false)}}>
@@ -104,7 +128,7 @@ export function Gallery({car, title, preferred}: {car:Car; title:string; preferr
         <button aria-label={t("gallery.closeFull")} onClick={()=>viewer.current?.close()}><X/></button>
       </header>
       <div ref={viewport} className={'viewport'+(zoom?' actual':'')}>
-        <img src={shot.url} alt={title+' '+shotLabel} onClick={()=>setZoom(!zoom)}/>
+        <PreviewImage frame={frames[shot.view]!} alt={title+' '+shotLabel} onClick={()=>setZoom(!zoom)}/>
       </div>
       {arrows}
     </dialog>

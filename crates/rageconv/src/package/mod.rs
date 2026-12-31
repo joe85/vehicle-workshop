@@ -5,6 +5,7 @@ mod document;
 mod donors;
 mod handling;
 mod transport;
+mod id_snapshot;
 mod identity;
 mod identifier;
 #[path = "../../../../shared/vehicle_labels.rs"]
@@ -101,8 +102,14 @@ pub fn run(args: &[String]) -> Result<()> {
             install::vehicle_limit::install(Path::new(root), Path::new(archive))?;
             return Ok(());
         }
-        if action == "arrivals" {
-            return arrivals::sync(Path::new(root), Path::new(archive));
+    }
+    if let [action, root, archive, rest @ ..] = args {
+        if action == "arrivals" && rest.len() <= 1 {
+            let vehicle = rest.first().map(String::as_str);
+            if let Some(warning) = arrivals::sync(Path::new(root), Path::new(archive), vehicle)? {
+                println!("{warning}");
+            }
+            return Ok(());
         }
     }
     if let [action, path, rest @ ..] = args {
@@ -146,10 +153,12 @@ pub fn run(args: &[String]) -> Result<()> {
             let src = Path::new(path);
             install::plain(src)?;
             let base = src.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
-            let factory = style::first_primary(src, base).map(|c| PaintChoice::Colour(c).text());
-            let fixed = style::fixed_car_paints(src, base)[0].is_some();
-            let car = !style::motorcycle(src, base, &[]) && !style::aircraft(src, base, &[]) && !style::watercraft(src, base, &[]);
-            println!("{}", json!({"saved":PaintChoice::load(src)?.text(),"factory":factory,"fixed":fixed,"car":car}));
+            let palette = style::factory_palette(src, base);
+            let automatic = palette.automatic(src, base);
+            let factory = automatic.map(|r| PaintChoice::Colour(r.primary.rgb).text());
+            println!("{}", json!({"saved":PaintChoice::load(src)?.text(),"factory":factory,
+                "automaticRow":automatic.map(|r| r.row), "fixed":!palette.rows.is_empty(),
+                "variations":palette.rows,"unsupported":palette.unsupported}));
             return Ok(());
         }
         if action == "plate-support" {

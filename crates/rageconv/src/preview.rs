@@ -14,24 +14,49 @@ struct Material {
     color: Point,
     tex: Option<(usize, usize, Vec<u8>)>,
     glass: bool,
+    mirror: bool,
     inner: bool,
     paint: bool,
     uses_livery_uv: bool,
     body_atlas: bool,
+    trim_metal: Option<f32>,
     pearl: Option<style::PearlFinish>,
     gloss: f32,
     tire: bool,
     lit: bool,
+}
+impl Material {
+    fn side_mirror() -> Self {
+        Self { mirror: true, gloss: 1., ..Self::opaque_trim([225., 230., 234.]) }
+    }
+
+    fn opaque_trim(color: Point) -> Self {
+        Self {
+            color,
+            tex: None,
+            mirror: false,
+            gloss: 0.35,
+            glass: false,
+            inner: false,
+            paint: false,
+            uses_livery_uv: false,
+            body_atlas: false,
+            trim_metal: None,
+            pearl: None,
+            tire: false,
+            lit: false,
+        }
+    }
 }
 fn material(
     s: &Shader,
     assets: &HashMap<String, Texture>,
     paints: &(String, String),
     aircraft: bool,
-    bike_paint: Option<[u8; 3]>,
+    bike_livery_colour: Option<[u8; 3]>,
     paint_layer: Option<&str>,
 ) -> Material {
-    material_with(s, assets, None, paints, aircraft, bike_paint, paint_layer)
+    material_with(s, assets, None, paints, aircraft, bike_livery_colour, paint_layer)
 }
 
 fn material_with(
@@ -40,7 +65,7 @@ fn material_with(
     extra_assets: Option<&HashMap<String, Texture>>,
     paints: &(String, String),
     aircraft: bool,
-    bike_paint: Option<[u8; 3]>,
+    bike_livery_colour: Option<[u8; 3]>,
     paint_layer: Option<&str>,
 ) -> Material {
     let lookup = |k: &str| extra_assets.and_then(|m| m.get(k)).or_else(|| assets.get(k));
@@ -79,14 +104,13 @@ fn material_with(
         .into_iter()
         .filter(|s| lookup(s).is_some())
         .collect();
-    let paint = key.contains("paint")
-        || (key.ends_with("shuts")
-            && !rageconv::materials::mapping::textured_shut(
-                Some(&name),
-                Some(&supplied),
-                &selector,
-            ));
-    let glass = rageconv::materials::mapping::flake_lens(s, assets)
+    use rageconv::materials::mapping::{mesh_texture, shared_window_glass};
+    let shared_glass = shared_window_glass(key, mesh_texture(s, "DiffuseSampler"), |n| lookup(n).is_some())
+        && lookup(&sampler("EmissiveTex")).is_none();
+    let paint = !shared_glass && (key.contains("paint") || (key.ends_with("shuts")
+        && !rageconv::materials::mapping::textured_shut(Some(&name), Some(&supplied), &selector)));
+    let glass = shared_glass
+        || rageconv::materials::mapping::flake_lens(s, assets)
         || (key.contains("glass") && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied)));
     let secondary = s.params.iter().any(|p| {
         p.name.as_deref() == Some("matDiffuseColor")
@@ -96,11 +120,17 @@ fn material_with(
     });
     let rgb =
         u32::from_str_radix(if secondary { &paints.1 } else { &paints.0 }, 16).unwrap_or(0x98232a);
-    use rageconv::materials::mapping::{shared_black_trim, TrimFinish};
-    let trim = shared_black_trim(s, assets)
-        .or_else(|| extra_assets.and_then(|m| shared_black_trim(s, m)));
-    let chrome = rageconv::materials::mapping::polished_hardware(s, assets)
-        || trim == Some(TrimFinish::Chrome) || !paint
+    use rageconv::materials::mapping::{mesh_trim_finish, TrimFinish};
+    let trim = mesh_trim_finish(s, lookup);
+    if let Some(TrimFinish::Calibrated(swatch)) = trim {
+        // Approximate the single-layer response in the studio. The packed
+        // finish was already converted, so do not sample V gloss again.
+        let mut m = Material::opaque_trim(swatch.diffuse.map(f32::from));
+        m.gloss = 1. - f32::from(swatch.finish[1]) / 255.;
+        m.trim_metal = Some(f32::from(swatch.finish[0]) / 255.);
+        return m;
+    }
+    let chrome = trim == Some(TrimFinish::Chrome) || !paint
         && matches!(
             name.as_str(),
             "white" | "chrome" | "whitye" | "silver" | "alu_brushed03"
@@ -134,7 +164,7 @@ fn material_with(
                 None
             } else {
                 let selected = paint_layer.or_else(|| {
-                    bike_paint.filter(|_| key == "vehicle_paint3" && !secondary)
+                    bike_livery_colour.filter(|_| key == "vehicle_paint3" && !secondary)
                         .and_then(|rgb| rageconv::materials::mapping::bike_livery(&second, assets, rgb))
                 });
                 decode(selected.unwrap_or(&second))
@@ -159,6 +189,8 @@ fn material_with(
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
+    } else if glass {
+        [38., 48., 58.]
     } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
         if paint && overlay.is_none() && paint_layer.is_none_or(str::is_empty) {
             name =
@@ -170,8 +202,6 @@ fn material_with(
                 .unwrap_or_default()
         }
         [16, 8, 0].map(|a| ((rgb >> a) & 255u32) as f32)
-    } else if glass {
-        [38., 48., 58.]
     } else if chrome {
         [160., 162., 164.]
     } else if key == "vehicle_licenseplate" && selector.len() >= 3 {
@@ -191,10 +221,12 @@ fn material_with(
         color,
         tex,
         glass,
+        mirror: false,
         inner: glass && key.contains("inner"),
         paint,
         uses_livery_uv,
         body_atlas: false,
+        trim_metal: None,
         pearl: None,
         gloss: if glass || chrome {
             1.
@@ -217,6 +249,41 @@ fn material_with(
         lit: key.contains("emissive") || key.contains("lightsemissive"),
     }
 }
+
+#[test]
+fn shared_window_diffuse_respects_local_pictures_and_special_passes() {
+    use rageconv::value::{Dict, Value};
+    let empty = HashMap::new();
+    let local = HashMap::from([("vehicle_generic_glasswindows2".into(), Texture {
+        width: 1, height: 1, dxgi_format: 28, mips: vec![vec![50, 60, 70, 80]], ..Default::default()
+    })]);
+    let sample = |key: &str, slot: &str, assets: &HashMap<_, _>, extra: Option<&HashMap<_, _>>| {
+        let mut fields = Dict::new();
+        fields.set("name", "Vehicle_Generic_GlassWindows2");
+        let shader = Shader {
+            name: Some(key.into()),
+            params: vec![ShaderParam {
+                name: Some(slot.into()), value: Value::Dict(fields), ..Default::default()
+            }],
+            ..Default::default()
+        };
+        material_with(&shader, assets, extra, &("aa0000".into(), "000000".into()), false, None, None)
+    };
+    for slot in ["DiffuseSampler", "DiffuseTex"] {
+        let badge = sample("vehicle_badges", slot, &empty, None);
+        assert!(badge.glass && !badge.inner && badge.tex.is_none());
+        let inner = sample("vehicle_vehglass_inner", slot, &empty, None);
+        assert!(inner.glass && inner.inner);
+        let light = sample("emissive", slot, &empty, None);
+        assert!(light.lit && !light.glass);
+        for (assets, extra) in [(&local, None), (&empty, Some(&local))] {
+            let supplied = sample("vehicle_badges", slot, assets, extra);
+            assert!(!supplied.glass && supplied.tex.is_some());
+        }
+    }
+    assert!(!sample("vehicle_badges", "DiffuseSampler2", &empty, None).glass);
+}
+
 #[test]
 fn plain_mesh_trim_uses_primary_colour_only_for_the_shared_placeholder() {
     use rageconv::value::{Dict, NdArray, Value};
@@ -349,11 +416,239 @@ struct Draw {
     mat: usize,
 }
 
+// Some models author both sides of a painted panel in the same material.
+// Cycles can shadow one copy with the other. Match opposite winding across
+// batches only when all three positions and paint UVs coincide exactly.
+fn collapse_paint_backings(body: &mut [Draw], shaders: &[Shader]) {
+    let painted = |d: &Draw| shaders[d.mat].name.as_deref()
+        .is_some_and(|s| s.starts_with("vehicle_paint"));
+    let mut seen = HashMap::new();
+    let mut keep = Vec::new();
+    for d in body.iter().filter(|d| painted(d)) {
+        for &face in &d.faces {
+            let bits = |v: f32| if v == 0. { 0 } else { v.to_bits() };
+            let [a, b, c] = face.map(|i| {
+                let v = &d.verts[i];
+                (v.p.map(bits), v.uv.map(bits))
+            });
+            let key = |a, b, c| (d.mat, [a, b, c].min([b, c, a]).min([c, a, b]));
+            // Some reversed copies still carry the front's vertex normals.
+            // Prefer the winding that agrees with those normals, then the
+            // outward-facing copy when both sides have valid normals.
+            let [p, q, r] = face.map(|i| d.verts[i].p);
+            let [x, y, z] = [0, 1, 2].map(|k| q[k] - p[k]);
+            let [u, v, w] = [0, 1, 2].map(|k| r[k] - p[k]);
+            let normal = [y * w - z * v, z * u - x * w, x * v - y * u];
+            let aligned = face.map(|i| dot(normal, d.verts[i].n)).iter().sum::<f32>() > 0.;
+            let score = (aligned, dot(normal, p));
+            let index = keep.len();
+            keep.push(true);
+            if let Some((other, prev)) = seen.remove(&key(a, c, b)) {
+                keep[if score > prev { other } else { index }] = false;
+            } else {
+                seen.insert(key(a, b, c), (index, score));
+            }
+        }
+    }
+    let mut flags = keep.into_iter();
+    for d in body.iter_mut().filter(|d| painted(d)) {
+        d.faces.retain(|_| flags.next().unwrap());
+    }
+}
+
+// Both preview engines draw both sides. Avoid fighting between an exterior
+// and its coincident, reverse-wound interior lining. The game keeps both.
+fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader], assets: &HashMap<String, Texture>) {
+    use rageconv::materials::mapping::{mesh_texture, uniform_pixel};
+    let name = |d: &Draw| shaders[d.mat].name.as_deref().unwrap_or("");
+    // Separate material batches can have unrelated vertex numbers. Compare
+    // exact positions, preserving winding but ignoring the starting corner.
+    let key = |verts: &[Vertex], face: [usize; 3]| {
+        let [a, b, c] = face.map(|i| verts[i].p.map(|v| if v == 0. { 0 } else { v.to_bits() }));
+        [a, b, c].min([b, c, a]).min([c, a, b])
+    };
+    let mut strip_reverse = |outside: fn(&str) -> bool, inside: &dyn Fn(&Draw) -> bool, same_texture: bool| {
+        if !body.iter().any(inside) {
+            return;
+        }
+        let texture = |d: &Draw| if same_texture {
+            mesh_texture(&shaders[d.mat], "DiffuseSampler").filter(|n| !n.is_empty())
+        } else { None };
+        let mut exterior = std::collections::HashSet::new();
+        for d in body.iter().filter(|d| outside(name(d))) {
+            let tex = texture(d);
+            if same_texture && tex.is_none() { continue; }
+            exterior.extend(d.faces.iter().map(|&face| (tex, key(&d.verts, face))));
+        }
+        if !exterior.is_empty() {
+            for d in body.iter_mut().filter(|d| inside(d)) {
+                let tex = texture(d);
+                d.faces.retain(|&[a, b, c]| !exterior.contains(&(tex, key(&d.verts, [a, c, b]))));
+            }
+        }
+    };
+    strip_reverse(
+        |s| s.starts_with("vehicle_paint"),
+        &|d| name(d) == "vehicle_shuts" || style::plain_panel_backing(&shaders[d.mat], assets),
+        false,
+    );
+    strip_reverse(
+        |s| matches!(s, "default" | "vehicle_lightsemissive"),
+        &|d| matches!(name(d), "vehicle_interior" | "vehicle_interior2"),
+        false,
+    );
+    // Some windshields use a translucent, solid badge on the inner face.
+    // Only pair it with actual glass sharing the very same diffuse sampler.
+    strip_reverse(
+        |s| s == "vehicle_vehglass",
+        &|d| name(d) == "vehicle_vehglass_inner" || name(d) == "vehicle_badges"
+            && mesh_texture(&shaders[d.mat], "DiffuseSampler")
+                .and_then(|n| assets.get(&n.to_lowercase())).and_then(uniform_pixel)
+                .is_some_and(|p| (1..255).contains(&p[3])),
+        true,
+    );
+    collapse_paint_backings(body, shaders);
+    body.retain(|d| !d.faces.is_empty());
+}
+
+#[test]
+fn preview_removes_only_exact_reverse_linings_on_paint_and_windows() {
+    use rageconv::value::{Dict, NdArray, Value};
+    let shader = |kind: &str, texture: &str, slot: f32| {
+        let mut sampler = Dict::new();
+        sampler.set("name", texture);
+        Shader {
+            name: Some(kind.into()),
+            params: vec![
+                ShaderParam { name: Some("DiffuseSampler".into()), value: Value::Dict(sampler), ..Default::default() },
+                ShaderParam { name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., slot, slot])), ..Default::default() },
+            ],
+            ..Default::default()
+        }
+    };
+    let shaders = [
+        shader("vehicle_paint1", "paint", 1.),
+        shader("vehicle_mesh", "flat", 5.),
+        shader("vehicle_mesh", "pattern", 5.),
+        shader("vehicle_mesh", "flat", 2.),
+        shader("vehicle_vehglass", "tint", 5.),
+        shader("vehicle_vehglass_inner", "tint", 5.),
+        shader("vehicle_vehglass_inner", "other", 5.),
+        shader("vehicle_badges", "tint", 5.),
+        shader("vehicle_badges", "other", 5.),
+    ];
+    let tex = |a: u8, b: u8, alpha| Texture {
+        width: 2, height: 1, dxgi_format: 28,
+        mips: vec![vec![a, a, a, alpha, b, b, b, alpha]], ..Default::default()
+    };
+    let assets = HashMap::from([
+        ("flat".into(), tex(8, 8, 255)), ("pattern".into(), tex(8, 192, 255)),
+        ("tint".into(), tex(0, 0, 82)), ("other".into(), tex(0, 0, 82)),
+    ]);
+    let draw = |mat: usize| {
+        let z = if mat < 4 { 0. } else { 1. };
+        let verts = [[0.,0.,z], [1.,0.,z], [0.,1.,z], [0.,1.,z+0.0001]].map(|p| Vertex {
+            p, n: [0.,0.,1.], uv: [0.;2], dirt_uv: [0.;2], tangent: [0.;4], light: [0;5], visibility: 1.,
+        }).to_vec();
+        let faces = if matches!(mat, 0 | 4) { vec![[0,1,2]] } else { vec![[1,0,2], [0,1,2], [1,0,3]] };
+        Draw { mat, verts, faces }
+    };
+    let mut body: Vec<_> = (0..shaders.len()).map(draw).collect();
+    preview_panels(&mut body, &shaders, &assets);
+    for i in [1, 5, 7] {
+        assert_eq!(body[i].faces, [[0,1,2], [1,0,3]]);
+    }
+    for i in [0, 2, 3, 4, 6, 8] {
+        assert_eq!(body[i].faces, draw(i).faces);
+    }
+}
+
+#[test]
+fn only_reverse_copies_are_removed_from_panel_backings() {
+    let shaders = ["vehicle_paint3", "vehicle_shuts", "vehicle_decal", "default", "vehicle_interior2"].map(|name| Shader {
+        name: Some(name.into()),
+        ..Shader::default()
+    });
+    let vertex = |p| Vertex {
+        p,
+        n: [0.; 3],
+        uv: [0.; 2],
+        dirt_uv: [0.; 2],
+        tangent: [0.; 4],
+        light: [0; 5],
+        visibility: 1.,
+    };
+    let [a, b, c, d] = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(vertex);
+    let mut body = vec![
+        Draw {
+            mat: 1,
+            verts: vec![b, a, c, d],
+            faces: vec![[0, 1, 2], [0, 1, 3], [1, 0, 2]],
+        },
+        Draw {
+            mat: 0,
+            verts: vec![a, b, c],
+            faces: vec![[0, 1, 2]],
+        },
+        Draw {
+            mat: 2,
+            verts: vec![a, b, c],
+            faces: vec![[0, 2, 1]],
+        },
+        Draw {
+            mat: 3,
+            verts: vec![a, b, d],
+            faces: vec![[0, 1, 2]],
+        },
+        Draw {
+            mat: 4,
+            verts: vec![b, d, a, c],
+            faces: vec![[1, 0, 2], [0, 1, 2], [0, 2, 3]],
+        },
+    ];
+    preview_panels(&mut body, &shaders, &HashMap::new());
+    assert_eq!(body[0].faces, [[0, 1, 3], [1, 0, 2]]);
+    assert_eq!(body[1].faces, [[0, 1, 2]]);
+    assert_eq!(body[2].faces, [[0, 2, 1]]);
+    assert_eq!(body[4].faces, [[0, 1, 2], [0, 2, 3]]);
+}
+#[test]
+fn paint_backings_require_matching_material_position_and_uv() {
+    let shaders = ["vehicle_paint3", "vehicle_paint3", "vehicle_decal"].map(|name| Shader {
+        name: Some(name.into()), ..Shader::default()
+    });
+    let panel = |mat, reverse, z, u| Draw {
+        mat,
+        verts: [[0., 0., z], [1., 0., z], [0., 1., z]].map(|p| Vertex {
+            p, n: [0., 0., if reverse { -1. } else { 1. }],
+            uv: [u, 0.], dirt_uv: [0.; 2], tangent: [0.; 4], light: [0; 5], visibility: 1.,
+        }).to_vec(),
+        faces: vec![if reverse { [1, 0, 2] } else { [0, 1, 2] }],
+    };
+    let mut body = vec![
+        panel(0, true, 1., 0.), panel(0, false, 1., 0.),
+        panel(0, true, 1., 0.25), panel(0, true, 1.001, 0.),
+        panel(1, true, 1., 0.), panel(2, true, 1., 0.), panel(2, false, 1., 0.),
+    ];
+    preview_panels(&mut body, &shaders, &HashMap::new());
+    assert_eq!(body.len(), 6);
+    assert_eq!(body[0].verts[0].n[2], 1.);
+
+    // A reverse copy with identical normals must lose even on an inset panel.
+    let mut flipped = panel(0, true, -1., 0.);
+    for v in &mut flipped.verts { v.n = [0., 0., 1.]; }
+    let mut body = vec![flipped, panel(0, false, -1., 0.)];
+    preview_panels(&mut body, &shaders, &HashMap::new());
+    assert_eq!(body.len(), 1);
+    assert_eq!(body[0].faces, [[0, 1, 2]]);
+}
+
+fn preview_level(d: &Drawable) -> Option<usize> {
+    d.lods.iter().position(|l| l.as_ref().is_some_and(|l| !l.models.is_empty()))
+}
 fn meshes(d: &Drawable) -> impl Iterator<Item = &Geometry> {
-    d.lods
-        .iter()
-        .flatten()
-        .find(|l| !l.models.is_empty())
+    preview_level(d).and_then(|level| d.lods[level].as_ref())
         .into_iter()
         .flat_map(|l| &l.models)
         .flat_map(|m| &m.geometries)
@@ -532,6 +827,30 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
     out.finish()?;
     Ok(())
 }
+// Only Workshop requests a live stream. A length-prefixed "view\n" + PNG
+// travels over stdout, without exposing temporary paths or publishing partial galleries.
+fn send_preview(view: &str, png: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let size = (view.len() + 1 + png.len()) as u32;
+    out.write_all(&size.to_le_bytes())?;
+    writeln!(out, "{view}")?;
+    out.write_all(png)?;
+    out.flush()
+}
+
+fn save_view(dir: &Path, view: &str, rgb: &[u8]) -> Result<()> {
+    let frame = dir.join(format!("{view}.png"));
+    save(&frame, rgb, 1)?;
+    if std::env::var_os("RAGECONV_PREVIEW_STREAM").is_some() {
+        // A closed viewer must not invalidate the saved previews.
+        if let Ok(bytes) = fs::read(&frame) {
+            let _ = send_preview(view, &bytes);
+        }
+    }
+    save(&dir.join(format!("{view}-card.png")), rgb, 3)
+}
+
 fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
@@ -655,37 +974,22 @@ pub fn run(folder: &Path) -> Result<()> {
     }
     let artwork = saved.as_ref().map(|p|p.texture(model)).transpose()?;
     if artwork.is_some() {
-        if let Some(slot) = d.lods.iter().position(|l|l.as_ref().is_some_and(|l|!l.models.is_empty())) {
+        if let Some(slot) = preview_level(d) {
             rageconv::convert::plates::select(d, &[slot])?;
         }
     }
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
     let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
-    let local = style::selected_finish(folder, model, d, &assets, selected_livery.as_deref());
-    let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
-    let mut paints = if let Some([p, s]) = local.factory_pair {
-        let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
-        (hex(p), hex(s))
-    } else {
-        style::paints(folder, model, None, &names)
-    };
-    let dashboard = style::dashboard_paint(folder, model);
-    let [authored, mut secondary] = local.factory_pair.map(|pair| pair.map(Some))
-        .unwrap_or_else(|| style::fixed_car_paints(folder, model));
-    if let Some([r, g, b]) = picked {
-        let hex = format!("{r:02x}{g:02x}{b:02x}");
-        if paints.0 == paints.1 {
-            paints.1 = hex.clone();
-        }
-        paints.0 = hex;
-        if secondary.is_some() && secondary == authored {
-            secondary = picked;
-        }
-    }
-    let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
-    let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
-    let mats: Vec<_> = d
+    let choice = rageconv::paint_choice::PaintChoice::load(folder)?;
+    let (factory, local) = style::resolve_paint(folder, model, choice, d, &assets, selected_livery.as_deref())?;
+    let paints = factory.pair(folder, model, &names);
+    let dashboard = factory.dashboard.or_else(|| style::dashboard_paint(folder, model));
+    let secondary = factory.secondary.map(|p| p.rgb);
+    let pearl = factory.pearl;
+    let bike_livery_colour = factory.primary.filter(|_| kind == "bike").map(|p| p.rgb);
+    let level = preview_level(d).ok_or("No preview geometry")?;
+    let mut mats: Vec<_> = d
         .shaders
         .iter()
         .enumerate()
@@ -693,12 +997,20 @@ pub fn run(folder: &Path) -> Result<()> {
             if let Some(tx) = artwork.as_ref().filter(|_|rageconv::convert::plates::source(s).is_some()) {
                 return Material {
                     color: [255.;3], tex: Some((tx.width as usize, tx.height as usize, tx.mips[0].clone())),
-                    glass:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false,
+                    glass:false, mirror:false, inner:false, paint:false, uses_livery_uv:false, body_atlas:false, trim_metal:None,
                     pearl:None, gloss:0.12, tire:false, lit:false,
                 };
             }
             let layer = local.bindings.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
-            let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
+            let mut m = material(s, &assets, &paints, kind == "aircraft", bike_livery_colour, layer);
+            let paint = factory.panel(s, |n| assets.contains_key(n));
+            if paint.is_some_and(|p| p.native_chrome(s, layer.is_some()))
+            {
+                let mut chrome = Material::opaque_trim([255.; 3]);
+                chrome.trim_metal = Some(1.);
+                chrome.gloss = 1.;
+                return chrome;
+            }
             let tint = style::mesh_tint(s, secondary, dashboard);
             let panel = m.tex.as_ref().filter(|_| m.uses_livery_uv).and_then(|(w,h,rgba)| {
                 rageconv::materials::livery::compose_panel(d, i, &assets, (*w,*h,rgba),
@@ -723,11 +1035,28 @@ pub fn run(folder: &Path) -> Result<()> {
                     m.gloss = power.min(0.99);
                 }
             }
-            if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) {
+            if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) && m.trim_metal.is_none() {
                 m.pearl = style::pearl_finish(s, pearl);
             }
+            if let Some(paint) = paint.filter(|_| m.trim_metal.is_none() && m.pearl.is_none()
+                && !m.glass && !m.lit && !m.uses_livery_uv) {
+                let [metal, rough] = paint.finish.response();
+                m.trim_metal = Some(f32::from(metal) / 255.);
+                m.gloss = 1. - f32::from(rough) / 255.;
+                if m.paint && m.tex.is_none() && layer.is_none() {
+                    if let Some(base) = style::panel_pattern(s, &assets) {
+                        let t = &assets[&base];
+                        let (w,h) = (t.width as usize, t.height as usize);
+                        if let Ok(mut image) = decode_rgba(&t.mips[0], w, h, t.dxgi_format) {
+                            style::tint_secondary(&mut image.data, paint.rgb);
+                            for p in image.data.chunks_exact_mut(4) { p[3] = 255; }
+                            m.tex = Some((w,h,image.data));
+                        }
+                    }
+                }
+            }
             if local.matte.contains(&i) {
-                m.gloss = 0.;
+                matte_trim(s, &assets, &mut m);
             }
             if rageconv::materials::mapping::emissive_body_atlas(d, i, &assets) {
                 m.body_atlas = true;
@@ -737,6 +1066,52 @@ pub fn run(folder: &Path) -> Result<()> {
             m
         })
         .collect();
+    // The source swatch can also cover wheel hardware and the cabin mirror.
+    // Keep its original slot intact for the remaining draws and wheel instances.
+    let mut mirror_slot = None;
+    for model in &mut d.lods[level].as_mut().unwrap().models {
+        let mut extra = Vec::new();
+        let mut faces = Vec::new();
+        for g in &mut model.geometries {
+            let i = g.shader_index as usize;
+            if local.matte.contains(&i) || local.bindings.contains_key(&i) || layers.contains_key(&i)
+                || d.shaders.get(i).is_some_and(|s| style::mesh_tint(s, secondary, dashboard).is_some())
+                || !d.shaders.get(i).is_some_and(|s| rageconv::materials::mirror_glass::candidate(s, &assets))
+            {
+                continue;
+            }
+            if let Some((rest, mut pair)) = rageconv::materials::mirror_glass::split_pair(g) {
+                faces.extend(pair.vertices.positions.to_f32());
+                pair.shader_index = *mirror_slot.get_or_insert_with(|| {
+                    d.shaders.push(Shader { name: Some("vehicle_mesh".into()), ..Default::default() });
+                    mats.push(Material::side_mirror());
+                    (mats.len() - 1) as i64
+                });
+                if let Some(rest) = rest {
+                    *g = rest;
+                    extra.push(pair);
+                } else {
+                    *g = pair;
+                }
+            }
+        }
+        if !faces.is_empty() {
+            for g in &mut model.geometries {
+                let i = g.shader_index as usize;
+                if !mats.get(i).is_some_and(|m| m.glass) {
+                    continue;
+                }
+                if let Some(rgb) = rageconv::materials::mirror_glass::housing_color(g, &d.shaders[i], &assets, &faces) {
+                    // Use a separate opaque draw so other glass sharing this slot
+                    // retains its opacity and the casing cannot emit lamp light.
+                    g.shader_index = mats.len() as i64;
+                    d.shaders.push(Shader::default());
+                    mats.push(Material::opaque_trim(rgb.map(f32::from)));
+                }
+            }
+        }
+        model.geometries.extend(extra);
+    }
     for g in d.lods.iter_mut().flatten().flat_map(|l| &mut l.models)
         .flat_map(|m| &mut m.geometries)
     {
@@ -752,6 +1127,7 @@ pub fn run(folder: &Path) -> Result<()> {
         })
         .map(|g| geometry(g, [0.; 3], false))
         .collect();
+    preview_panels(&mut draws, &d.shaders, &assets);
     let worlds = rageconv::skeleton::derive::worlds_any(bones)?;
     let mut wheels = vec![];
     for ch in &f.children {
@@ -840,18 +1216,24 @@ pub fn run(folder: &Path) -> Result<()> {
         let render = |angle| studio::render(&draws, &mats, angle, kind, &floor);
         for batch in views.chunks(workers) {
             std::thread::scope(|scope| -> Result<()> {
-                let jobs: Vec<_> = batch
-                    .iter()
-                    .map(|&(view, angle)| (view, scope.spawn(move || render(angle))))
-                    .collect();
-                for (view, job) in jobs {
-                    let img = job.join().map_err(|_| "Gallery render failed")?;
-                    save(&tmp.path().join(format!("{view}.png")), &img, 1)?;
-                    save(&tmp.path().join(format!("{view}-card.png")), &img, 3)?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let jobs: Vec<_> = batch.iter().map(|&(view, angle)| {
+                    let tx = tx.clone();
+                    scope.spawn(move || { let _ = tx.send((view, render(angle))); })
+                }).collect();
+                drop(tx);
+                for (view, img) in rx {
+                    save_view(tmp.path(), view, &img)?;
+                }
+                for job in jobs {
+                    job.join().map_err(|_| "Gallery render failed")?;
                 }
                 Ok(())
             })?;
         }
+    }
+    if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Preview cancelled".into());
     }
     if saved != crate::package::plate::load(&folder.join(crate::package::plate::FILE))? {
         return Err("Plate changed during render".into());
@@ -971,10 +1353,25 @@ fn extra_draws(d: &Drawable, bone_name: &str) -> Vec<Draw> {
     out
 }
 
+/// The converter keeps the authored colour of trim that is matte by choice, instead of its calibrated reflection.
+fn matte_trim(s: &Shader, assets: &HashMap<String, Texture>, m: &mut Material) {
+    use rageconv::materials::mapping::{mesh_texture, uniform_pixel};
+    m.gloss = 0.;
+    if m.trim_metal.take().is_some() {
+        m.tex = mesh_texture(s, "DiffuseSampler")
+            .and_then(|n| uniform_pixel(assets.get(&n.to_lowercase())?))
+            .map(|pixel| (1, 1, pixel.to_vec()));
+    }
+}
+
 /// Wheels borrow plain textures that ship with GTA V and are not in the pack, and draw chrome as a dark swatch that only
 /// the game's reflections brighten.
 fn wheel_finish(s: &Shader, assets: &HashMap<String, Texture>, mut m: Material) -> Material {
     const SWATCH: i64 = 128;
+    // The chrome rule shared with the conversion already decided this one.
+    if m.trim_metal.is_some() {
+        return m;
+    }
     let name = s
         .params
         .iter()
@@ -1104,7 +1501,9 @@ pub fn render_mods(folder: &Path) -> Result<()> {
         }
     }
     rageconv::textures::embedded::insert_shared_assets(&mut assets);
-    let paints = style::paints(folder, model, None, &[]);
+    let choice = rageconv::paint_choice::PaintChoice::load(folder)?;
+    let (paint, _) = style::resolve_paint(folder, model, choice, &Drawable::default(), &assets, None)?;
+    let paints = paint.pair(folder, model, &[]);
     let base_extra: Option<(Drawable, Vec<Material>)> = if pending.iter().any(|e| e.extra_bone.is_some()) {
         let hi = folder.join(format!("{model}_hi.yft"));
         let src = if hi.is_file() { hi } else { folder.join(format!("{model}.yft")) };

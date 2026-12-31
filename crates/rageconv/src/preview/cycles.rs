@@ -92,11 +92,15 @@ fn surface(
     let bump = detail && packed("BumpSampler", "bump")?;
     // The diffuse and specular samplers are independent. A missing
     // shared base colour must not turn a supplied finish matte.
-    let spec = (detail || (name == "vehicle_mesh" && m.gloss != 1.))
+    let spec = m.trim_metal.is_none() && (detail || (name == "vehicle_mesh" && m.gloss != 1.))
         && packed("SpecSampler", "spec")?;
     let metallic = m.body_atlas && packed("SpecSampler", "metal")?;
-    let matte = name == "vehicle_mesh" && m.gloss == 0. && !spec;
-    let (metal, rough, coat) = if matte {
+    let matte = name == "vehicle_mesh" && m.gloss == 0. && !spec && m.trim_metal.is_none();
+    let (metal, rough, coat) = if m.mirror {
+        (1., 0.035, 0.)
+    } else if let Some(metal) = m.trim_metal {
+        (metal, 1. - m.gloss, 0.)
+    } else if matte {
         (0., 0.95, 0.)
     } else if m.glass {
         (0.3, 0.075, 0.45)
@@ -125,7 +129,9 @@ fn surface(
     } else {
         1.
     };
-    let color = xyz(if m.glass {
+    let color = xyz(if m.mirror || m.trim_metal.is_some() {
+        linear(m.color)
+    } else if m.glass {
         [0.12, 0.15, 0.18]
     } else if m.gloss == 1. {
         [0.66, 0.68, 0.7]
@@ -365,17 +371,58 @@ fn shoreline(w: &mut impl Write) -> Result<()> {
     }
     Ok(())
 }
-fn stage(w: &mut impl Write, kind: &str, scale: f32) -> Result<()> {
+/// The studio has no walls behind the camera, and chrome without roughness does not catch the lamps, so it would show one
+/// flat grey. Give those reflections a horizon under a bright sky. Every other ray keeps the plain studio backdrop.
+fn surroundings(w: &mut impl Write) -> Result<()> {
+    // Linear colour by height, from straight down to straight up.
+    const SKY: [(f32, Point); 9] = [
+        (0., [0.02, 0.018, 0.016]),
+        (0.44, [0.06, 0.055, 0.05]),
+        (0.495, [0.16, 0.15, 0.14]),
+        (0.5, [0.04, 0.042, 0.048]),
+        (0.535, [0.05, 0.053, 0.06]),
+        (0.545, [1.25, 1.2, 1.12]),
+        (0.62, [0.95, 1., 1.08]),
+        (0.8, [0.55, 0.63, 0.78]),
+        (1., [0.3, 0.37, 0.52]),
+    ];
+    let ramp: Vec<_> = (0..256)
+        .map(|i| {
+            let t = i as f32 / 255.;
+            let k = SKY.partition_point(|s| s.0 < t).clamp(1, SKY.len() - 1);
+            let ((a, low), (b, high)) = (SKY[k - 1], SKY[k]);
+            xyz(std::array::from_fn(|c| low[c] + (high[c] - low[c]) * (t - a) / (b - a)))
+        })
+        .collect();
     writeln!(
         w,
-        r#"<background><background_shader name="world" color="{}" strength="1"/><connect from="world background" to="output surface"/></background>
- <shader name="lamp"><emission name="e" color="1 1 1" strength="1"/><connect from="e emission" to="output surface"/></shader>
- <shader name="tube"><emission name="e" color="1 0.77 0.56" strength="5"/><connect from="e emission" to="output surface"/></shader>"#,
-        if kind == "boat" {
-            "0.82 1.25 1.65"
-        } else {
-            "0.09 0.09 0.09"
-        }
+        r#"<background><texture_coordinate name="tc"/><separate_xyz name="axis"/><connect from="tc generated" to="axis vector"/>
+ <noise_texture name="skyline" scale="3" detail="4"/><connect from="tc generated" to="skyline vector"/>
+ <math name="uneven" math_type="multiply_add" value2="0.22" value3="0.39"/><connect from="skyline fac" to="uneven value1"/>
+ <math name="height" math_type="multiply_add" value2="0.5"/><connect from="axis z" to="height value1"/><connect from="uneven value" to="height value3"/>
+ <rgb_ramp name="sky" ramp="{}" ramp_alpha="{}" interpolate="true"/><connect from="height value" to="sky fac"/>
+ <light_path name="ray"/><mix name="seen" color1="{BACKDROP}"/><connect from="ray is_singular_ray" to="seen fac"/><connect from="sky color" to="seen color2"/>
+ <background_shader name="world" strength="1"/><connect from="seen color" to="world color"/><connect from="world background" to="output surface"/></background>"#,
+        ramp.join(" "),
+        ["1"; 256].join(" ")
+    )?;
+    Ok(())
+}
+const BACKDROP: &str = "0.09 0.09 0.09";
+
+fn stage(w: &mut impl Write, kind: &str, scale: f32) -> Result<()> {
+    if kind == "boat" {
+        writeln!(
+            w,
+            r#"<background><background_shader name="world" color="0.82 1.25 1.65" strength="1"/><connect from="world background" to="output surface"/></background>"#
+        )?;
+    } else {
+        surroundings(w)?;
+    }
+    writeln!(
+        w,
+        r#" <shader name="lamp"><emission name="e" color="1 1 1" strength="1"/><connect from="e emission" to="output surface"/></shader>
+ <shader name="tube"><emission name="e" color="1 0.77 0.56" strength="5"/><connect from="e emission" to="output surface"/></shader>"#
     )?;
     for (name, rgb, metal, rough) in [
         ("steel", "0.025 0.027 0.033", 0.62, 0.37),
@@ -383,9 +430,15 @@ fn stage(w: &mut impl Write, kind: &str, scale: f32) -> Result<()> {
         ("concrete", "0.32 0.34 0.36", 0.06, 0.55),
         ("gold", "0.9 0.45 0.06", 0.1, 0.45),
     ] {
+        // The unlit walls would turn chrome black where it faces them. Let its reflections through to the surroundings.
+        let output = if matches!(name, "steel" | "dark") {
+            r#"<transparent_bsdf name="open"/><light_path name="ray"/><mix_closure name="seen"/><connect from="ray is_singular_ray" to="seen fac"/><connect from="p BSDF" to="seen closure1"/><connect from="open BSDF" to="seen closure2"/><connect from="seen closure" to="output surface"/>"#
+        } else {
+            r#"<connect from="p BSDF" to="output surface"/>"#
+        };
         writeln!(
             w,
-            r#"<shader name="{name}"><principled_bsdf name="p" base_color="{rgb}" metallic="{metal}" roughness="{rough}"/><connect from="p BSDF" to="output surface"/></shader>"#
+            r#"<shader name="{name}"><principled_bsdf name="p" base_color="{rgb}" metallic="{metal}" roughness="{rough}"/>{output}</shader>"#
         )?;
     }
     let air = kind == "aircraft";
@@ -685,13 +738,48 @@ fn camera(draws: &[Draw], angle: f32, kind: &str) -> String {
         matrix(pos, right, vertical, eye.map(|v| -v))
     )
 }
-fn cycles_command(engine: &Path, dir: &Path) -> Command {
+
+fn gallery_command(
+    engine: &Path,
+    dir: &Path,
+    kind: &str,
+    views: &[(&str, f32)],
+    device: &str,
+) -> Command {
     let mut command = Command::new(engine);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    command.args([
+        "--device",
+        device,
+        "--background",
+        "--quiet",
+        "--width",
+        &W.to_string(),
+        "--height",
+        &H.to_string(),
+        "--samples",
+        "12",
+        "--output",
+        device,
+        "--workshop-gallery",
+        "model.xml",
+    ]);
+    for (i, &(_, angle)) in views.iter().enumerate() {
+        let azimuth = if kind == "aircraft" || kind == "boat" {
+            angle
+        } else {
+            angle + 39.
+        };
+        command
+            .arg("--view")
+            .arg(format!("view-{i}.xml"))
+            .arg((-azimuth).to_string());
+    }
+    command.arg("scene.xml");
     command
         .current_dir(dir)
         .env("OCIO", engine.parent().unwrap().join("color/config.ocio"))
@@ -699,22 +787,65 @@ fn cycles_command(engine: &Path, dir: &Path) -> Command {
     command
 }
 
-fn execute(command: &mut Command, timeout: Option<Duration>) -> Result<ExitStatus> {
+// Device detection happens inside the render process. Keep the short probe
+// timeout and give each GPU view its own budget, including the first scene load.
+fn execute(
+    command: &mut Command,
+    report: &Path,
+    device: &mut String,
+    count: usize,
+    mut on_frame: impl FnMut(usize) -> Result<()>,
+) -> Result<ExitStatus> {
     if CANCEL.load(Ordering::Relaxed) {
         return Err("Preview cancelled".into());
     }
-    let mut child = command.spawn()?;
-    let start = Instant::now();
+    let mut child = command.stdout(fs::File::create(report)?).spawn()?;
+    let mut start = Instant::now();
+    let mut completed = 0;
     loop {
-        if let Some(status) = child.try_wait()? {
+        let status = child.try_wait()?;
+        // File creation is too early: the PNG writer may still be filling it.
+        // Consume only flushed completion lines from this render attempt.
+        let text = fs::read_to_string(report).unwrap_or_default();
+        let lines = text.rsplit_once('\n').map_or("", |(lines, _)| lines);
+        if device == "AUTO" {
+            if let Some(name) = lines.lines().find_map(|line| line.strip_prefix("DEVICE ")) {
+                *device = name.trim_end().to_owned();
+                eprintln!("Cycles render device: {device}");
+                start = Instant::now();
+            }
+        }
+        // Also drain frames on successful exit for older gallery executables.
+        let ready = if status.is_some_and(|s| s.success()) {
+            count
+        } else {
+            lines.lines().filter(|line| line.starts_with("FRAME ")).count().min(count)
+        };
+        while completed < ready && !CANCEL.load(Ordering::Relaxed) {
+            if let Err(error) = on_frame(completed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+            completed += 1;
+            start = Instant::now();
+        }
+        if let Some(status) = status {
             return Ok(status);
         }
+        let timeout = match device.as_str() {
+            "AUTO" => start.elapsed() > Duration::from_secs(10),
+            "CPU" => false,
+            _ => start.elapsed() > Duration::from_secs(180),
+        };
         let cancelled = CANCEL.load(Ordering::Relaxed);
-        if cancelled || timeout.is_some_and(|limit| start.elapsed() > limit) {
+        if cancelled || timeout {
             let _ = child.kill();
             let _ = child.wait();
             return Err(if cancelled {
                 "Preview cancelled"
+            } else if device == "AUTO" {
+                "Cycles device detection timed out"
             } else {
                 "Cycles GPU timed out"
             }
@@ -724,76 +855,47 @@ fn execute(command: &mut Command, timeout: Option<Duration>) -> Result<ExitStatu
     }
 }
 
-fn select_device(list: &str) -> &'static str {
-    ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"]
-        .into_iter()
-        .find(|backend| {
-            list.lines().any(|line| {
-                !line.contains("(driver outdated)")
-                    && line.split_whitespace().next() == Some(*backend)
-            })
-        })
-        .unwrap_or("CPU")
-}
-
-fn probe(engine: &Path, dir: &Path) -> Result<&'static str> {
-    let list = dir.join("devices.txt");
-    let status = execute(
-        cycles_command(engine, dir)
-            .arg("--list-devices")
-            .stdout(fs::File::create(&list)?)
-            .stderr(Stdio::null()),
-        Some(Duration::from_secs(10)),
-    )?;
-    if !status.success() {
-        return Ok("CPU");
-    }
-    Ok(select_device(&String::from_utf8_lossy(&fs::read(list)?)))
-}
-
 fn with_cpu_fallback(
-    device: &mut &'static str,
-    mut render: impl FnMut(&str) -> Result<()>,
+    force_cpu: bool,
+    mut render: impl FnMut(&mut String) -> Result<()>,
 ) -> Result<()> {
-    match render(device) {
-        Err(error) if *device != "CPU" && !CANCEL.load(Ordering::Relaxed) => {
+    let mut device = if force_cpu { "CPU" } else { "AUTO" }.to_owned();
+    if force_cpu {
+        eprintln!("Cycles render device: CPU");
+    }
+    match render(&mut device) {
+        Err(error) if device != "CPU" && !CANCEL.load(Ordering::Relaxed) => {
             eprintln!("Cycles {device} failed ({error}), retrying on CPU");
-            *device = "CPU";
-            render(device)
+            if std::env::var_os("RAGECONV_PREVIEW_STREAM").is_some() {
+                let _ = send_preview("reset", &[]);
+            }
+            device = "CPU".to_owned();
+            render(&mut device)
         }
         result => result,
     }
 }
 
-fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
+fn run(
+    engine: &Path,
+    dir: &Path,
+    output: &Path,
+    kind: &str,
+    views: &[(&str, f32)],
+    device: &mut String,
+) -> Result<()> {
     let log = dir.join("cycles.log");
-    // Never accept a partial GPU frame as output from a CPU retry.
-    let frame = dir.join("render.png");
-    if frame.exists() {
-        fs::remove_file(&frame)?;
-    }
-    let status = execute(
-        cycles_command(engine, dir)
-            .args([
-                "--device",
-                device,
-                "--background",
-                "--quiet",
-                "--width",
-                &W.to_string(),
-                "--height",
-                &H.to_string(),
-                "--samples",
-                "12",
-                "--output",
-                "render.png",
-                "scene.xml",
-            ])
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log)?),
-        (device != "CPU").then_some(Duration::from_secs(180)),
-    )?;
-    if !status.success() || !frame.is_file() {
+    // A failed GPU job can leave a partial set of images. A CPU retry must
+    // produce every frame under its own prefix before any can be published.
+    let frames: Vec<_> = (0..views.len())
+        .map(|i| dir.join(format!("{device}-{i}.png")))
+        .collect();
+    let mut command = gallery_command(engine, dir, kind, views, device);
+    command.stderr(fs::File::create(&log)?);
+    let status = execute(&mut command, &dir.join("progress.txt"), device, views.len(), |i| {
+        save_frame(&frames[i], output, views[i].0)
+    })?;
+    if !status.success() {
         return Err(format!(
             "Cycles {device} {status}: {}",
             fs::read_to_string(&log)?
@@ -803,8 +905,11 @@ fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
         )
         .into());
     }
-    let mut reader =
-        png::Decoder::new(BufReader::new(fs::File::open(dir.join("render.png"))?)).read_info()?;
+    Ok(())
+}
+
+fn save_frame(frame: &Path, output: &Path, view: &str) -> Result<()> {
+    let mut reader = png::Decoder::new(BufReader::new(fs::File::open(frame)?)).read_info()?;
     if (reader.info().width, reader.info().height) != (W as u32, H as u32) {
         return Err(format!(
             "Unexpected Cycles dimensions {}x{}",
@@ -815,6 +920,9 @@ fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
     }
     let mut bytes = vec![0; reader.output_buffer_size().ok_or("Oversized render")?];
     let info = reader.next_frame(&mut bytes)?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err("Unexpected Cycles output bit depth".into());
+    }
     let rgb = match info.color_type {
         png::ColorType::Rgb => bytes,
         png::ColorType::Rgba => bytes
@@ -823,18 +931,9 @@ fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
             .collect(),
         _ => return Err("Unexpected Cycles output format".into()),
     };
-    save(output, &rgb, 1)?;
-    save(
-        &output.with_file_name(format!(
-            "{}-card.png",
-            output.file_stem().unwrap().to_string_lossy()
-        )),
-        &rgb,
-        3,
-    )?;
-    fs::remove_file(dir.join("render.png"))?;
-    Ok(())
+    save_view(output, view, &rgb)
 }
+
 pub(super) fn gallery(
     engine: &Path,
     output: &Path,
@@ -899,33 +998,24 @@ pub(super) fn gallery(
     }
     writeln!(w, "</cycles>")?;
     w.flush()?;
-    let mut device = if std::env::var("RAGECONV_RENDERER").as_deref() == Ok("cpu") {
-        "CPU"
-    } else {
-        probe(engine, dir).unwrap_or("CPU")
-    };
-    eprintln!("Cycles render device: {device}");
-    for &(view, angle) in views {
-        let mut file = BufWriter::new(fs::File::create(dir.join("scene.xml"))?);
-        writeln!(
-            file,
-            r#"<cycles><integrator max_bounce="6" transparent_max_bounce="16" use_denoise="true" denoise_use_gpu="false" denoiser_type="openimagedenoise"/>{}"#,
-            camera(draws, angle, kind)
+    let mut file = BufWriter::new(fs::File::create(dir.join("scene.xml"))?);
+    writeln!(
+        file,
+        r#"<cycles><integrator max_bounce="6" transparent_max_bounce="16" use_denoise="true" denoise_use_gpu="true" denoiser_type="openimagedenoise"/>"#
+    )?;
+    stage(&mut file, kind, scale)?;
+    writeln!(file, "</cycles>")?;
+    file.flush()?;
+    for (i, &(_, angle)) in views.iter().enumerate() {
+        fs::write(
+            dir.join(format!("view-{i}.xml")),
+            format!("<cycles>{}</cycles>", camera(draws, angle, kind)),
         )?;
-        let azimuth = if kind == "aircraft" || kind == "boat" {
-            angle
-        } else {
-            angle + 39.
-        };
-        writeln!(file, r#"<transform rotate="{} 0 0 1">"#, -azimuth)?;
-        stage(&mut file, kind, scale)?;
-        writeln!(file, r#"</transform><include src="model.xml"/></cycles>"#)?;
-        file.flush()?;
-        with_cpu_fallback(&mut device, |backend| {
-            run(engine, dir, &output.join(format!("{view}.png")), backend)
-        })?;
     }
-    Ok(())
+    let force_cpu = std::env::var("RAGECONV_RENDERER").as_deref() == Ok("cpu");
+    with_cpu_fallback(force_cpu, |device| {
+        run(engine, dir, output, kind, views, device)
+    })
 }
 
 #[cfg(test)]
@@ -933,39 +1023,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choose_available_backend_from_cycles_listing() {
-        assert_eq!(
-            select_device("Devices:\n    CPU       Intel\n    CUDA      NVIDIA (display)"),
-            "CUDA"
-        );
-        assert_eq!(
-            select_device("CUDA NVIDIA (driver outdated)\nHIP AMD"),
-            "HIP"
-        );
-        assert_eq!(
-            select_device("CPU Intel\nCUDA NVIDIA (driver outdated)"),
-            "CPU"
-        );
-        assert_eq!(select_device(""), "CPU");
+    fn one_gallery_command_pairs_each_camera_with_its_studio_angle() {
+        let views = [
+            ("quarter", -39.),
+            ("side", -90.),
+            ("rear", -141.),
+            ("front", 0.),
+        ];
+        for (kind, expected) in [
+            ("car", [0., 51., 102., -39.]),
+            ("boat", [39., 90., 141., 0.]),
+            ("aircraft", [39., 90., 141., 0.]),
+        ] {
+            let command = gallery_command(
+                Path::new("cycles.exe"),
+                Path::new("."),
+                kind,
+                &views,
+                "AUTO",
+            );
+            let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert_eq!(args.iter().filter(|&&a| a == "model.xml").count(), 1);
+            let cameras: Vec<_> = args.windows(3).filter(|a| a[0] == "--view").collect();
+            assert_eq!(cameras.len(), views.len());
+            for (i, camera) in cameras.iter().enumerate() {
+                assert_eq!(camera[1], format!("view-{i}.xml"));
+                assert_eq!(camera[2].parse::<f32>().unwrap(), expected[i]);
+            }
+        }
     }
 
     #[test]
-    fn failed_gpu_retries_once_then_stays_on_cpu() {
-        let mut device = "CUDA";
+    fn failed_gallery_retries_once_on_cpu() {
         let mut attempts = Vec::new();
-        for _ in 0..2 {
-            with_cpu_fallback(&mut device, |d| {
-                attempts.push(d.to_string());
-                if d == "CUDA" {
-                    Err("GPU memory exhausted".into())
-                } else {
-                    Ok(())
-                }
+        with_cpu_fallback(false, |device| {
+            attempts.push(device.clone());
+            if device == "AUTO" {
+                *device = "CUDA".to_owned();
+                Err("GPU memory exhausted".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, ["AUTO", "CPU"]);
+    }
+
+    #[test]
+    fn failed_cpu_gallery_is_never_retried() {
+        for force_cpu in [true, false] {
+            let mut attempts = 0;
+            assert!(with_cpu_fallback(force_cpu, |device| {
+                attempts += 1;
+                *device = "CPU".to_owned();
+                Err("CPU failed".into())
             })
-            .unwrap();
+            .is_err());
+            assert_eq!(attempts, 1);
         }
-        assert_eq!(attempts, ["CUDA", "CPU", "CPU"]);
-        assert!(with_cpu_fallback(&mut device, |_| Err("CPU failed".into())).is_err());
     }
 
     fn shader_xml(name: &str, paint: bool, aircraft: bool) -> String {
@@ -978,12 +1093,14 @@ mod tests {
             color: [0.8, 0.3, 0.1],
             tex: Some((1, 1, vec![255, 125, 0, 90])),
             glass: false,
+            mirror: false,
             inner: false,
             paint,
             gloss: 0.,
             tire: false,
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         };
@@ -1001,6 +1118,81 @@ mod tests {
         .unwrap();
         assert!(dir.path().join("t0.png").is_file());
         String::from_utf8(xml).unwrap()
+    }
+
+    #[test]
+    fn side_mirror_reflects_studio_without_a_diffuse_swatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut xml = Vec::new();
+        let s = Shader { name: Some("vehicle_mesh".into()), ..Default::default() };
+        surface(&mut xml, dir.path(), 0, &Material::side_mirror(), &s, false, &HashMap::new(), 0.).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"metallic="1" roughness="0.035" coat_weight="0" alpha="1""#));
+        assert!(!xml.contains("image_texture"));
+    }
+
+    #[test]
+    fn only_polished_chrome_sees_the_surroundings() {
+        let draw = |kind| {
+            let mut xml = Vec::new();
+            stage(&mut xml, kind, 1.).unwrap();
+            String::from_utf8(xml).unwrap()
+        };
+        let car = draw("car");
+        assert!(car.contains(&format!(r#"<mix name="seen" color1="{BACKDROP}"/><connect from="ray is_singular_ray" to="seen fac"/>"#)));
+        let ramp = car.split(r#" ramp=""#).nth(1).unwrap().split('"').next().unwrap();
+        let ramp: Vec<f32> = ramp.split(' ').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(ramp.len(), 256 * 3);
+        assert!(ramp.iter().all(|v| (0.0..=1.25).contains(v)));
+        // Dark ground below the horizon and a bright sky above it.
+        assert!(ramp[3 * 100] < 0.1 && ramp[3 * 150] > 0.9);
+        // One switch for the backdrop, and one for each of the two wall finishes.
+        assert_eq!(car.matches("is_singular_ray").count(), 3);
+
+        // Open water already surrounds a boat with bright sky.
+        assert!(draw("boat").contains(r#"color="0.82 1.25 1.65""#));
+    }
+
+    #[test]
+    fn calibrated_trim_uses_one_finish_and_retains_colour() {
+        use rageconv::value::{Dict, NdArray, Value};
+        let sampler = |param: &str, name: &str| {
+            let mut fields = Dict::new();
+            fields.set("name", name);
+            ShaderParam { name: Some(param.into()), value: Value::Dict(fields), ..Default::default() }
+        };
+        let shader = Shader {
+            name: Some("vehicle_mesh".into()),
+            params: vec![
+                sampler("DiffuseSampler", "chrome"),
+                sampler("SpecSampler", "vehicle_generic_smallspecmap"),
+                sampler("BumpSampler", "blank_normal"),
+                ShaderParam { name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let tint = Texture { width: 4, height: 4, dxgi_format: 28,
+            mips: vec![[224, 32, 24, 255].repeat(16)], ..Default::default() };
+        let assets = HashMap::from([("chrome".into(), tint)]);
+        let m = material(&shader, &assets, &Default::default(), false, None, None);
+        assert_eq!(m.color, [255., 228., 228.]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut xml = Vec::new();
+        surface(&mut xml, dir.path(), 0, &m, &shader, false, &assets, 0.).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"metallic="1" roughness="0""#));
+        assert!(xml.contains(&xyz(linear(m.color))));
+        assert!(!xml.contains("image_texture"));
+
+        // Trim made matte in Workshop shows its own colour, as in the game.
+        let mut m = m;
+        matte_trim(&shader, &assets, &mut m);
+        assert_eq!(m.tex, Some((1, 1, vec![224, 32, 24, 255])));
+        let mut xml = Vec::new();
+        surface(&mut xml, dir.path(), 1, &m, &shader, false, &assets, 0.).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"metallic="0" roughness="0.95""#), "{xml}");
     }
 
     #[test]
@@ -1059,12 +1251,12 @@ mod tests {
         assert_eq!(grain.color, [10.; 3]);
         shader.params.pop();
 
-        use rageconv::materials::mapping::shared_black_trim;
+        use rageconv::materials::mapping::mesh_trim_finish;
         assets.insert("black".into(), texture);
-        assert!(shared_black_trim(&shader, &assets).is_none());
+        assert!(mesh_trim_finish(&shader, |n| assets.get(n)).is_none());
         assets.remove("black");
         shader.params[2].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.]));
-        assert!(shared_black_trim(&shader, &assets).is_none());
+        assert!(mesh_trim_finish(&shader, |n| assets.get(n)).is_none());
     }
 
     #[test]

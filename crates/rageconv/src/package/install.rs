@@ -1411,7 +1411,7 @@ mod tests {
         fs::create_dir(&src)?;
         let original = stamp(&src)?;
         let mut keys = HashSet::from([original.clone()]);
-        for paint in [PaintChoice::Unlocked, PaintChoice::Colour([1, 2, 3]), PaintChoice::Colour([1, 2, 4])] {
+        for paint in [PaintChoice::Factory(2), PaintChoice::Factory(3), PaintChoice::Unlocked, PaintChoice::Colour([1, 2, 3]), PaintChoice::Colour([1, 2, 4])] {
             let temp = tempfile::tempdir_in(tmp.path())?;
             let mut moves = vec![];
             stage_paint(&src, temp.path(), paint, &mut moves)?;

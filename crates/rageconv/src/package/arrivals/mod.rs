@@ -21,6 +21,10 @@ struct Index {
     version: String,
     models: BTreeMap<String, String>,
     files: BTreeMap<String, String>,
+    // A generic beam uses the shared shafts and has no per-vehicle files.
+    // Its validity follows the same version and body/class stamp as a mesh.
+    #[serde(default)]
+    fallbacks: BTreeMap<String, String>,
 }
 fn names(key: &str) -> Vec<String> {
     if key == "shared" {
@@ -42,12 +46,17 @@ fn previous(folder: &Path) -> Result<Index> {
     }
     plain(&index)?;
     let old: Index = serde_json::from_slice(&fs::read(index)?)?;
+    if old.fallbacks.keys().any(|key| key == "shared" || !old.models.contains_key(key)) {
+        return Err("Invalid fallback model ID".into());
+    }
     let mut known = HashSet::new();
     for key in old.models.keys() {
         if key != "shared" && !(key.len() == 16 && key.bytes().all(|c| c.is_ascii_hexdigit())) {
             return Err("Invalid effect model ID".into());
         }
-        known.extend(files(key));
+        if !old.fallbacks.contains_key(key) {
+            known.extend(files(key));
+        }
     }
     if old.files.keys().any(|file| !known.contains(file)) {
         return Err("Invalid effect manifest".into());
@@ -55,7 +64,15 @@ fn previous(folder: &Path) -> Result<Index> {
     Ok(old)
 }
 
-pub(super) fn sync(root: &Path, archive: &Path) -> Result<()> {
+impl Index {
+    fn warning(&self, vehicle: Option<&str>) -> Option<String> {
+        let name = vehicle?;
+        let reason = self.fallbacks.get(&format!("{:016x}", h(name)))?;
+        Some(format!("{name} uses the generic transporter beam ({reason})."))
+    }
+}
+
+pub(super) fn sync(root: &Path, archive: &Path, vehicle: Option<&str>) -> Result<Option<String>> {
     if root.file_name().is_none_or(|n| n != "vehicles") {
         return Err("Expected a VISE vehicles directory".into());
     }
@@ -124,10 +141,15 @@ pub(super) fn sync(root: &Path, archive: &Path) -> Result<()> {
     }
     let mut todo = vec![];
     for (key, hash) in &next.models {
+        let unchanged = old.version == VERSION && old.models.get(key) == Some(hash);
+        if unchanged {
+            if let Some(reason) = old.fallbacks.get(key) {
+                next.fallbacks.insert(key.clone(), reason.clone());
+                continue;
+            }
+        }
         let list = files(key);
-        if old.version == VERSION
-            && old.models.get(key) == Some(hash)
-            && list
+        if unchanged && list
                 .iter()
                 .all(|f| old.files.contains_key(f) && addon.join(f).is_file())
         {
@@ -139,9 +161,8 @@ pub(super) fn sync(root: &Path, archive: &Path) -> Result<()> {
         }
     }
     if todo.is_empty() && next.models == old.models {
-        return Ok(());
+        return Ok(next.warning(vehicle));
     }
-    let mut warnings = vec![];
     if !todo.is_empty() {
         let templates = Templates::load(archive)?;
         for key in todo {
@@ -159,11 +180,7 @@ pub(super) fn sync(root: &Path, archive: &Path) -> Result<()> {
                     Ok(m) => m.into_iter().collect(),
                     Err(e) => {
                         // Generic shafts still work for nonstandard or older vehicle formats.
-                        next.models.remove(&key);
-                        warnings.push(format!(
-                            "{} uses the generic transporter beam ({e})",
-                            input.display()
-                        ));
+                        next.fallbacks.insert(key, e.to_string());
                         continue;
                     }
                 }
@@ -201,10 +218,7 @@ pub(super) fn sync(root: &Path, archive: &Path) -> Result<()> {
     fs::write(stage.join(INDEX), serde_json::to_vec_pretty(&next)?)?;
     moves.push((stage.join(INDEX), index));
     install::publish(&moves)?;
-    if !warnings.is_empty() {
-        return Err(warnings.join("\n").into());
-    }
-    Ok(())
+    Ok(next.warning(vehicle))
 }
 
 #[cfg(test)]
@@ -240,12 +254,55 @@ mod tests {
         fs::write(folder.join(INDEX), serde_json::to_vec(&index)?)?;
         fs::write(addon.join("other.zdr"), b"unrelated")?;
         fs::write(addon.join(&file), b"edited")?;
-        assert!(sync(&root, Path::new("missing")).is_err());
+        assert!(sync(&root, Path::new("missing"), None).is_err());
         assert_eq!(fs::read(addon.join(&file))?, b"edited");
         fs::write(addon.join(&file), b"original")?;
-        sync(&root, Path::new("missing"))?;
+        sync(&root, Path::new("missing"), None)?;
         assert!(!addon.join(file).exists());
         assert_eq!(fs::read(addon.join("other.zdr"))?, b"unrelated");
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_is_scoped_cached_and_invalidated() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let stream = temp.path().join("mods/stream");
+        let root = stream.join("vehicles");
+        let folder = stream.join("workshop-arrivals");
+        let addon = folder.join("addon");
+        let model = root.join("example");
+        fs::create_dir_all(&model)?;
+        fs::create_dir_all(&addon)?;
+        let manifest = model.join("rvr-package.ini");
+        fs::write(&manifest, "example.zft=hash")?;
+        let key = format!("{:016x}", h("example"));
+        let mut index = Index { version: VERSION.into(), ..Default::default() };
+        index.models.insert("shared".into(), VERSION.into());
+        index.models.insert(key.clone(), "hash-false".into());
+        index.fallbacks.insert(key.clone(), "Insufficient vehicle surface".into());
+        for file in files("shared") {
+            fs::write(addon.join(&file), b"beam")?;
+            index.files.insert(file, digest(b"beam"));
+        }
+        let cache = folder.join(INDEX);
+        fs::write(&cache, serde_json::to_vec(&index)?)?;
+        // No archive is available. Any attempt to regenerate would fail.
+        let run = |vehicle| sync(&root, Path::new("missing"), vehicle);
+        assert_eq!(run(None)?, None);
+        assert_eq!(run(Some("other"))?, None);
+        assert_eq!(run(Some("example"))?.as_deref(),
+            Some("example uses the generic transporter beam (Insufficient vehicle surface)."));
+        fs::write(&manifest, "example.zft=changed")?;
+        assert!(run(None).is_err());
+        fs::write(&manifest, "example.zft=hash\nclass=flyers")?;
+        assert!(run(None).is_err());
+        fs::write(&manifest, "example.zft=hash")?;
+        index.version = "older".into();
+        fs::write(&cache, serde_json::to_vec(&index)?)?;
+        assert!(run(None).is_err());
+        fs::remove_file(manifest)?;
+        assert_eq!(run(Some("example"))?, None);
+        assert!(previous(&folder)?.fallbacks.is_empty());
         Ok(())
     }
 

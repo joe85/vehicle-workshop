@@ -20,8 +20,8 @@ pub(super) fn binary() -> PathBuf {
 
 /// The converter derives the shared props and cached vehicle silhouettes
 /// from local game files. No game assets are shipped in the portable build.
-pub(super) fn arrivals(dir: &Path, root: &Path) -> Result<()> {
-    if !root.is_dir() { return Ok(()); }
+pub(super) fn arrivals(dir: &Path, root: &Path, vehicle: Option<&str>) -> Result<Option<String>> {
+    if !root.is_dir() { return Ok(None); }
     let game = super::references::game(dir).ok_or("Choose the GTA VI game folder to build arrival effects.")?;
     let mut cmd = Command::new(binary());
     #[cfg(windows)]
@@ -29,11 +29,13 @@ pub(super) fn arrivals(dir: &Path, root: &Path) -> Result<()> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let output = cmd.args(["workshop", "arrivals"]).arg(root).arg(game.join("levels.rpf")).output().map_err(err)?;
+    let output = cmd.args(["workshop", "arrivals"]).arg(root).arg(game.join("levels.rpf"))
+        .args(vehicle).output().map_err(err)?;
     if !output.status.success() {
         return Err(format!("Workshop arrival effects could not be prepared. {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
-    Ok(())
+    let message = String::from_utf8_lossy(&output.stdout);
+    Ok(vehicle.filter(|_| !message.trim().is_empty()).map(|_| message.trim().to_owned()))
 }
 
 pub(super) fn audio_available(dir: &Path) -> bool {

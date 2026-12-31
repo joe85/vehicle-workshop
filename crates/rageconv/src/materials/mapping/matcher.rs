@@ -16,6 +16,7 @@ const GLASS: &str = "standard_vehicle_glass";
 #[derive(Default)]
 struct Inputs<'a> {
     textures: Vec<&'a str>,
+    diffuse: Option<String>,
     values: Vec<&'a str>,
     palette: bool,
 }
@@ -32,8 +33,12 @@ impl<'a> Inputs<'a> {
                 continue;
             };
             if p.kind() == 0 {
-                if tex_name_lower(rec, p.index()).is_some_and(|n| supplied_has(available, &n)) {
+                let texture = tex_name_lower(rec, p.index());
+                if texture.as_deref().is_some_and(|n| supplied_has(available, n)) {
                     result.textures.push(label);
+                }
+                if label.eq_ignore_ascii_case("DiffuseTex") {
+                    result.diffuse = texture;
                 }
             } else if p.kind() == 3 {
                 result.values.push(label);
@@ -120,6 +125,11 @@ pub(super) fn select(
     streams: u32,
 ) -> Option<Choice> {
     let input = Inputs::read(rec, names, available);
+    let shared_window = !input.has("EmissiveTex")
+        && available.is_some_and(|local| {
+            super::shared_window_glass(name, input.diffuse.as_deref(), |n| local.contains(n))
+        });
+    let preferred = if shared_window { Some(GLASS) } else { preferred };
     let candidates = candidates(name, rec.draw_bucket, preferred, &input, low);
     let mut best = None;
     for target in candidates {
@@ -179,10 +189,14 @@ pub(super) fn select(
             target == SINGLE,
         );
         if best.as_ref().is_none_or(|(score, _)| rank > *score) {
-            let reason = format!(
-                "compatible {target} pass, {maps} directly mapped local samplers, \
-                 {params} controls, {missing} vertex streams to supply"
-            );
+            let reason = if shared_window {
+                "shared window diffuse supplies the glass opacity".into()
+            } else {
+                format!(
+                    "compatible {target} pass, {maps} directly mapped local samplers, \
+                     {params} controls, {missing} vertex streams to supply"
+                )
+            };
             best = Some((
                 rank,
                 Choice {
@@ -255,6 +269,50 @@ mod tests {
                     Some(format!("generic_image{i}").as_str())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn shared_window_diffuse_selects_glass_across_passes_and_levels() {
+        let registry = ShaderRegistry::load().unwrap();
+        let empty = HashSet::new();
+        let local = HashSet::from([crate::textures::shared_windows::NAME.to_owned()]);
+        let map = |shader: &str, slot: &str, available: Option<&HashSet<String>>, low| {
+            let hash = crate::hashes::joaat(slot);
+            let names = HashMap::from([(1, shader.to_owned()), (hash, slot.to_owned())]);
+            let mut rec = ShaderRecord { name_hash: 1, draw_bucket: 1, ..Default::default() };
+            rec.descriptor.params.push(ParamDesc::new(hash, 0));
+            rec.textures.push(Some(TextureSlot {
+                name: Some("Vehicle_Generic_GlassWindows2".into()),
+                ..Default::default()
+            }));
+            translate(&rec, &names, &registry, low, available, &empty, false, false).unwrap()
+        };
+        for shader in ["vehicle_badges", "vehicle_mesh", "vehicle_vehglass_inner"] {
+            for low in [false, true] {
+                let plan = map(shader, "DiffuseTex", Some(&empty), low);
+                assert_eq!(plan.v_shader, shader);
+                assert_eq!(plan.target.as_deref(), Some(GLASS));
+                assert_eq!(plan.material.unwrap().draw_bucket, 1);
+            }
+        }
+        for available in [Some(&local), None] {
+            let plan = map("vehicle_badges", "DiffuseTex", available, false);
+            assert_eq!(plan.target.as_deref(), Some(DECAL));
+        }
+        for slot in ["DiffuseTex2", "SpecularTex"] {
+            assert_eq!(map("vehicle_badges", slot, Some(&empty), false).target.as_deref(), Some(DECAL));
+        }
+        assert_eq!(map("emissive", "DiffuseTex", Some(&empty), false).target.as_deref(), Some(GLOW));
+    }
+
+    #[test]
+    fn snow_variants_convert_as_the_mesh_shader() {
+        let inputs = ["DiffuseTex", "SpecularTex", "BumpTex"];
+        let plain = surface("vehicle_mesh", &inputs);
+        for shader in ["vehicle_mesh_enveff", "vehicle_mesh2_enveff"] {
+            let snow = surface(shader, &inputs);
+            assert_eq!((snow.v_shader, snow.target), (plain.v_shader.clone(), plain.target.clone()), "{shader}");
         }
     }
 

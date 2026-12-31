@@ -393,7 +393,10 @@ fn lighting(
     let sky = (-((r[2] - 0.64) / 0.39).powi(2)).exp();
     let contact = 0.44 + 0.56 * (1. - (-z.max(0.) * 65.).exp());
     let matte = m.paint && m.gloss < 0.1;
-    let sheen = if matte {
+    let metal = m.trim_metal.unwrap_or(0.);
+    let sheen = if m.trim_metal.is_some() {
+        m.gloss
+    } else if matte {
         0.045
     } else if m.tire {
         0.11
@@ -412,13 +415,17 @@ fn lighting(
     let color = std::array::from_fn(|k| {
         let ambient = (0.026 + 0.145 * visibility) * (1. + 0.52 * n[2]);
         let diffuse = if m.lit { 1.4 } else { ambient + irradiance[k] };
-        let base = col[k] * col[k] * diffuse * exposure;
+        let base = col[k] * col[k] * diffuse * exposure * (1. - metal);
+        // Metals reflect the room instead of scattering diffuse light. Use
+        // the same ground, dark walls and overhead lighting as the backdrop.
+        let room = if r[2] < 0. { 56. } else { 22. + sky * 86. };
+        let reflected = metal * col[k] / 255. * room * visibility.sqrt();
         let spec = sheen
             * (1. + 0.9 * fresnel)
             * (reflection[k] * 1.92 + sky * 29. + 12. * fresnel)
             * visibility.sqrt();
         let pearl = m.pearl.map_or(0., |p| p.reflectivity * (p.colour[k] as f32 / 255.).powi(2));
-        (base + spec * spec * (1. + pearl)).sqrt() * contact
+        (base + reflected * reflected + spec * spec * (1. + pearl)).sqrt() * contact
     });
     tone_map(color)
 }
@@ -962,6 +969,7 @@ mod tests {
         let mats = [Material {
             tire: true,
             glass: false,
+            mirror: false,
             inner: false,
             paint: false,
             gloss: 0.,
@@ -969,6 +977,7 @@ mod tests {
             color: [0.; 3],
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         }];
@@ -984,6 +993,7 @@ mod tests {
         let mats = [Material {
             tire: false,
             glass: false,
+            mirror: false,
             inner: false,
             paint: false,
             gloss: 0.,
@@ -991,6 +1001,7 @@ mod tests {
             color: [0.; 3],
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         }];

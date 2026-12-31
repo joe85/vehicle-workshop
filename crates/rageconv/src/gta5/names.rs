@@ -136,6 +136,15 @@ pub fn name_index() -> &'static HashMap<u32, String> {
     })
 }
 
+/// The snow variants of the mesh shader only add two snow maps, which GTA VI has no use for. Without snow they draw what
+/// `vehicle_mesh` draws, so they convert under its name. The hash of the shader keeps the original.
+pub fn without_snow(name: String) -> String {
+    match name.as_str() {
+        "vehicle_mesh_enveff" | "vehicle_mesh2_enveff" => "vehicle_mesh".into(),
+        _ => name,
+    }
+}
+
 /// Verified name for a joaat hash (name hashes back to h), else None.
 pub fn lookup(h: u32) -> Option<String> {
     // Portable builds carry the verified name table, with no CodeWalker checkout.
@@ -146,4 +155,15 @@ pub fn lookup(h: u32) -> Option<String> {
     } else {
         None
     }
+}
+
+#[test]
+fn snow_variants_of_the_mesh_shader_are_read_as_the_mesh_shader() {
+    for name in ["vehicle_mesh", "vehicle_mesh_enveff", "vehicle_mesh2_enveff"] {
+        let found = lookup(joaat(name));
+        assert_eq!(found.as_deref(), Some(name));
+        assert_eq!(found.map(without_snow).as_deref(), Some("vehicle_mesh"));
+    }
+    // Paint keeps its number, which says how its layers are used.
+    assert_eq!(without_snow("vehicle_paint3_enveff".into()), "vehicle_paint3_enveff");
 }

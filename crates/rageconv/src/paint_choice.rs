@@ -1,4 +1,4 @@
-//! The paint that was picked for an imported car in Workshop.
+//! The paint that was picked for an imported vehicle in Workshop.
 use std::path::Path;
 
 /// Kept beside the import, so that it survives rebuilding and tuning.
@@ -6,22 +6,28 @@ pub const FILE: &str = "workshop-paint.json";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaintChoice {
-    /// The colours of the car itself. A car with one factory colour keeps it.
+    /// Automatically select a compatible factory combination.
     #[default]
     Original,
-    /// A car with one factory colour can be resprayed in the game.
+    /// One-based row in the source XML. Keep duplicate pairs with distinct liveries.
+    Factory(usize),
+    /// Allow the primary paint to be resprayed in the game.
     Unlocked,
     /// The body has this colour.
     Colour([u8; 3]),
 }
 
 impl PaintChoice {
-    /// Reads `original`, `unlocked` or `#rrggbb`.
+    /// Reads `original`, `factory-N`, `unlocked` or `#rrggbb`.
     pub fn parse(text: &str) -> Result<Self, String> {
         match text {
             "original" => return Ok(Self::Original),
             "unlocked" => return Ok(Self::Unlocked),
             _ => {}
+        }
+        if let Some(row) = text.strip_prefix("factory-") {
+            return row.parse::<usize>().ok().filter(|i| *i > 0 && i.to_string() == row)
+                .map(Self::Factory).ok_or_else(|| "Invalid factory paint row".into());
         }
         let hex = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
         let value = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or("Invalid paint choice")?;
@@ -32,6 +38,7 @@ impl PaintChoice {
     pub fn text(self) -> String {
         match self {
             Self::Original => "original".into(),
+            Self::Factory(row) => format!("factory-{row}"),
             Self::Unlocked => "unlocked".into(),
             Self::Colour([r, g, b]) => format!("#{r:02x}{g:02x}{b:02x}"),
         }
@@ -68,12 +75,12 @@ impl PaintChoice {
 fn choices_survive_saving_and_mistakes_are_reported() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(PaintChoice::load(dir.path()), Ok(PaintChoice::Original));
-    for choice in [PaintChoice::Original, PaintChoice::Unlocked, PaintChoice::Colour([0, 171, 9])] {
+    for choice in [PaintChoice::Original, PaintChoice::Factory(3), PaintChoice::Unlocked, PaintChoice::Colour([0, 171, 9])] {
         assert_eq!(PaintChoice::parse(&choice.text()), Ok(choice));
         std::fs::write(dir.path().join(FILE), choice.json()).unwrap();
         assert_eq!(PaintChoice::load(dir.path()), Ok(choice));
     }
-    for wrong in ["", "red", "#12345", "#1234567", "#+12345", "123456"] {
+    for wrong in ["", "factory-0", "factory-01", "red", "#12345", "#1234567", "#+12345", "123456"] {
         assert!(PaintChoice::parse(wrong).is_err(), "{wrong}");
     }
     std::fs::write(dir.path().join(FILE), r##"{"colour":"#ffffff"}"##).unwrap();

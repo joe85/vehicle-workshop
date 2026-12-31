@@ -33,6 +33,7 @@ pub struct Doc {
     root_idx: usize,
     pub data: Vec<u8>,
     pub blocks: Vec<(u32, Vec<u8>)>,
+    pub(super) id_snapshot: id_snapshot::IdSnapshot,
     used: usize,
     schemas: Vec<Schema>,
     known: HashSet<u32>,
@@ -62,6 +63,7 @@ impl Doc {
         Ok(Self {
             data,
             blocks,
+            id_snapshot: Default::default(),
             root_idx,
             used,
             schemas: vec![],
@@ -264,6 +266,8 @@ impl Doc {
     }
     // Relocate only resized blocks. The root and block numbers remain stable.
     pub fn flush(&mut self) {
+        // Release the registration scratch space before growing the serialized image.
+        self.id_snapshot = Default::default();
         let img = &mut self.data;
         let mut end = self.used;
         let mut alloc = |n: usize| {
@@ -363,6 +367,7 @@ fn multiple_animated_cars_clear_inherited_window_lists() -> Result<()> {
     let donor = models[..1152].to_vec();
     let mut doc = Doc {
         data: vec![],
+        id_snapshot: Default::default(),
         root_idx: 0,
         used: 0,
         schemas: vec![],

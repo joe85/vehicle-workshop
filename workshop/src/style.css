@@ -191,7 +191,9 @@ dialog p.saveRisk{padding:12px 16px;border-left:3px solid var(--amber);backgroun
 .rendering{display:grid;place-content:center;justify-items:center;gap:14px;color:var(--amber);background:#101012}
 .gallery{display:grid;grid-template-columns:2.4fr 1fr;grid-template-rows:minmax(0,1fr);gap:14px;width:100%;aspect-ratio:2.64}
 .gallery.single{display:block}
-.pending div{background:#232327;border:1px solid #39393d;border-radius:10px}
+.pending div,.waitingAngle{position:relative;background:#232327;border:1px solid #39393d;border-radius:10px}
+.gallery .waitingAngle span{color:#aaa;background:transparent}
+.gallery .frameProgress{top:12px;bottom:auto;display:flex;align-items:center;gap:7px;color:var(--amber);pointer-events:none}
 .carFlight:popover-open{position:fixed;inset:auto;margin:0;border:0;border-radius:10px;padding:0;pointer-events:none;transform-origin:top left;object-fit:contain;background:#0b0b0d}
 .carFlight::backdrop{pointer-events:none;background:transparent}
 .motionSetting{display:flex;align-items:center;gap:12px;font-weight:600}

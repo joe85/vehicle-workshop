@@ -196,7 +196,7 @@ pub fn draw_plain_meshes<'a>(
     model: &str,
     lookup: impl Fn(&str) -> Option<&'a Texture>,
 ) -> Vec<Texture> {
-    use crate::materials::mapping::{shared_solid_trim, TrimFinish};
+    use crate::materials::mapping::{mesh_trim, TrimFinish};
     let private_name = |base: &str| {
         let mut name = copy_name(base, "mesh");
         let mut suffix = 0;
@@ -220,7 +220,7 @@ pub fn draw_plain_meshes<'a>(
     let mut generated = Vec::new();
     for shader in shaders {
         let resolve = |n: &str| lookup(n).or_else(|| spec.as_ref().filter(|t| is_named(t, n)));
-        let Some((base, TrimFinish::Textured)) = shared_solid_trim(shader, resolve) else { continue };
+        let Some((base, TrimFinish::Textured)) = mesh_trim(shader, resolve) else { continue };
         let Some((reference, _)) = picture(shader) else { continue };
         let name = private_name(&base);
         if !generated.iter().any(|t| is_named(t, &name)) {
@@ -479,6 +479,43 @@ mod tests {
         assert_eq!(copies[0].mips[0], [90, 205, 33, 255].repeat(16));
         assert!(draw_plain_meshes(std::slice::from_mut(&mut supplied), "car", |_| Some(&weave)).is_empty());
         assert_eq!(mesh_texture(&supplied, "SpecSampler"), Some(CARBON_SPEC));
+    }
+
+    #[test]
+    fn calibrated_trim_keeps_source_bindings_intact_until_shader_selection() {
+        const SMALL_SPEC: &str = "vehicle_generic_smallspecmap";
+        let mesh = |base: &str| {
+            let mut s = shader(base, [2., 5., 5., 0.]);
+            s.name = Some("vehicle_mesh".into());
+            for (key, name) in [("SpecSampler", SMALL_SPEC), ("BumpSampler", "blank_normal"),
+                                ("DirtSampler", "vehicle_genericmud_car")] {
+                let mut p = shader(name, [1.; 4]).params.remove(0);
+                p.name = Some(key.into());
+                s.params.push(p);
+            }
+            s
+        };
+        let mut shaders = [mesh("grey"), mesh("red"), mesh("mirror"), mesh("black"),
+            mesh("grey"), mesh("grey"), mesh("graphic"), mesh("alpha"), mesh("missing")];
+        shaders[4].name = Some("vehicle_paint1".into());
+        shaders[5].params[1].value = Value::Nd(NdArray::from_f32(vec![3], &[2., 2., 2.]));
+        shaders[1].params[2].name = Some("SpecularTex".into());
+        let mut graphic = flat([255; 4]);
+        graphic.mips[0][0] = 0;
+        let mut assets = HashMap::from([
+            ("grey", flat([115, 115, 115, 255])), ("red", flat([148, 0, 0, 255])),
+            ("mirror", flat([90, 93, 99, 255])), ("graphic", graphic), ("alpha", flat([128; 4])),
+        ]);
+        let original = shaders.clone();
+        for local in [false, true] {
+            if local { assets.insert(SMALL_SPEC, flat([5, 7, 9, 255])); }
+            assert!(draw_plain_meshes(&mut shaders, "car", |n| assets.get(n)).is_empty());
+            for (s, before) in shaders.iter().zip(&original) {
+                for sampler in ["DiffuseSampler", "SpecSampler"] {
+                    assert_eq!(mesh_texture(s, sampler), mesh_texture(before, sampler));
+                }
+            }
+        }
     }
 
     #[test]

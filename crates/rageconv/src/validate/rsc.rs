@@ -152,6 +152,53 @@ fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
+/// Validate the split buffers independently of the writer and without synthetic stream metadata.
+pub(crate) fn from_parts(
+    v: Vec<u8>, p: Vec<u8>, pages: &(Vec<usize>, Vec<usize>),
+) -> Result<Container, ContainerError> {
+    let (cpu, gpu) = pages;
+    for (sizes, len) in [(cpu, v.len()), (gpu, p.len())] {
+        if sizes.iter().any(|n| *n == 0 || *n % 16 != 0)
+            || sizes.iter().try_fold(0usize, |s, &n| s.checked_add(n)) != Some(len)
+        {
+            return Err(ContainerError("Invalid page size or buffer length".into()));
+        }
+    }
+    if cpu.first().copied().unwrap_or(0) < 16 || u64_at(&v, 0) != 0 {
+        return Err(ContainerError("Invalid CPU root".into()));
+    }
+    let map = u64_at(&v, 8).checked_sub(CPU).and_then(|n| usize::try_from(n).ok())
+        .and_then(|o| v.get(o..)?.get(..10))
+        .ok_or_else(|| ContainerError("Invalid page map pointer".into()))?;
+    if usize::from(map[8]) != cpu.len() || usize::from(map[9]) != gpu.len() {
+        return Err(ContainerError("Page map disagrees with the CPU/GPU split".into()));
+    }
+    Ok(Container {
+        prefix: false, streams: Vec::new(), cpu_pages: cpu.len(), gpu_pages: gpu.len(),
+        v, p, page_sizes: [cpu.as_slice(), gpu.as_slice()].concat(), issues: vec![],
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn parts_check_the_page_map_and_the_lengths() {
+    let mut root = vec![0; 32];
+    root[8..16].copy_from_slice(&(CPU + 16).to_le_bytes());
+    root[24..26].copy_from_slice(&[1,1]);
+    let check = |v, n| from_parts(v, vec![0; 16], &(vec![n], vec![16]));
+    assert!(check(root.clone(), 32).is_ok());
+    assert!(check(root.clone(), 31).is_err());
+    assert!(check(root.clone(), 16).is_err());
+    root[25] = 0;
+    assert!(check(root.clone(), 32).is_err());
+    root[25] = 1;
+    root[0] = 1;
+    assert!(check(root.clone(), 32).is_err());
+    root[0] = 0;
+    root[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(check(root, 32).is_err());
+}
+
 /// `rsc.read(data)`.
 pub fn read(data: &[u8]) -> Result<Container, ContainerError> {
     let mut issues = vec![];

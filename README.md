@@ -24,11 +24,12 @@
 
 ## Getting started
 
-You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **Vodka Continued**, **VIctory Suspect**, **Darner**, **LarpMoreBetter** or **Coroq**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
+You'll need **Windows x64**, **GTA VI 1.0.2.1** and **VODKA**, **Vodka Continued**, **VIctory Suspect**, **VIctory Bogdy**, **Darner**, **LarpMoreBetter** or **Coroq**. Workshop installs the latest stable Windows release of VISE during setup. The Windows build is unsigned and uses WebView2 and the Microsoft Visual C++ x64 runtime.
 
 1. [Download the Windows ZIP](https://github.com/joe85/vehicle-workshop/releases/latest/download/Vehicle-Workshop-windows-x64.zip) and extract the entire folder. Keep both executables and the `cycles` and `rageconv` folders together.
-2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the version selected in VIctory Suspect. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `vodka-continued.exe`, `victory-suspect.exe` or `darner.exe`. For VIctory Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`. Select Darner, LarpMoreBetter and Coroq manually.
+2. Run **`vehicle-workshop.exe`**. Workshop uses the VODKA launcher configuration if present. Otherwise it checks the VIctory Suspect configuration, then VIctory Bogdy if neither configuration exists. To choose manually, click **Locate runner** (or **Change folder**) and select the folder containing `vodka.exe`, `vodka-continued.exe`, `victory-suspect.exe`, `victory-amd.exe` or `darner.exe`. For VIctory Suspect, use the engine folder under `%LOCALAPPDATA%\VIctorySuspect\versions`. Select Darner, LarpMoreBetter and Coroq manually.
    - **LarpMoreBetter** accepts the folder containing `larp-launcher.exe` or its `bin` subfolder. Workshop uses `bin\mods\stream\vehicles` and `bin\plugins` for both `larp.exe` and `larp-znver5.exe`.
+   - **VIctory Bogdy (AMD)** uses `%LOCALAPPDATA%\VIctoryBogdy\launcher\versions\<selected>\victory-amd.exe`. For manual setup, choose the version folder containing this executable. Turn off **Bogdy Menu** in the launcher's **Mods** tab before playing so it won't restore conflicting files. When both `mods\BogdyMenu.asi` and `mods\ViceHook.dll` are present, Workshop asks VISE to move the bundled menu files to `mods_disabled_external` during installation or upgrade.
    - **Coroq** loads VISE as a script hook, so Workshop does not install VISE for it. Add `vise_kelvaroq_hook.dll` from the VISE Kelvaroq bundle on Coroq's Mods page first. Then select the Coroq folder or the folder containing the hook. Workshop uses `mods\stream\vehicles` and `plugins` beside the hook.
 3. If VISE is missing, close the game, then click **Download & install VISE**. Enable the **vise-vfs** plugin in VISE and keep it enabled when you play. GTA VI needs it to load Workshop vehicles. You can return to this screen through **Settings → Open setup**.
 4. If Workshop needs your game files, go to **Settings → GTA VI game files → Choose game folder** and select your GTA VI folder.
@@ -207,7 +208,7 @@ Some models may fail to load or have issues with glass, doors, collisions or dam
 - What went wrong
 - Screenshots, if you have any
 - Anything else you noticed, such as whether it happens every time
-- Your runner and version (VODKA, Vodka Continued, VIctory Suspect, Darner, LarpMoreBetter or Coroq)
+- Your runner and version (VODKA, Vodka Continued, VIctory Suspect, VIctory Bogdy, Darner, LarpMoreBetter or Coroq)
 
 ## Submit a pull request
 

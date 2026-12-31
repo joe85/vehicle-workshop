@@ -15,8 +15,7 @@ $libs = "$src/lib/windows_x64"
 $runtime = "$work/cyc-runtime"
 $dest = "$root/target/release/cycles"
 $rev = '21981b16bd43ffe5012c689155d9c470d7ab811c'
-$patch = "$PSScriptRoot/workshop.patch"
-$errorsPatch = "$PSScriptRoot/errors.patch"
+$patches = "$PSScriptRoot/workshop.patch", "$PSScriptRoot/errors.patch", "$PSScriptRoot/gallery.patch"
 if (!(Test-Path "$src/.git")) {
     if ($StageOnly) { throw 'Build Cycles first' }
     Invoke-CheckedTool git init $src
@@ -36,14 +35,15 @@ if (!$StageOnly) {
     } finally { $env:GIT_LFS_SKIP_SMUDGE = $old }
     $include = 'OpenImageIO/**,openexr/**,openjph/**,imath/**,openimagedenoise/**,embree/**,tbb/**,pugixml/**,zlib/**,zstd/**,pthreads/**,fmt/**,openpgl/**,opencolorio/**,jpeg/**,png/**,openjpeg/**,webp/**,epoxy/**,dpcpp/lib/sycl9.lib,dpcpp/bin/sycl9.dll,dpcpp/bin/ur_loader.dll,dpcpp/bin/ur_win_proxy_loader.dll,level-zero/**,aom/**,dpcpp/bin/ur_adapter_level_zero*.dll'
     Invoke-CheckedTool git -C $libs lfs pull "--include=$include" '--exclude=**/*.pdb,**/*_d.dll,**/*_d.lib,**/*_debug.*'
-    foreach ($change in $patch,$errorsPatch) {
+    foreach ($change in $patches) {
         git -C $src apply --reverse --check $change 2>$null
         if ($LASTEXITCODE) { Invoke-CheckedTool git -C $src apply $change }
     }
 }
 if ((git -C $libs rev-parse HEAD) -ne '877c39f494ea17402a1d9ce8cc078bddb754cc74') { throw 'Unexpected library revision' }
-Invoke-CheckedTool git -C $src apply --reverse --check $patch
-Invoke-CheckedTool git -C $src apply --reverse --check $errorsPatch
+foreach ($change in $patches) {
+    Invoke-CheckedTool git -C $src apply --reverse --check $change
+}
 if (!$StageOnly) {
     $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -version '[17.0,18.0)' -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     if ($LASTEXITCODE -or !$vs) { throw 'The Cycles build requires Visual Studio 2022 with the x64 C++ tools.' }
@@ -81,10 +81,10 @@ foreach ($item in (Get-Content "$PSScriptRoot/data.json" -Raw | ConvertFrom-Json
     Copy-Item -LiteralPath $file -Destination $out
 }
 Get-ChildItem $runtime -File -Filter '*.dll' | Where-Object {
-    $_.Name -notmatch '^(OpenColorIO_d_|openjph\..*d\.dll|OpenImageDenoise_device_(cuda|hip|sycl))'
+    $_.Name -notmatch '^(OpenColorIO_d_|openjph\..*d\.dll|OpenImageDenoise_device_(hip|sycl))'
 } | Copy-Item -Destination $dest
 Copy-Item "$src/LICENSE" -Destination "$dest/LICENSE.txt"
-Copy-Item -LiteralPath "$src/AUTHORS",$patch,$errorsPatch,"$PSScriptRoot/NOTICE" -Destination $dest
+Copy-Item -LiteralPath ($patches + @("$src/AUTHORS", "$PSScriptRoot/NOTICE")) -Destination $dest
 $kernels = Get-Content "$work/cyc-native/install_manifest.txt" | Where-Object { $_ -match '/lib/kernel_.*\.(cubin|ptx)\.zst$' }
 if (!($kernels -match '/lib/kernel_sm_120\.cubin\.zst$')) {
     throw 'The Cycles build did not produce a native RTX 50-series kernel. Check the cached CUDA compiler in work/cyc-native.'

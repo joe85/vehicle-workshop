@@ -55,6 +55,19 @@ fn solid_bc1(
     assets: &HashMap<String, Texture>,
     generated: &mut Vec<Texture>,
 ) -> Result<String, String> {
+    let mut block = vec![0; 8];
+    block[..2].copy_from_slice(&code.to_le_bytes());
+    solid(namespace, name, block, format, assets, generated)
+}
+
+fn solid(
+    namespace: &str,
+    name: String,
+    block: Vec<u8>,
+    format: i64,
+    assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>,
+) -> Result<String, String> {
     if generated.iter().any(|t| t.name.as_ref() == Some(&name)) {
         return Ok(name);
     }
@@ -68,8 +81,6 @@ fn solid_bc1(
     {
         return Err(format!("Generated finish texture conflicts with {name}"));
     }
-    let mut block = vec![0; 8];
-    block[..2].copy_from_slice(&code.to_le_bytes());
     generated.push(Texture {
         name: Some(name.clone()),
         width: 4,
@@ -84,6 +95,62 @@ fn solid_bc1(
         extras: Dict::new(),
     });
     Ok(name)
+}
+
+pub(crate) fn bind_factory_finish(
+    mat: &mut MaterialInstance, namespace: &str, assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>, paint: crate::preview_style::Paint, extras: &mut Dict,
+) -> Result<(), String> {
+    let [metal, rough] = paint.finish.response();
+    let pixel = [metal, rough, 255, 255];
+    let name = format!("rvc_paint_finish_{metal:02x}{rough:02x}");
+    let name = solid(namespace, name, pixel.repeat(16), 28, assets, generated)?;
+    let key = name_hash(&format!("{namespace}/{name}").to_lowercase());
+    mat.set_texture(SPEC, Some(&format!("{key:016X}")), "factory finish", Some(joaat(&name) as i64))?;
+    let slot = mat.schema.param(SPEC)?.slot.ok_or("Missing paint finish slot")? as usize;
+    mat.textures[slot].as_mut().ok_or("Missing paint finish")?.set("source_texture", name.as_str());
+    let mut details = Dict::new();
+    details.set("method", format!("estimated factory {:?}", paint.finish));
+    details.set("binding", name);
+    extras.set("finish", Value::Dict(details));
+    Ok(())
+}
+
+/// Bind the measured pair together. In particular the finish is already
+/// linear roughness, so it must bypass the ordinary V gloss inversion.
+pub(crate) fn bind_calibrated(
+    mat: &mut MaterialInstance,
+    plan: &mut MaterialPlan,
+    namespace: &str,
+    assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>,
+    swatch: super::trim::TrimSwatch,
+    extras: &mut Dict,
+) -> Result<(), String> {
+    let [r, g, b] = swatch.diffuse;
+    let mut details = Dict::new();
+    details.set("method", "calibrated flat trim");
+    for (param, role, pixel, format) in [
+        (mat.schema.param("DiffuseTex")?.hash as u32, "base", [r, g, b, 255], 29),
+        (SPEC, "finish", swatch.finish, 28),
+    ] {
+        let i = mat.schema.param(param)?.slot.ok_or("Missing calibrated trim slot")? as usize;
+        let name = format!("rvc_trim_{role}_{:08x}", u32::from_be_bytes(pixel));
+        let name = solid(namespace, name, pixel.repeat(16), format, assets, generated)?;
+        let key = name_hash(&format!("{namespace}/{name}").to_lowercase());
+        mat.set_texture(param, Some(&format!("{key:016X}")), "calibrated trim", Some(joaat(&name) as i64))?;
+        mat.textures[i].as_mut().ok_or("Missing trim binding")?.set("source_texture", name.as_str());
+        details.set(if param == SPEC { "binding" } else { "diffuse" }, name);
+    }
+    mat.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
+    let used = |n: &str| ["DiffuseTex", "SpecularTex", "BumpTex"].iter().any(|k| n.eq_ignore_ascii_case(k));
+    plan.unsupported.retain(|n| !used(n));
+    for a in &mut plan.actions {
+        if used(&a.source) { a.action = "finish".into(); }
+    }
+    plan.approximations.push(format!("Calibrated flat trim: sRGB {:?}, linear finish {:?}", swatch.diffuse, swatch.finish));
+    extras.set("finish", Value::Dict(details));
+    Ok(())
 }
 
 // TintOverride can leave a native white base visibly white. Put the same
@@ -221,7 +288,7 @@ pub(crate) fn bind_colour_texture(
     let (name, label) = match op {
         ColourOp::Overlay | ColourOp::OverlayPaint4 => (format!("rvc_layer_{:08x}", joaat(source)), "paint with livery"),
         ColourOp::Tint => (format!("rvc_tint_{:08x}_{:02x}{:02x}{:02x}", joaat(source), paint[0], paint[1], paint[2]), "palette trim"),
-        ColourOp::Panel => (format!("rvc_panel_{:08x}", joaat(source)), "picked paint"),
+        ColourOp::Panel => (format!("rvc_panel_{:08x}_{:02x}{:02x}{:02x}", joaat(source), paint[0], paint[1], paint[2]), "picked paint"),
     };
     let hash = joaat(&name) as i64;
     let key = name_hash(&format!("{namespace}/{name}").to_lowercase());

@@ -1,0 +1,226 @@
+diff --git a/src/app/cycles_standalone.cpp b/src/app/cycles_standalone.cpp
+index 8166ea0..1e91ad4 100644
+--- a/src/app/cycles_standalone.cpp
++++ b/src/app/cycles_standalone.cpp
+@@ -2,11 +2,14 @@
+  *
+  * SPDX-License-Identifier: Apache-2.0 */
+ 
++#include <algorithm>
+ #include <cstdio>
++#include <cstdlib>
+ 
+ #include "device/device.h"
+ #include "scene/camera.h"
+ #include "scene/integrator.h"
++#include "scene/object.h"
+ #include "scene/scene.h"
+ #include "session/buffers.h"
+ #include "session/session.h"
+@@ -19,8 +22,8 @@
+ #include "util/system.h"
+ #ifdef WITH_CYCLES_STANDALONE_GUI
+ #  include "util/time.h"
+-#  include "util/transform.h"
+ #endif
++#include "util/transform.h"
+ #include "util/unique_ptr.h"
+ #include "util/version.h"
+ 
+@@ -38,6 +41,11 @@
+ 
+ CCL_NAMESPACE_BEGIN
+ 
++struct GalleryView {
++  string camera;
++  float rotation;
++};
++
+ struct Options {
+   unique_ptr<Session> session;
+   Scene *scene;
+@@ -49,6 +57,8 @@ struct Options {
+   bool show_help, interactive, pause;
+   string output_filepath;
+   string output_pass;
++  string gallery_model;
++  vector<GalleryView> views;
+ } options;
+ 
+ static void session_print(const string &str)
+@@ -177,6 +187,70 @@ static void session_exit()
+   }
+ }
+ 
++static int render_gallery()
++{
++  if (!options.session_params.background || options.views.empty() || options.output_filepath.empty())
++  {
++    fprintf(stderr, "Gallery rendering requires --background, --view and --output\n");
++    return EXIT_FAILURE;
++  }
++
++  printf("DEVICE %s\n", Device::string_from_type(options.session_params.device.type).c_str());
++  fflush(stdout);
++  /* Share the render device with OIDN. Cycles selects the CPU if GPU denoising is unavailable. */
++  options.session_params.denoise_device = options.session_params.device;
++  Session session(options.session_params, options.scene_params);
++  Scene *scene = session.scene.get();
++
++  /* Load the studio first. Only its objects and lights move between views.
++   * Keep the original transforms so angles are absolute, independent of view order. */
++  struct StudioObject {
++    Object *object;
++    Transform transform;
++  };
++  vector<StudioObject> studio;
++  xml_read_file(scene, options.filepath.c_str());
++  for (Object *object : scene->objects) {
++    studio.push_back({object, object->get_tfm()});
++  }
++  xml_read_file(scene, options.gallery_model.c_str());
++  Pass *pass = scene->create_node<Pass>();
++  pass->set_name(ustring("combined"));
++  pass->set_type(PASS_COMBINED);
++
++  for (size_t i = 0; i < options.views.size(); i++) {
++    const GalleryView &view = options.views[i];
++    xml_read_file(scene, view.camera.c_str());
++    /* The XML reader defaults to a static BVH, which can bake the first view's
++     * object transforms into the vertices. Keep them editable for the next view. */
++    scene->params.bvh_type = BVH_TYPE_DYNAMIC;
++    scene->camera->compute_auto_viewplane();
++    const Transform rotation = transform_rotate(DEG2RADF(view.rotation), make_float3(0, 0, 1));
++    for (const StudioObject &entry : studio) {
++      entry.object->set_tfm(rotation * entry.transform);
++      entry.object->tag_update(scene);
++    }
++
++    const string filename = string_printf("%s-%d.png", options.output_filepath.c_str(), int(i));
++    session.set_output_driver(make_unique<OIIOOutputDriver>(
++        filename,
++        "combined",
++        [](const string &s) { fprintf(stderr, "%s\n", s.c_str()); },
++        OIIOOutputDriver::Output::TemporaryPNG));
++    session.reset(options.session_params, session_buffer_params());
++    session.start();
++    session.wait();
++    if (session.progress.get_error()) {
++      fprintf(stderr, "View %d: %s\n", int(i), session.progress.get_error_message().c_str());
++      return EXIT_FAILURE;
++    }
++    /* The output driver has closed the PNG. The parent can now decode it safely. */
++    printf("FRAME %d\n", int(i));
++    fflush(stdout);
++  }
++  return EXIT_SUCCESS;
++}
++
+ #ifdef WITH_CYCLES_STANDALONE_GUI
+ static void display_info(Progress &progress)
+ {
+@@ -411,9 +485,15 @@ static void options_parse(const int argc, const char **argv)
+ 
+   ap.usage("cycles [options] file.xml");
+   ap.arg("filename").hidden().action([&](auto argv) { options.filepath = argv[0]; });
+-  ap.arg("--device %s:DEVICE").help("Devices to use: " + device_names).action([&](auto argv) {
+-    parse_string(argv, &devicename);
+-  });
++  ap.arg("--device %s:DEVICE")
++      .help("Devices to use: " + device_names + ", AUTO")
++      .action([&](auto argv) { parse_string(argv, &devicename); });
++  ap.arg("--workshop-gallery %s:MODEL")
++      .help("Render one model against a rotating studio, using --output as a filename prefix")
++      .action([&](auto argv) { parse_string(argv, &options.gallery_model); });
++  ap.arg("--view %s:CAMERA %f:ROTATION")
++      .help("Append a camera XML file and studio rotation in degrees to the gallery")
++      .action([&](auto argv) { options.views.push_back({argv[1], float(atof(argv[2]))}); });
+ #ifdef WITH_OSL
+   ap.arg("--shadingsys %s:SHADINGSYSTEM")
+       .help("Shading system to use: svm, osl")
+@@ -499,6 +579,19 @@ static void options_parse(const int argc, const char **argv)
+   }
+ 
+   /* find matching device */
++  if (devicename == "AUTO") {
++    const vector<DeviceInfo> devices = Device::available_devices();
++    devicename = "CPU";
++    for (const char *backend : {"OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"}) {
++      if (std::any_of(devices.begin(), devices.end(), [&](const DeviceInfo &info) {
++            return info.meets_driver_requirement && Device::string_from_type(info.type) == backend;
++          }))
++      {
++        devicename = backend;
++        break;
++      }
++    }
++  }
+   const DeviceType device_type = Device::type_from_string(devicename.c_str());
+ 
+   bool device_available = false;
+@@ -555,6 +648,10 @@ int main(const int argc, const char **argv)
+   system_max_open_files_ensure();
+   options_parse(argc, argv);
+ 
++  if (!options.gallery_model.empty()) {
++    return render_gallery();
++  }
++
+ #ifdef WITH_CYCLES_STANDALONE_GUI
+   if (options.session_params.background) {
+ #endif
+diff --git a/src/app/oiio_output_driver.cpp b/src/app/oiio_output_driver.cpp
+index 9b3c06f..5e22513 100644
+--- a/src/app/oiio_output_driver.cpp
++++ b/src/app/oiio_output_driver.cpp
+@@ -17,8 +17,9 @@ CCL_NAMESPACE_BEGIN
+
+ OIIOOutputDriver::OIIOOutputDriver(const string_view filepath,
+                                    const string_view pass,
+-                                   LogFunction log)
+-    : filepath_(filepath), pass_(pass), log_(log)
++                                   LogFunction log,
++                                   Output output)
++    : filepath_(filepath), pass_(pass), log_(log), output_(output)
+ {
+ }
+
+@@ -42,7 +43,11 @@ void OIIOOutputDriver::write_render_tile(const Tile &tile)
+   const int width = tile.size.x;
+   const int height = tile.size.y;
+
+-  const ImageSpec spec(width, height, 4, TypeDesc::FLOAT);
++  ImageSpec spec(width, height, 4, TypeDesc::FLOAT);
++  if (output_ == Output::TemporaryPNG) {
++    /* Workshop reads these frames immediately and compresses the published previews. */
++    spec.attribute("png:compressionLevel", 0);
++  }
+   if (!image_output->open(filepath_, spec)) {
+     log_("Failed to create image file");
+     return;
+diff --git a/src/app/oiio_output_driver.h b/src/app/oiio_output_driver.h
+index 311b8d0..3bd2745 100644
+--- a/src/app/oiio_output_driver.h
++++ b/src/app/oiio_output_driver.h
+@@ -13,8 +13,12 @@ CCL_NAMESPACE_BEGIN
+ class OIIOOutputDriver : public OutputDriver {
+  public:
+   using LogFunction = std::function<void(const string &)>;
++  enum class Output { Final, TemporaryPNG };
+
+-  OIIOOutputDriver(const string_view filepath, const string_view pass, LogFunction log);
++  OIIOOutputDriver(const string_view filepath,
++                   const string_view pass,
++                   LogFunction log,
++                   Output output = Output::Final);
+   ~OIIOOutputDriver() override;
+
+   void write_render_tile(const Tile &tile) override;
+@@ -23,6 +27,7 @@ class OIIOOutputDriver : public OutputDriver {
+   string filepath_;
+   string pass_;
+   LogFunction log_;
++  Output output_;
+ };
+
+ CCL_NAMESPACE_END
