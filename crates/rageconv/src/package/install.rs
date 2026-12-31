@@ -10,6 +10,8 @@ pub(super) mod vehicle_limit;
 
 pub(super) type Fleet = BTreeMap<String, String>;
 const INSTALLED: &str = "rvr-installed.txt";
+/// Uninstalled packages, inside of the mods folder.
+const PARKED: &str = ".workshop/vehicles";
 
 // A parked package keeps its old directory creation time on reinstall. Publish
 // a fresh Unix millisecond timestamp with the package, preserving it on rebuild.
@@ -155,6 +157,63 @@ fn verify_roof_dictionary(data: &[u8], dict: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Whether a manifest line sets `key` to `value`.
+pub(super) fn option(ini: &str, key: &str, value: &str) -> bool {
+    ini.lines()
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| k.trim() == key && v.trim() == value)
+}
+/// Moving parts that registration connects to a controller in the game.
+pub(super) struct Controllers {
+    fixed: bool,
+    pub convertible: bool,
+    popup: bool,
+    door: bool,
+    pub hydraulics: bool,
+}
+impl Controllers {
+    /// `None` for vehicles that do not register as a car. Their controllers are never connected.
+    pub fn read(ini: &str, template: &str, layout: &Layout) -> Result<Option<Self>> {
+        if !(layout.group.starts_with("cars_")
+            || (option(ini, "manual_car", "true") && donors::CARS.contains_key(template)))
+        {
+            return Ok(None);
+        }
+        let own = Self {
+            fixed: option(ini, "roof", "fixed"),
+            convertible: has_convertible_roof(ini),
+            popup: popups::enabled(ini),
+            door: popups::door(ini),
+            hydraulics: option(ini, "hydraulics", "true"),
+        };
+        if own.popup && (!(own.fixed || option(ini, "roof", "open")) || own.convertible) {
+            return Err("Pop-up headlights need an unused roof controller".into());
+        }
+        if own.popup && own.door {
+            return Err("Conflicting headlight controllers".into());
+        }
+        Ok(Some(own))
+    }
+    /// The headlights use either the roof controller or a door.
+    pub fn popup_headlights(&self) -> bool {
+        self.popup || self.door
+    }
+}
+/// The handling file that a package adds to the shared catalog. A profile equal to its donor's adds nothing.
+pub(super) fn handling_profile(package: &Path, file: &str) -> Result<Option<(String, Value)>> {
+    let path = package.join(file);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path)?;
+    let sha = digest(&bytes);
+    if file == FLIGHT
+        && fs::read_to_string(package.join("rvr-native-handling.txt")).is_ok_and(|x| x.trim() == sha)
+    {
+        return Ok(None);
+    }
+    Ok(Some((sha, serde_json::from_slice(&bytes)?)))
+}
 fn has_convertible_roof(ini: &str) -> bool {
     ini.lines()
         .take_while(|l| l.trim() != "[files]")
@@ -252,17 +311,9 @@ fn generate(
             (GROUND, "ground", &mut ground),
             (FLIGHT, "profiles", &mut flights),
         ] {
-            if p.join(file).is_file() {
-                let bytes = fs::read(p.join(file))?;
-                let sha = digest(&bytes);
-                if file == FLIGHT
-                    && fs::read_to_string(p.join("rvr-native-handling.txt"))
-                        .is_ok_and(|x| x.trim() == sha)
-                {
-                    continue;
-                }
+            if let Some((sha, profile)) = handling_profile(p, file)? {
                 hashes[key][n] = json!(sha);
-                values.insert(n.clone(), serde_json::from_slice(&bytes)?);
+                values.insert(n.clone(), profile);
             }
         }
         // Only rebuilt packages opt into rekeying their configuration and
@@ -272,11 +323,7 @@ fn generate(
             .find_map(|line| line.strip_prefix("window_tracks = ")) {
             tracks.insert(n.clone(), serde_json::from_str(value)?);
         }
-        let option = |key: &str, value: &str| {
-            ini.lines()
-                .filter_map(|l| l.split_once('='))
-                .any(|(k, v)| k.trim() == key && v.trim() == value)
-        };
+        let option = |key: &str, value: &str| option(&ini, key, value);
         let private_family = option("family_handling", "private");
         if private_family {
             let ai = fs::read(p.join(format!("addon/{n}_handlinginfo.zmt")))?;
@@ -312,8 +359,8 @@ fn generate(
             report["records"][n]["family_handling"] = json!("flight");
         }
         // Mirrored entries require their paired layout and animation overrides.
-        let car = layouts[t].group.starts_with("cars_")
-            || (option("manual_car", "true") && donors::CARS.contains_key(t));
+        let controllers = Controllers::read(&ini, t, &layouts[t])?;
+        let car = controllers.is_some();
         let mut custom_layout = false;
         if option("aircraft_entries", "right_left") {
             let key = transport::register_layout(&mut d, n, t)?;
@@ -339,29 +386,20 @@ fn generate(
                 report["records"][n]["source_layout"] = json!({"name": layout, "applied": key});
             }
         }
-        if car {
+        if let Some(controllers) = controllers {
             report["records"][n]["clean_spawn"] = json!(true);
             clean_models.push(n.as_str());
-            let fixed = option("roof", "fixed");
-            let convertible = has_convertible_roof(&ini);
-            let popup = popups::enabled(&ini);
-            if popup && (!(fixed || option("roof", "open")) || convertible) {
-                return Err("Pop-up headlights need an unused roof controller".into());
-            }
+            let Controllers { fixed, convertible, popup, door, hydraulics } = controllers;
             d.set_car_flags(n, fixed || convertible)?;
             if convertible || popup {
                 let dictionary = format!("va_{n}");
                 d.set_convertible(n, &dictionary)?;
             }
-            let door = popups::door(&ini);
-            if popup && door {
-                return Err("Conflicting headlight controllers".into());
-            }
             if popup || door {
                 report["records"][n]["popup_headlights"] = json!(true);
                 popup_models.push((n.as_str(), door));
             }
-            if option("hydraulics", "true") {
+            if hydraulics {
                 report["records"][n]["hydraulics"] = json!(true);
                 hydraulics_models.push(n.as_str());
             }
@@ -563,7 +601,7 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
     Ok(fs::read_to_string(old.join("rvr-source.txt")).is_ok_and(|s| s == key))
 }
 
-fn stamp(src: &Path) -> Result<String> {
+pub(super) fn stamp(src: &Path) -> Result<String> {
     stamp_with(
         src,
         &tuning::load(src)?,
@@ -814,6 +852,96 @@ fn stage_paint(src: &Path, temp: &Path, paint: PaintChoice, moves: &mut Vec<(Pat
     Ok(())
 }
 
+/// Conversion that is ready to install, inside of a vehicle's cache folder.
+const READY: &str = "rust-ready";
+
+/// The template of a conversion that still matches its source and this Workshop.
+fn prepared(ready: &Path, key: &str, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<Option<String>> {
+    let current = fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
+        && built_with(ready).ok().flatten() == Some(workshop_version()?)
+        && current_rider(ready);
+    Ok(if current { verified(ready, name, layouts).ok() } else { None })
+}
+
+/// Whether the user changed anything about the imported car.
+fn customized(
+    src: &Path,
+    tune: &Settings,
+    design: Option<&plate::Plate>,
+    id: &Identifier,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
+    paint: PaintChoice,
+) -> bool {
+    !tune.is_empty()
+        || design.is_some()
+        || *id != Identifier::original(src)
+        || !selected_mods.is_empty()
+        || wheel_choice != wheels::Wheels::Own
+        || src.join(wheels::ADDON).is_file()
+        || paint != PaintChoice::Original
+}
+
+/// The same for the settings saved beside the import. They are only ever published together with a package.
+pub(super) fn saved_customization(src: &Path) -> Result<bool> {
+    Ok(customized(
+        src,
+        &tuning::load(src)?,
+        plate::load(&src.join(plate::FILE))?.as_ref(),
+        &Identifier::current(src)?,
+        &mods::load_selection(&src.join(mods::FILE))?,
+        wheels::choice(src)?,
+        saved_paint(src)?,
+    ))
+}
+
+fn imported_base(name: &str) -> Result<&str> {
+    let base = name
+        .strip_suffix("_gta5")
+        .ok_or("Expected imported model name")?;
+    if base.is_empty()
+        || base.len() > 128
+        || !base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Err("Invalid vehicle name".into());
+    }
+    Ok(base)
+}
+
+/// The package a vehicle uses in the game, or the one that installing it would publish without another conversion.
+/// Returns its folder and template.
+pub(super) fn current_package(
+    root: &Path,
+    library: &Path,
+    name: &str,
+    layouts: &BTreeMap<String, Layout>,
+) -> Result<Option<(PathBuf, String)>> {
+    let base = imported_base(name)?;
+    let src = library.join(base);
+    let active = root.join(name);
+    let saved = root.parent().and_then(Path::parent).ok_or("Missing mods folder")?.join(PARKED).join(name);
+    let parked = saved.try_exists()?;
+    if active.try_exists()? {
+        if parked {
+            return Err("Vehicle is both installed and parked".into());
+        }
+        let template = verified(&active, name, layouts)?;
+        return Ok(Some((active, template)));
+    }
+    if parked && reuse_package(&saved, &src, base, false)? {
+        let template = verified(&saved, name, layouts)?;
+        return Ok(Some((saved, template)));
+    }
+    let ready = library.parent().ok_or("Invalid library")?.join("prepared").join(name).join(READY);
+    if !has_source(&src, base) || !ready.try_exists()? {
+        return Ok(None);
+    }
+    plain(&src)?;
+    Ok(prepared(&ready, &stamp(&src)?, name, layouts)?.map(|template| (ready, template)))
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
@@ -842,17 +970,13 @@ fn prepare(
     let prior_paint = saved_paint(src)?;
     let colours = paint.unwrap_or(prior_paint);
     let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
-    let ready = cache.join("rust-ready");
-    if !force
-        && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
-        && built_with(&ready).ok().flatten() == Some(workshop_version()?)
-        && current_rider(&ready)
-        && verified(&ready, name, layouts).is_ok()
-    {
+    let ready = cache.join(READY);
+    if !force && prepared(&ready, &key, name, layouts)?.is_some() {
         return Ok(ready);
     }
     let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours)?;
+    let customized = customized(src, tune, active, id, selected_mods, active_wheels, colours);
+    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours, customized)?;
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
@@ -909,17 +1033,7 @@ pub fn change(
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
 ) -> Result<()> {
-    let base = name
-        .strip_suffix("_gta5")
-        .ok_or("Expected imported model name")?;
-    if base.is_empty()
-        || base.len() > 128
-        || !base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    {
-        return Err("Invalid vehicle name".into());
-    }
+    let base = imported_base(name)?;
     let src = library.join(base);
     let app = library.parent().ok_or("Invalid library")?;
     if action == "tuning" {
@@ -980,7 +1094,7 @@ pub fn change(
         && !root
             .parent()
             .and_then(Path::parent)
-            .is_some_and(|p| p.join(".workshop/vehicles").join(name).exists())
+            .is_some_and(|p| p.join(PARKED).join(name).exists())
     {
         plain(library)?;
         plain(&src)?;

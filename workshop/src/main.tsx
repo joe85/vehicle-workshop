@@ -17,6 +17,7 @@ import { Wheels } from "./Wheels"
 import { RebuildAll } from "./RebuildAll"
 import "./style.css"
 import { Gallery, PreviewImage } from "./Gallery"
+import { Features, useFeatures } from "./Features"
 import { displayAngle, receiveFrame, views, type Angle, type Frames } from "./previewFrames"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
@@ -400,6 +401,11 @@ function Workshop(){
   const installed=cars.filter(c=>c.installed)
   const [limitReason,setLimitReason]=useState<LimitReason>()
   const selected=cars.find(c=>c.name===selection)
+  // Counts the finished package changes of each vehicle.
+  const [packageRevisions,setPackageRevisions]=useState<Record<string,number>>({})
+  const features=useFeatures(selected&&data&&{name:selected.name,root:data.root,wheelWidthPct:readWheelWidthPct(),
+    imported:selected.imported_at+":"+(selected.source??""),
+    state:[selected.installed,selected.package,packageRevisions[selected.name]??0].join()})
   const [tuning,setTuning]=useState<"open"|"hidden"|false>(false)
   const [confirmRemoval,setConfirmRemoval]=useState(false)
   const deleteDialog=useRef<HTMLDialogElement>(null)
@@ -466,6 +472,7 @@ function Workshop(){
     const {donor,tune,...other}=change??{}
     const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
+    setPackageRevisions(prev=>({...prev,[name]:(prev[name]??0)+1}))
     if(action==="prepare")return
     // Queued installs can finish while a different vehicle is open.
     setVehicleWarnings(prev=>({...prev,[name]:warning??""}))
@@ -1166,10 +1173,12 @@ function Workshop(){
             height: selected.dimensions.metres[2].toFixed(2),
           })}
         </p>}
-        <h2 className="fileHeader">{selected.installed?t("vehicle.filesHeader.installed"):selected.package?t("vehicle.filesHeader.package"):t("vehicle.filesHeader.source")}</h2>
-        {selected.missing.length>0&&<p className="missing">{t("vehicle.missingList", { files: selected.missing.join(", ") })}</p>}
-        <code>{selected.folder}</code>
-        <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
+        <Features features={features}>
+          <h2 className="fileHeader">{selected.installed?t("vehicle.filesHeader.installed"):selected.package?t("vehicle.filesHeader.package"):t("vehicle.filesHeader.source")}</h2>
+          {selected.missing.length>0&&<p className="missing">{t("vehicle.missingList", { files: selected.missing.join(", ") })}</p>}
+          <code>{selected.folder}</code>
+          <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
+        </Features>
       </article>}
       {tuning&&<div hidden={!labOpen} className="labView">
         <TuneCar key={selected.name+":"+(editVersions[selected.name]??0)} name={selected.name} visible={labOpen} installed={selected.installed}

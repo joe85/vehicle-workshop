@@ -115,6 +115,23 @@ pub(super) fn preview(src: &Path, selected: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Whether the game can use the six engine and exhaust tracks of a recording.
+fn usable(data: &[u8]) -> bool {
+    pcm::bank(data, wavepack::MEMBER).is_some_and(|b| b.len() <= wavepack::CAPACITY)
+}
+
+/// Whether a package brings its own engine sound. The others keep the donor's.
+pub(super) fn custom(folder: &Path) -> Result<bool> {
+    let path = folder.join(SOURCE);
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    if !usable(&source(&path)?) {
+        return Err("Invalid engine source".into());
+    }
+    Ok(true)
+}
+
 pub fn prepare(src: &Path, folder: &Path) -> Result<()> {
     let Some((key, path)) = recording(src)? else {
         return Ok(());
@@ -126,7 +143,7 @@ pub fn prepare(src: &Path, folder: &Path) -> Result<()> {
         return Ok(());
     }
     let data = source(&path)?;
-    if !pcm::bank(&data, wavepack::MEMBER).is_some_and(|b| b.len() <= wavepack::CAPACITY) {
+    if !usable(&data) {
         println!("workshop:Unsupported engine bank {key}, retaining native defaults");
         return Ok(());
     }
@@ -354,8 +371,57 @@ pub fn stage(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Adds an engine recording to a package: silence in all six tracks.
+    pub(in crate::package) fn add_recording(folder: &Path) -> Result<()> {
+        Ok(fs::write(folder.join(SOURCE), silence())?)
+    }
+
+    fn silence() -> Vec<u8> {
+        const FRAMES: u32 = 8192;
+        let mut format = vec![0; 24];
+        put(&mut format, 0, FRAMES);
+        format[8..10].copy_from_slice(&32000u16.to_le_bytes());
+        let grains = pack([0, 20f32.to_bits(), 0, FRAMES / 2, 20f32.to_bits(), 0, 0.5f32.to_bits()]);
+        let tags = [(0xfau64, format), (0x55, vec![0; 2 * FRAMES as usize]), (0x5a, grains), (0xd9, vec![0; 4])];
+        let count = pcm::TRACKS.len();
+        let limit = 16 + 6 * count + 8 * tags.len() * count;
+        let mut bank = b"ADAT\x01\0\x01\xff".to_vec();
+        bank.extend(pack([count as u32, limit as u32]));
+        for i in 0..count {
+            bank.extend(((i * tags.len()) as u16).to_le_bytes());
+        }
+        for name in pcm::TRACKS {
+            bank.extend((j(name) & 0x1fff_ffff | (tags.len() as u32) << 29).to_le_bytes());
+        }
+        let first = bank.len();
+        bank.resize(limit, 0);
+        for i in 0..count {
+            for (k, (tag, data)) in tags.iter().enumerate() {
+                let value = tag << 56 | (data.len() as u64) << 28 | bank.len() as u64;
+                set(&mut bank, first + 8 * (i * tags.len() + k), value);
+                bank.extend(data);
+            }
+        }
+        bank
+    }
+
+    #[test]
+    fn only_a_usable_recording_is_a_custom_engine() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(!custom(root.path())?);
+        add_recording(root.path())?;
+        assert!(custom(root.path())?);
+        // Without all six tracks, the car keeps the donor's sound.
+        let mut bank = silence();
+        put(&mut bank, 28, 0);
+        assert!(!usable(&bank));
+        fs::write(root.path().join(SOURCE), bank)?;
+        assert!(custom(root.path()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn refuses_unowned_or_edited_files_and_unsafe_paths() -> Result<()> {
