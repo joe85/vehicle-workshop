@@ -330,6 +330,7 @@ fn select_from_body(
         "BOAT" => 9,
         _ => return Ok(("banshee".into(), id, Fit { windows: windows(), source_layout, hydraulics, roof, front: front()?, ..Fit::default() })),
     };
+    let bike = (kind == 7).then(|| rageconv::convert::rider::Bike::measure(&input.drawable)).flatten();
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
     let rear_lamps = names.iter().any(|n| rear_lamp(n));
@@ -451,6 +452,9 @@ fn select_from_body(
                 score += 0.8
             }
         }
+        if let Some(fit) = bike.and_then(|b| b.score(n, &source_layout)) {
+            score = fit;
+        }
         // Keep the proven tie-break. Preferring a separate-roof-free donor
         // selected a configuration that repeatedly trapped during spawn.
         let candidate = (layout_match, score, n == "banshee", n.clone());
@@ -463,6 +467,9 @@ fn select_from_body(
         None if kind == 0 && !tank => "banshee".into(),
         _ => return Err(format!("No compatible {ty} profile").into()),
     };
+    // A later same-type override in the installer would undo a geometry
+    // match when the source is using a borrowed animation layout.
+    let source_layout = if bike.is_some() { String::new() } else { source_layout };
     // Sample the most detailed source once, even when lower levels omit the headliner.
     let cabin = if layouts[&template].group.starts_with("cars_") {
         rageconv::skeleton::derive::cabin_light(&input.drawable, enclosed)
@@ -504,8 +511,8 @@ pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
         return Err("Wrong stock identity".into());
     }
     set(&mut cpu, d.key, h(name));
-    let doc = Doc::new(cpu, d.root, d.used)?;
-    identity::check(&doc, d, name)?;
+    let mut doc = Doc::new(cpu, d.root, d.used)?;
+    identity::finish(&mut doc, d, vi, t, name)?;
     Ok(doc.data)
 }
 pub(super) fn body_sources(source: &Path, base: &str) -> Result<Vec<String>> {
@@ -614,6 +621,10 @@ pub fn build(
     options.paint = paint;
     options.recover_physics = car;
     options.driver_seat = steering.and_then(|s| s.fit(&t));
+    if d.group == "motorbikes" {
+        let body = bodies.fragment(primary_body(source, base))?;
+        options.rider = rageconv::convert::rider::Contacts::measure(&body.drawable, &t);
+    }
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);
@@ -836,6 +847,9 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if d.group == "motorbikes" {
+        ini += &format!("{}\n", install::RIDER);
+    }
     if car && windows.0.iter().any(Option::is_some) {
         ini += &format!("window_tracks = {}\n", serde_json::to_string(&windows)?);
     }

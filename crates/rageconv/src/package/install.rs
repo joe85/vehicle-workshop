@@ -519,6 +519,17 @@ fn built_with(package: &Path) -> Result<Option<Version>> {
         .and_then(|(_, value)| Version::parse(value.trim()).ok()))
 }
 
+// A development build may have the same version as one that still emitted
+// bare motorcycle rigs. Only invalidate these when source files are available.
+pub(super) const RIDER: &str = "rider_bounds_version = 1";
+
+fn current_rider(path: &Path) -> bool {
+    fs::read_to_string(path.join("rvr-package.ini")).is_ok_and(|ini| {
+        !ini.lines().any(|line| line.trim() == "class = motorbikes")
+            || ini.lines().any(|line| line.trim() == RIDER)
+    })
+}
+
 fn has_source(src: &Path, base: &str) -> bool {
     src.join(format!("{base}.ytd")).is_file()
         && ["", "_hi", "_mid"]
@@ -544,7 +555,7 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
     if newer || !has_source(src, base) {
         return Ok(true);
     }
-    if previous.as_ref() != Some(&current) {
+    if previous.as_ref() != Some(&current) || !current_rider(old) {
         return Ok(false);
     }
     plain(src)?;
@@ -835,6 +846,7 @@ fn prepare(
     if !force
         && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
         && built_with(&ready).ok().flatten() == Some(workshop_version()?)
+        && current_rider(&ready)
         && verified(&ready, name, layouts).is_ok()
     {
         return Ok(ready);
@@ -1451,6 +1463,11 @@ mod tests {
         fs::write(&ini, format!("[package]\nworkshop_version = {version}\n"))?;
         assert!(reuse_package(old, &src, "demo", false)?);
         assert!(!reuse_package(old, &src, "demo", true)?);
+        let bike = format!("[package]\nworkshop_version = {version}\nclass = motorbikes\n");
+        fs::write(&ini, &bike)?;
+        assert!(!reuse_package(old, &src, "demo", false)?);
+        fs::write(&ini, format!("{bike}{RIDER}\n"))?;
+        assert!(reuse_package(old, &src, "demo", false)?);
         fs::write(src.join("demo_hi.yft"), "changed")?;
         assert!(!reuse_package(old, &src, "demo", false)?);
         fs::write(&ini, "[package]\nworkshop_version = 99.0.0\n")?;

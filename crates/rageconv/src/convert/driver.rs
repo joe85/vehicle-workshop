@@ -1,5 +1,5 @@
-//! Fit a plain driver marker to the visible rim. The steering joint can sit
-//! several centimetres in front of the rim on a deep-dish wheel.
+//! Measure the native grip cylinder and, independently, fit a plain driver
+//! marker. The steering joint can sit well in front of a deep-dish rim.
 use crate::ir::{ConversionReport, Drawable, Geometry};
 use crate::skeleton::derive::{local, m4_nd, worlds_any};
 use crate::skeleton::la::{self, M4};
@@ -76,6 +76,130 @@ fn rim_depth(points: &[[f64; 3]]) -> Option<f64> {
     depths.sort_unstable_by(f64::total_cmp);
     let depth = depths[n / 2];
     (depth.abs() <= 0.09 && depths[n * 9 / 10] - depths[n / 10] < 0.055).then_some(depth)
+}
+
+/// The wheel bounds are centred on the grip plane, which may be well
+/// behind the steering joint. Dimensions are in the wheel's bind frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rim {
+    pub depth: f32,
+    pub radius: f32,
+    pub half_width: f32,
+}
+
+impl Rim {
+    /// Only use the conventional, rigid car wheel that gained a native column.
+    pub(crate) fn measure(
+        d: &Drawable,
+        plan: &crate::skeleton::derive::DerivationPlan,
+    ) -> Option<Self> {
+        let (name, _, _) = plan.reparented.iter().find(|(name, _, parent)| {
+            name.eq_ignore_ascii_case("steeringwheel") && parent == "steeringcolumn"
+        })?;
+        let bones = &d.skeleton.as_ref()?.bones;
+        let wheel = bones.iter().position(|b| b.name == *name)?;
+        // Use the same inverse bind as the skin, including authored offsets.
+        let inverse = match &bones[wheel].inverse_bind {
+            Some(bind) if bind.size() == 16 => crate::skeleton::vi_skeleton::m4_of_nd(bind),
+            Some(_) => return None,
+            None => la::try_inv4(&worlds_any(bones).ok()?[wheel]).ok()?,
+        };
+        let mut points = Vec::new();
+        for m in &d.lods.iter().flatten().next()?.models {
+            // Mirror bind_rigid_steering. Model-only positions are already local.
+            let rigid = !m.skinned
+                && m.bone_index == wheel as i64
+                && m.geometries.iter().all(|g| {
+                    g.vertices.blend_indices.is_none() && g.vertices.blend_weights.is_none()
+                });
+            for g in &m.geometries {
+                let positions = &g.vertices.positions;
+                let vertex = |i: usize| [0, 1, 2].map(|r| positions.get_f64(3 * i + r));
+                if rigid {
+                    points.extend((0..positions.size() / 3).map(vertex));
+                    continue;
+                }
+                let Some(weights) = &g.vertices.blend_weights else {
+                    continue;
+                };
+                let stride = weights.shape.get(1).copied().unwrap_or(1);
+                for i in weighted_vertices(g, wheel) {
+                    if stride == 0
+                        || (i + 1) * stride > weights.size()
+                        || (0..stride)
+                            .filter(|j| weights.get_int(i * stride + j) > 0)
+                            .count()
+                            != 1
+                    {
+                        return None;
+                    }
+                    let p = vertex(i);
+                    let local = [0, 1, 2]
+                        .map(|r| inverse[r][3] + (0..3).map(|c| inverse[r][c] * p[c]).sum::<f64>());
+                    points.push(local);
+                }
+            }
+        }
+        Self::fit(&points)
+    }
+
+    fn fit(points: &[[f64; 3]]) -> Option<Self> {
+        if points.len() < 64 || !points.iter().flatten().all(|x| x.is_finite()) {
+            return None;
+        }
+        // Give every part of the rim equal influence, even on a dense hub,
+        // a wheel with a flattened bottom or a heavily tessellated logo.
+        const N: usize = 12;
+        let mut sectors: [Vec<(f64, f64)>; N] = std::array::from_fn(|_| vec![]);
+        for &[x, y, z] in points {
+            let angle = (z.atan2(x) / std::f64::consts::TAU + 1.).fract();
+            sectors[(angle * N as f64) as usize % N].push((x.hypot(z), y));
+        }
+        let mut radii = [0.; N];
+        let mut depths = [0.; N];
+        let mut widths = [0.; N];
+        for (i, sector) in sectors.iter_mut().enumerate() {
+            sector.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let outer = sector.get(sector.len() * 99 / 100)?.0;
+            if !(0.12..=0.26).contains(&outer) {
+                return None;
+            }
+            let mut ys: Vec<_> = sector
+                .iter()
+                .filter(|(r, _)| *r >= outer * 0.84)
+                .map(|p| p.1)
+                .collect();
+            let n = ys.len();
+            if n < 4 {
+                return None;
+            }
+            ys.sort_unstable_by(f64::total_cmp);
+            let (near, far) = (ys[n / 20], ys[n - 1 - n / 20]);
+            radii[i] = outer;
+            depths[i] = (near + far) * 0.5;
+            widths[i] = (far - near) * 0.5;
+        }
+        let median = |mut v: [f64; N]| {
+            v.sort_unstable_by(f64::total_cmp);
+            (v[N / 2 - 1] + v[N / 2]) * 0.5
+        };
+        let radius = median(radii);
+        let depth = median(depths);
+        let half = median(widths);
+        if !(0.14..=0.24).contains(&radius)
+            || depth.abs() >= radius
+            || !(0.006..=0.032).contains(&half)
+            || radii.iter().any(|r| (r - radius).abs() > 0.2 * radius)
+            || depths.iter().any(|y| (y - depth).abs() > 0.025)
+        {
+            return None;
+        }
+        Some(Self {
+            depth: depth as f32,
+            radius: radius as f32,
+            half_width: half as f32,
+        })
+    }
 }
 
 impl Steering {
@@ -235,6 +359,63 @@ mod tests {
             })],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn grip_plane_uses_the_full_rim_in_shaft_space() {
+        let mut d = cabin(-0.1);
+        let w = worlds_any(&d.skeleton.as_ref().unwrap().bones).unwrap()[2];
+        let g = &mut d.lods[0].as_mut().unwrap().models[0].geometries[0];
+        let mut points = vec![];
+        for i in 0..96 {
+            let (z, x) = (std::f64::consts::TAU * (i as f64 + 0.5) / 48.).sin_cos();
+            let y = if i < 48 { -0.135 } else { -0.105 };
+            points.extend(
+                w[..3]
+                    .iter()
+                    .map(|r| (r[3] + 0.18 * (x * r[0] + z * r[2]) + y * r[1]) as f32),
+            );
+        }
+        g.vertices.positions = NdArray::from_f32(vec![96, 3], &points);
+        let mut plan = crate::skeleton::derive::DerivationPlan::default();
+        assert!(Rim::measure(&d, &plan).is_none());
+        plan.reparented.push((
+            "steeringwheel".into(),
+            "chassis".into(),
+            "steeringcolumn".into(),
+        ));
+        let rim = Rim::measure(&d, &plan).unwrap();
+        assert!((rim.depth + 0.12).abs() < 1e-6);
+        assert!((rim.radius - 0.18).abs() < 1e-6);
+        assert!((rim.half_width - 0.015).abs() < 1e-6);
+        let mut rigid = d.clone();
+        let m = &mut rigid.lods[0].as_mut().unwrap().models[0];
+        m.skinned = false;
+        m.bone_index = 2;
+        let v = &mut m.geometries[0].vertices;
+        v.blend_weights = None;
+        v.blend_indices = None;
+        let inv = la::try_inv4(&w).unwrap();
+        for p in points.chunks_exact_mut(3) {
+            let src = [p[0], p[1], p[2]];
+            for r in 0..3 {
+                p[r] = (inv[r][3] + (0..3).map(|c| inv[r][c] * src[c] as f64).sum::<f64>()) as f32;
+            }
+        }
+        v.positions = NdArray::from_f32(vec![96, 3], &points);
+        let local = Rim::measure(&rigid, &plan).unwrap();
+        assert!((local.depth - rim.depth).abs() < 1e-6);
+        assert!((local.radius - rim.radius).abs() < 1e-6);
+        let mut offset = inv;
+        offset[1][3] += 0.04;
+        d.skeleton.as_mut().unwrap().bones[2].inverse_bind = Some(m4_nd(&offset));
+        assert!((Rim::measure(&d, &plan).unwrap().depth + 0.08).abs() < 1e-6);
+        let g = &mut d.lods[0].as_mut().unwrap().models[0].geometries[0];
+        g.vertices.blend_indices = Some(NdArray::from_u8(vec![96, 2], &[1, 2].repeat(96)));
+        g.vertices.blend_weights = Some(NdArray::from_u8(vec![96, 2], &[254, 1].repeat(96)));
+        assert!(Rim::measure(&d, &plan).is_none());
+        assert!(Rim::fit(&[[0.18, 0., 0.]; 100]).is_none());
+        assert!(Rim::fit(&[[f64::NAN, 0., 0.]; 100]).is_none());
     }
 
     #[test]

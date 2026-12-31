@@ -21,7 +21,7 @@ pub const STEERED: [&str; 2] = ["lf", "rf"];
 
 pub fn role_flags(role: &str) -> i64 {
     match role {
-        "wheel_turn" | "caliper" | "brakedisc" | "plate" | "lamp" | "panel_marker" => 0x0007,
+        "wheel_turn" | "caliper" | "brakedisc" | "plate" | "lamp" | "panel_marker" | "steeringcolumn" => 0x0007,
         "drive" | "window_mover" | "wiper_mover" => 0x0077,
         "wiper" => 0x0007,
         "door_droop" => 0x000f,
@@ -1583,6 +1583,14 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
                             let hbi = hb.unwrap();
                             plan.reparented.push((bones[hbi].name.clone(), bones[fi].name.clone(), turn.clone()));
                             plan.reparented.push((bones[fi].name.clone(), fork_parent, bones[hbi].name.clone()));
+                        } else if let Some(hi) = hb.filter(|&hi| {
+                            hi != top && bones[hi].parent == bones[fi].parent
+                        }) {
+                            // V also exports the bars and upper fork as siblings.
+                            // Both must turn around the steering head. Reparenting
+                            // uses their bind worlds, preserving the authored rake.
+                            plan.reparented.push((bones[hi].name.clone(), fork_parent.clone(), turn.clone()));
+                            plan.reparented.push((bones[fi].name.clone(), fork_parent, bones[hi].name.clone()));
                         } else {
                             plan.reparented.push((bones[top].name.clone(), fork_parent, turn.clone()));
                         }
@@ -1640,6 +1648,23 @@ fn plan_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
             vec![hub_src.clone()], "VN relation (native 12/12); SI general", hub_note.clone());
     }
     if mode == "native" {
+        // Native cars carry the tilt above steeringwheel. Use the source
+        // wheel frame for the column, without guessing a reach or rake offset.
+        // Only adapt a unique, rigid leaf on a car with both front wheels.
+        if let (Some(w), Some(root)) = (lookup(&idx, "steeringwheel"), lookup(&idx, "chassis")) {
+            let wheel = &bones[w];
+            if wheel.parent == root as i64 && wheel.flags & 8 == 0
+                && lookup(&idx, "wheel_lf").is_some() && lookup(&idx, "wheel_rf").is_some()
+                && !bones.iter().enumerate().any(|(i, b)| b.parent == w as i64
+                    || (i != w && b.name.eq_ignore_ascii_case("steeringwheel")))
+                && wheel.scl().iter().all(|&s| la::isclose(s, 1.0, 1e-6))
+                && add(&mut plan, "steeringcolumn", &bones[root].name, worlds[w], "steeringcolumn",
+                    "source steering wheel pivot and shaft orientation", vec![wheel.name.clone()],
+                    "native wheel parent, source bind frame", vec![])
+            {
+                plan.reparented.push((wheel.name.clone(), bones[root].name.clone(), "steeringcolumn".into()));
+            }
+        }
         for corner in CORNERS {
             let window = format!("window_{corner}");
             let side = if corner.starts_with('l') { "dside" } else { "pside" };
@@ -2392,14 +2417,14 @@ mod axle_tests {
             scale: NdArray::from_f32(vec![3], &[1.; 3]),
             ..Default::default()
         };
-        for bars_first in [false, true] {
+        for (bars_first, child_parent) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
             let (top, child, fork) = if bars_first {
                 ("handlebars", "forks_u", 2)
             } else {
                 ("forks_u", "handlebars", 1)
             };
             let rig = Skeleton { bones: vec![
-                bone("chassis", -1, 0.), bone(top, 0, 0.8), bone(child, 1, 0.1),
+                bone("chassis", -1, 0.), bone(top, 0, 0.8), bone(child, child_parent, 0.1),
                 bone("forks_l", fork, -0.3), bone("wheel_lf", 3, -0.4),
                 bone("wheel_lr", 0, 0.1),
             ], ..Default::default() };

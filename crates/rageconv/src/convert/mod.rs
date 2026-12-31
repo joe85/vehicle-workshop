@@ -19,6 +19,7 @@ pub mod mods;
 pub mod pipeline;
 pub mod plates;
 pub mod popup;
+pub mod rider;
 pub mod shell;
 pub mod signals;
 mod squares;

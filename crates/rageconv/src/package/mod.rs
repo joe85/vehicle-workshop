@@ -49,7 +49,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MASTER: &str = "lights_and_vehicleinfo.zmt";
 const REPORT: &str = "rvr-generated.txt";
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct Layout {
     #[serde(skip)]
     manual_only: bool,
@@ -64,7 +64,33 @@ struct Layout {
     structs: Vec<Schema>,
 }
 fn layouts() -> BTreeMap<String, Layout> {
-    serde_json::from_str(include_str!("registry.json")).unwrap()
+    let mut all: BTreeMap<String, Layout> = serde_json::from_str(include_str!("registry.json")).unwrap();
+    // These entries share the Double's class registry, schema and relocation
+    // graph. Each vehicle owns a different slice of every block in that file.
+    #[derive(serde::Deserialize)]
+    struct Motorcycle {
+        root: usize,
+        used: usize,
+        key: usize,
+        offsets: [usize; 13],
+        parts: usize,
+    }
+    let bikes: BTreeMap<String, Motorcycle> =
+        serde_json::from_str(include_str!("motorbikes.json")).unwrap();
+    for (name, bike) in bikes {
+        let mut d = all["double"].clone();
+        d.root = bike.root;
+        d.used = bike.used;
+        d.key = bike.key;
+        d.identity = format!("native/metadata/hash_{:016x}.zmt", h(&format!("{name}/vehicleinfostr")));
+        assert_eq!(d.blocks.len(), bike.offsets.len());
+        for (block, offset) in d.blocks.iter_mut().zip(bike.offsets) {
+            block.1 = offset;
+        }
+        d.blocks[10].2 = bike.parts;
+        assert!(all.insert(name, d).is_none());
+    }
+    all
 }
 fn digest(b: &[u8]) -> String {
     Sha256::digest(b)
@@ -279,7 +305,22 @@ mod tests {
             let own = vehicle::identity(&vi, l, t, name)?;
             let changed = (0..stock.len()).filter(|&i| stock[i] != own[i]);
             assert_eq!(stock.len(), own.len(), "{t}");
-            assert!(changed.into_iter().all(|i| (l.key..l.key + 8).contains(&i)), "{t}");
+            if matches!(t.as_str(), "sanchez" | "ragno" | "avarus" | "enduro") {
+                let before = Doc::new(stock.clone(), l.root, l.used)?;
+                let after = Doc::new(own.clone(), l.root, l.used)?;
+                let list = |d: &Doc| d.array(&d.blocks[l.root].1, 40, 8).to_vec();
+                let mut expected = list(&before);
+                let second = expected.chunks_exact(8).position(|ptr| {
+                    let (i, at) = loc(q(ptr, 0));
+                    let (tag, bytes) = &before.blocks[i];
+                    *tag == 0xf14244fd && q(bytes, at + 8) != h(t)
+                }).unwrap();
+                expected.drain(second * 8..second * 8 + 8);
+                assert_eq!(list(&after), expected);
+                assert_eq!(q(&own, l.key), h(name));
+            } else {
+                assert!(changed.into_iter().all(|i| (l.key..l.key + 8).contains(&i)), "{t}");
+            }
             assert!(published(&Doc::new(own, l.root, l.used)?, l.root).is_empty(), "{t}");
         }
         let layout = &layouts()["banshee"];

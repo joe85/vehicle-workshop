@@ -396,6 +396,7 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub rider: Option<super::rider::Contacts>,
     pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
@@ -651,6 +652,7 @@ impl LevelOutput for Built {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub rider: Option<super::rider::Contacts>,
     pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
@@ -696,6 +698,7 @@ impl Default for ConvertOptions {
     fn default() -> Self {
         ConvertOptions {
             driver_seat: None,
+            rider: None,
             paint: Default::default(),
             group_draw_buckets: false,
             recover_physics: false,
@@ -1264,6 +1267,7 @@ fn convert_level<R: LevelOutput>(
     let mut popts = crate::gta6::from_v::PrepareOptions {
         plate: o.plate.clone(),
         motorcycle: bike,
+        rider: o.rider,
         matte_trim: local.matte,
         front_entries: if o.derived_bones == "native" && !boat && !aircraft {
             crate::convert::entry::front_entries(folder, &model)
@@ -1885,6 +1889,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
 fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> ConvertOptions {
     ConvertOptions {
         driver_seat: a.driver_seat,
+        rider: a.rider,
         popup_door: a.popup_door,
         popup_pods: a.popup_pods.clone(),
         group_draw_buckets: a.group_draw_buckets,

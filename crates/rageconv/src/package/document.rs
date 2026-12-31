@@ -264,6 +264,25 @@ impl Doc {
         self.root(&d.refs.map(|i| (base + i) as u64));
         Ok(())
     }
+    // For edits of existing private records where even page padding must
+    // remain unchanged. The table and block sizes are those read by new().
+    pub(super) fn write_fixed_blocks(&mut self, indices: &[usize]) -> Result<()> {
+        let table = (q(&self.data, 56) - BASE) as usize;
+        for &i in indices {
+            if i == 0 || i > u16at(&self.data, 76) {
+                return Err("Unknown private block".into());
+            }
+            let row = table + 16 * (i - 1);
+            let (tag, bytes) = &self.blocks[i];
+            if *tag != u(&self.data, row) || bytes.len() != u(&self.data, row + 4) as usize {
+                return Err("Resized private block".into());
+            }
+            let at = (q(&self.data, row + 8) - BASE) as usize;
+            self.data[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+
     // Relocate only resized blocks. The root and block numbers remain stable.
     pub fn flush(&mut self) {
         // Release the registration scratch space before growing the serialized image.
