@@ -1,6 +1,6 @@
 {
   "productName": "Vehicle Workshop",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "identifier": "local.rageconv.workshop",
   "build": {
     "beforeDevCommand": "npm run dev",
