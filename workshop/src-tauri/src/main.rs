@@ -408,6 +408,20 @@ async fn car_paint(app: tauri::AppHandle, name: String) -> Result<serde_json::Va
 }
 
 #[tauri::command]
+async fn car_features(app: tauri::AppHandle, name: String, root: PathBuf, wheel_width_pct: u32) -> Result<Vec<String>> {
+    let dir = data(&app)?;
+    if !safe(&name) || root != vehicles_root(&dir) {
+        return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = converter::features(&root, &dir, &name);
+        cmd.env("RAGECONV_WHEEL_WIDTH_PCT", wheel_width_pct.to_string())
+            .env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -939,6 +953,7 @@ fn main() {
             engine_clip,
             car_plate,
             car_plate_support,
+            car_features,
             change_package,
             wheels::wheel_library,
             wheels::wheel_picture,

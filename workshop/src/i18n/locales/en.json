@@ -115,6 +115,20 @@
       "package": "Saved package",
       "source": "Source files"
     },
+    "featuresHeader": "Features",
+    "features": {
+      "convertible": "Convertible",
+      "hydraulics": "Hydraulics",
+      "rockets": "Rockets",
+      "vtol": "VTOL",
+      "popup_headlights": "Pop-up headlights",
+      "minigun": "Minigun",
+      "cold_gas_thrusters": "Cold-gas thrusters",
+      "time_travel": "Time Travel",
+      "tuned": "Tuned",
+      "custom_wheels": "Custom Wheels",
+      "laser": "Laser"
+    },
     "missingList": "Missing {{files}}",
     "dismissInstallNotice": "Dismiss installation notice",
     "installConfirmError": "Workshop couldn't confirm the installation. Refresh Installed vehicles.",

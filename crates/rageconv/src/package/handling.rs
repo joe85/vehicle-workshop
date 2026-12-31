@@ -92,6 +92,11 @@ pub(super) fn create(
     Ok(Some(loose(3, raw, &[])))
 }
 
+/// Only a vehicle with thrust in both modes can switch between them.
+pub(super) fn both_flight_modes(modes: &Value) -> bool {
+    [NORMAL, VERTICAL].iter().all(|k| modes[k]["fThrust"].is_array())
+}
+
 pub(super) fn flight(source: &Path, folder: &Path, id: &str) -> Result<()> {
     if id.is_empty() || !source.join("handling.meta").is_file() {
         return Ok(());
@@ -139,10 +144,7 @@ pub(super) fn flight(source: &Path, folder: &Path, id: &str) -> Result<()> {
             }
         }
     }
-    if [NORMAL, VERTICAL]
-        .iter()
-        .all(|k| modes[k]["fThrust"].is_array())
-    {
+    if both_flight_modes(&modes) {
         fs::write(folder.join(FLIGHT), serde_json::to_vec(&modes)?)?
     }
     Ok(())

@@ -115,6 +115,20 @@
       "package": "已保存的资源包",
       "source": "源文件"
     },
+    "featuresHeader": "功能",
+    "features": {
+      "convertible": "敞篷",
+      "hydraulics": "液压悬挂",
+      "rockets": "火箭弹",
+      "vtol": "垂直起降",
+      "popup_headlights": "弹出式大灯",
+      "minigun": "迷你机枪",
+      "cold_gas_thrusters": "冷气推进器",
+      "time_travel": "时间旅行",
+      "tuned": "已改装",
+      "custom_wheels": "自定义车轮",
+      "laser": "激光"
+    },
     "missingList": "缺少 {{files}}",
     "dismissInstallNotice": "关闭安装提示",
     "installConfirmError": "Workshop 无法确认安装状态，请刷新“已安装载具”。",

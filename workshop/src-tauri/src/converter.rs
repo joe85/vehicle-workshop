@@ -60,20 +60,31 @@ pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: O
             .and_then(|saved| saved.donor)
     };
     super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"))?;
-    let mut cmd = Command::new(binary());
-    cmd.env_remove("RAGECONV_AUDIO_ARCHIVE");
-    if audio_available(dir) {
-        cmd.env("RAGECONV_AUDIO_ARCHIVE", game.join("audio.rpf"));
-    }
-    cmd.current_dir(project())
-        .env("RAGECONV_ROOT", project())
-        .arg("workshop")
-        .arg(root)
+    let mut cmd = package_command(dir, Some(&game));
+    cmd.arg(root)
         .arg(dir.join("imports"))
         .arg(name)
         .arg(action)
         .arg(vi);
     Ok(cmd)
+}
+
+/// The converter compares saved packages with these settings, so every command that reads or builds one needs them.
+fn package_command(dir: &Path, game: Option<&Path>) -> Command {
+    let mut cmd = Command::new(binary());
+    cmd.env_remove("RAGECONV_AUDIO_ARCHIVE");
+    if let Some(game) = game.filter(|_| audio_available(dir)) {
+        cmd.env("RAGECONV_AUDIO_ARCHIVE", game.join("audio.rpf"));
+    }
+    cmd.current_dir(project()).env("RAGECONV_ROOT", project()).arg("workshop");
+    cmd
+}
+
+/// Lists what a vehicle can do in the game, from the package that is installed or would be installed next.
+pub(super) fn features(root: &Path, dir: &Path, name: &str) -> Command {
+    let mut cmd = package_command(dir, super::references::game(dir).as_deref());
+    cmd.arg("features").arg(root).arg(dir.join("imports")).arg(name);
+    cmd
 }
 
 pub(super) fn source(library: &Path, name: &str) -> Result<PathBuf> {

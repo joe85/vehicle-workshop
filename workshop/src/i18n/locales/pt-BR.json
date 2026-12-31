@@ -115,6 +115,20 @@
       "package": "Pacote salvo",
       "source": "Arquivos de origem"
     },
+    "featuresHeader": "Recursos",
+    "features": {
+      "convertible": "Conversível",
+      "hydraulics": "Hidráulica",
+      "rockets": "Foguetes",
+      "vtol": "VTOL",
+      "popup_headlights": "Faróis escamoteáveis",
+      "minigun": "Minigun",
+      "cold_gas_thrusters": "Propulsores de gás frio",
+      "time_travel": "Viagem no tempo",
+      "tuned": "Modificado",
+      "custom_wheels": "Rodas personalizadas",
+      "laser": "Laser"
+    },
     "missingList": "Faltam {{files}}",
     "dismissInstallNotice": "Dispensar aviso de instalação",
     "installConfirmError": "O Workshop não conseguiu confirmar a instalação. Atualize a lista de veículos instalados.",

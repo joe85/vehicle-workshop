@@ -15,6 +15,7 @@ mod vehicle_scripts;
 use vehicle_scripts::popups;
 use vehicle_scripts::hydraulics as hydraulics_script;
 mod install;
+mod features;
 pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
@@ -109,6 +110,12 @@ pub fn run(args: &[String]) -> Result<()> {
             if let Some(warning) = arrivals::sync(Path::new(root), Path::new(archive), vehicle)? {
                 println!("{warning}");
             }
+            return Ok(());
+        }
+    }
+    if let [action, root, library, name] = args {
+        if action == "features" {
+            println!("{}", json!(features::find(Path::new(root), Path::new(library), name, &donors::all())?));
             return Ok(());
         }
     }

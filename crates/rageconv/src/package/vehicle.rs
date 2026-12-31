@@ -550,6 +550,7 @@ pub fn build(
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
+    customized: bool,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -630,14 +631,16 @@ pub fn build(
     }
     let marine = d.group.starts_with("boats_");
     let own_wheels = wheels::CUSTOM_WHEELS
-        && wheel_choice == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
+    // Only the conversion tells whether a car has usable wheels, so it also runs while the donor's are selected.
     let assembly = own_wheels
         .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies))
         .flatten();
+    let custom_wheels = assembly.is_some();
+    let assembly = assembly.filter(|_| wheel_choice == wheels::Wheels::Own);
     if let Some(own) = &assembly {
         options.brake_inset = own.brake_inset;
     }
@@ -857,6 +860,7 @@ pub fn build(
         ini += &format!("source_layout = {source_layout}\n");
     }
     if settings.donor.is_some() { ini.push_str("manual_car = true\n"); }
+    ini += &format!("customized = {customized}\ncustom_wheels = {custom_wheels}\n");
     if right_hand_drive && car {
         ini.push_str("front_entries = right_left\n");
     }
@@ -900,11 +904,17 @@ pub fn build(
     }
     Ok(folder)
 }
-pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
+/// The Lazer's own weapon parts, which converted helicopters fire.
+const LAZER_GUN: u32 = 0x4608d68e; // lazer_gun_turret
+pub(super) const LAZER_MISSILES: u32 = 0x65c972f0; // lazer_missiles
+const VALKYRIE_GUN: u32 = 0xfad8802a; // valkyrie_front_gun_turret
+
+/// The stock weapon parts that registration adds to this body, after checking its sockets.
+pub(super) fn armament(folder: &Path, name: &str, t: &str) -> Result<Option<[u32; 2]>> {
     let pilot = folder.join("rvr-pilot.txt");
     let tank = t == "rhino";
     if !tank && !(t == "maverick" && pilot.is_file()) {
-        return Ok(false);
+        return Ok(None);
     }
     let turret = !tank && read_json(&pilot)?.get("turret_1barrel").is_some();
     for s in ["", "_mid", "_hi"] {
@@ -927,7 +937,7 @@ pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
             .iter()
             .all(|(k, p)| valid(k, p))
             {
-                return Ok(false);
+                return Ok(None);
             }
         } else if ![
             "seat_dside_f",
@@ -947,10 +957,15 @@ pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
             return Err("Incompatible pilot sockets".into());
         }
     }
-    let features = if tank {
+    Ok(Some(if tank {
         [0x07b78e78, 0x077579bc]
     } else {
-        [if turret { 0xfad8802a } else { 0x4608d68e }, 0x65c972f0]
+        [if turret { VALKYRIE_GUN } else { LAZER_GUN }, LAZER_MISSILES]
+    }))
+}
+pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
+    let Some(features) = armament(folder, name, t)? else {
+        return Ok(false);
     };
     let component = d
         .rows(0x77f2b89e, 48)
