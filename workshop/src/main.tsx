@@ -16,7 +16,8 @@ import { About } from "./About"
 import { Wheels } from "./Wheels"
 import { RebuildAll } from "./RebuildAll"
 import "./style.css"
-import { Gallery, views, type Angle } from "./Gallery"
+import { Gallery, PreviewImage } from "./Gallery"
+import { displayAngle, receiveFrame, views, type Angle, type Frames } from "./previewFrames"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
@@ -503,6 +504,7 @@ function Workshop(){
   const previewQueue=useRef(Promise.resolve())
   const pending=useRef(new Map<string,Promise<void>>())
   const [rendering,setRendering]=useState("")
+  const [liveFrames,setLiveFrames]=useState<Frames>({})
   const [previewErrors,setPreviewErrors]=useState<Record<string,string>>({})
   const matches=(c:Vehicle,text:string)=>(title(c)+" "+c.name).toLowerCase().includes(text.trim().toLowerCase())
   const scanRevision=useRef(0)
@@ -526,7 +528,10 @@ function Workshop(){
       revision=new PreviewRevision()
       revisions.current.set(name,revision)
     }
-    if(changed)revision.invalidate()
+    if(changed){
+      revision.invalidate()
+      if(activePreview.current===name)setLiveFrames({})
+    }
     if(pending.current.has(name))return
     setPreviewErrors(prev=>({...prev,[name]:""}))
     const task:Promise<void>=previewQueue.current.then(async()=>{
@@ -536,18 +541,27 @@ function Workshop(){
       syncQueue()
       setRendering(name)
       try{
-        await revision.render(async()=>{
+        await revision.render(async isCurrent=>{
           if(cancelling.current===name+"_gta5")throw new Error("Cancelled")
-          await invoke("render_preview",{name,renderer:readRenderer()})
+          setLiveFrames({})
+          const frames=new Channel<ArrayBuffer>()
+          frames.onmessage=bytes=>{
+            if(isCurrent()&&cancelling.current!==name+"_gta5")setLiveFrames(prev=>receiveFrame(prev,bytes))
+          }
+          try{
+            await invoke("render_preview",{name,renderer:readRenderer(),frames})
+          }finally{frames.onmessage=()=>{}}
         },async()=>{await refresh()})
-        setGalleryKeys(prev=>({...prev,[name]:(prev[name]??0)+1}))
       }catch(e){
+        // Discard partial views and reopen the last successfully saved gallery.
+        setGalleryKeys(prev=>({...prev,[name]:(prev[name]??0)+1}))
         if(cancelling.current!==name+"_gta5")setPreviewErrors(prev=>({...prev,[name]:String(e)}))
       }finally{
         pending.current.delete(name)
         activePreview.current=null
         syncQueue()
         setRendering("")
+        setLiveFrames({})
       }
     })
     previewQueue.current=task
@@ -851,7 +865,9 @@ function Workshop(){
     </section>
   }
   function thumbnail(c:Vehicle){
-    if(c.image&&(!c.source||!pending.current.has(c.source)))return <img src={c.image} alt=""/>
+    const current=rendering===c.source&&displayAngle(liveFrames,angle)
+    if(current)return <PreviewImage frame={liveFrames[current]!} alt=""/>
+    if(c.image)return <img src={c.image} alt=""/>
     if(!data?.previews||!c.source||c.missing.length)return <div className="placeholder"><CarFront size={60} strokeWidth={1.1}/></div>
     const active=rendering===c.source
     const queued=pending.current.has(c.source)
@@ -1074,8 +1090,16 @@ function Workshop(){
   {choice&&<ImportChooser {...choice}/>}
   {data&&limitReason&&<VehicleLimit data={data} reason={limitReason} dismiss={()=>setLimitReason(undefined)} expand={data.online&&!exclusive?installGameconfig:undefined}/>}
   <dialog className={"details vehicleDetails"+(canTune?" hasTabs":"")} ref={dialog} aria-label={selected?title(selected):undefined}
-    onCancel={e=>{if(deleting||(labOpen&&busy))e.preventDefault();else if(labOpen&&e.target===e.currentTarget){e.preventDefault();setTuning("hidden")}else if(draft!==null && e.target===e.currentTarget){e.preventDefault();setDraft(null)}}}
-    onClose={e=>{if(e.target===e.currentTarget)select(undefined)}}>
+    onCancel={e=>{
+      if(e.target!==e.currentTarget)return
+      // Selection owns the dialog. A delayed native close event can race a
+      // vehicle being reopened while its preview is still rendering.
+      e.preventDefault()
+      if(deleting||(labOpen&&busy))return
+      if(labOpen)setTuning("hidden")
+      else if(draft!==null)setDraft(null)
+      else select(undefined)
+    }}>
     {selected&&<>
       {toast}
       <button className="close" aria-label={t("common.close")} disabled={labOpen&&!!busy} onClick={()=>select(undefined)}><X/></button>
@@ -1129,15 +1153,11 @@ function Workshop(){
           <button className="outline" onClick={()=>queuePreview(selected.source!)}>{t("plate.galleryRetry")}</button></div>}
         {vehicleError?.name===selected.name&&notice(vehicleError.message,()=>setVehicleError(undefined))}
         {vehicleWarnings[selected.name]&&notice(vehicleWarnings[selected.name],()=>setVehicleWarnings(prev=>({...prev,[selected.name]:""})))}
-        {previewSource ? previewErrors[previewSource]
+        {previewSource && previewErrors[previewSource]
           ? <div role="alert">{t("vehicle.previewFailedRetry", { error: previewErrors[previewSource] })}</div>
-          : <div className="gallery">
-              <div className="stage rendering" role="status"><LoaderCircle className="spin" size={36}/>
-                {rendering===previewSource?t("vehicle.previewCard.rendering"):t("vehicle.previewCard.queued")}
-              </div>
-              <div className="angles pending" aria-hidden="true"><div/><div/><div/></div>
-            </div>
-          : !selected.image&&!data?.previews?null:<Gallery key={selected.name+":"+galleryKeys[selected.source??""]} preferred={angle} car={{name:selected.usePackageGallery?selected.name:selected.source??selected.name,
+          : !selected.image&&!data?.previews?null:<Gallery key={selected.name+":"+galleryKeys[selected.source??""]} preferred={angle}
+              pending={!!previewSource} live={previewSource&&rendering===previewSource?liveFrames:undefined}
+              car={{name:selected.usePackageGallery?selected.name:selected.source??selected.name,
               installed:!selected.source||!!selected.usePackageGallery,image:selected.image}} title={title(selected)}/>}
         {selected.dimensions && <p className="measurements" title={t("vehicle.dimensionsTooltip")}>
           {t(selected.dimensions.kind==="aircraft"?"vehicle.dimensionsAircraft":"vehicle.dimensionsVehicle", {

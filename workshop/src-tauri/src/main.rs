@@ -712,8 +712,32 @@ async fn import_selected(app: tauri::AppHandle, names: Vec<String>) -> Result<Ve
         .await
         .map_err(err)?
 }
+// Forward complete "view\n" + PNG messages to this invocation's webview.
+// The worker's exit status still decides whether the gallery was published.
+fn preview_frames(mut input: impl std::io::Read, mut send: impl FnMut(Vec<u8>)) {
+    let mut header = [0; 4];
+    while input.read_exact(&mut header).is_ok() {
+        let size = u32::from_le_bytes(header) as usize;
+        if !(1..=32_000_000).contains(&size) {
+            // Drain unexpected output so a worker can still finish and exit.
+            let _ = std::io::copy(&mut input, &mut std::io::sink());
+            break;
+        }
+        let mut bytes = vec![0; size];
+        if input.read_exact(&mut bytes).is_err() {
+            break;
+        }
+        send(bytes);
+    }
+}
+
 #[tauri::command]
-async fn render_preview(app: tauri::AppHandle, name: String, renderer: Option<String>) -> Result<()> {
+async fn render_preview(
+    app: tauri::AppHandle,
+    name: String,
+    renderer: Option<String>,
+    frames: tauri::ipc::Channel<tauri::ipc::Response>,
+) -> Result<()> {
     let renderer = renderer.unwrap_or_else(|| "auto".into());
     if !matches!(renderer.as_str(), "auto" | "cpu" | "rust") {
         return Err("Unknown preview renderer".into());
@@ -728,12 +752,22 @@ async fn render_preview(app: tauri::AppHandle, name: String, renderer: Option<St
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        use std::io::{Read, Seek};
+        let mut errors = tempfile::tempfile().map_err(err)?;
         cmd.current_dir(project()).env("RAGECONV_ROOT",project()).arg("gallery").arg(folder)
             .env("RAGECONV_RENDERER", renderer)
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
-        let output = job.spawn(&mut cmd)?.wait_with_output().map_err(err)?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).lines().last().unwrap_or("Preview failed").to_owned());
+            .env("RAGECONV_PREVIEW_STREAM", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(errors.try_clone().map_err(err)?);
+        let mut child = job.spawn(&mut cmd)?;
+        preview_frames(child.stdout.take().unwrap(), |bytes| {
+            let _ = frames.send(tauri::ipc::Response::new(bytes));
+        });
+        if !child.wait().map_err(err)?.success() {
+            errors.rewind().map_err(err)?;
+            let mut bytes = Vec::new();
+            errors.read_to_end(&mut bytes).map_err(err)?;
+            return Err(String::from_utf8_lossy(&bytes).lines().last().unwrap_or("Preview failed").to_owned());
         }
         Ok(())
     }).await.map_err(err)?
@@ -923,6 +957,21 @@ fn main() {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn preview_stream_forwards_only_complete_messages_in_order() {
+        let mut bytes = Vec::new();
+        let messages = [b"quarter\n\x89PNG\r\n\x1a\n".as_slice(), b"reset\n", b"side\n\x89PNG\r\n\x1a\n"];
+        for message in messages {
+            bytes.extend_from_slice(&(message.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(message);
+        }
+        bytes.extend_from_slice(&100u32.to_le_bytes());
+        bytes.extend_from_slice(b"rear\n");
+        let mut received = Vec::new();
+        preview_frames(bytes.as_slice(), |message| received.push(message));
+        assert_eq!(received, messages);
+        preview_frames(u32::MAX.to_le_bytes().as_slice(), |_| panic!("oversized frame"));
+    }
     #[test]
     fn safe_accepts_plus_and_rejects_unsafe_names() {
         assert!(safe("blista2+hi.ytd"));

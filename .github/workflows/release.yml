@@ -63,6 +63,7 @@ jobs:
           unzip -tq "$zip"
           unzip -Z1 "$zip" | tr '\\' '/' > contents.txt
           for file in vehicle-workshop.exe rageconv.exe rageconv/workshop-browser.asi rageconv/workshop-vtol.asi rageconv/dmc-fold.asi VISE-LICENSE.txt cycles/cycles.exe \
+            cycles/OpenImageDenoise_device_{cpu,cuda}.dll \
             cycles/lib/kernel_sm_{50,52,60,61,70,75,86,89,120}.cubin.zst cycles/lib/kernel_compute_75.ptx.zst rageconv/materials/data/gta6_materials.json; do
             grep -Fx "Vehicle Workshop/$file" contents.txt
           done

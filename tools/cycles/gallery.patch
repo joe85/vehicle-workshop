@@ -1,5 +1,5 @@
 diff --git a/src/app/cycles_standalone.cpp b/src/app/cycles_standalone.cpp
-index 8166ea0..1a9f732 100644
+index 8166ea0..1e91ad4 100644
 --- a/src/app/cycles_standalone.cpp
 +++ b/src/app/cycles_standalone.cpp
 @@ -2,11 +2,14 @@
@@ -48,7 +48,7 @@ index 8166ea0..1a9f732 100644
  } options;
  
  static void session_print(const string &str)
-@@ -177,6 +187,62 @@ static void session_exit()
+@@ -177,6 +187,70 @@ static void session_exit()
    }
  }
  
@@ -62,6 +62,8 @@ index 8166ea0..1a9f732 100644
 +
 +  printf("DEVICE %s\n", Device::string_from_type(options.session_params.device.type).c_str());
 +  fflush(stdout);
++  /* Share the render device with OIDN. Cycles selects the CPU if GPU denoising is unavailable. */
++  options.session_params.denoise_device = options.session_params.device;
 +  Session session(options.session_params, options.scene_params);
 +  Scene *scene = session.scene.get();
 +
@@ -96,7 +98,10 @@ index 8166ea0..1a9f732 100644
 +
 +    const string filename = string_printf("%s-%d.png", options.output_filepath.c_str(), int(i));
 +    session.set_output_driver(make_unique<OIIOOutputDriver>(
-+        filename, "combined", [](const string &s) { fprintf(stderr, "%s\n", s.c_str()); }));
++        filename,
++        "combined",
++        [](const string &s) { fprintf(stderr, "%s\n", s.c_str()); },
++        OIIOOutputDriver::Output::TemporaryPNG));
 +    session.reset(options.session_params, session_buffer_params());
 +    session.start();
 +    session.wait();
@@ -104,6 +109,9 @@ index 8166ea0..1a9f732 100644
 +      fprintf(stderr, "View %d: %s\n", int(i), session.progress.get_error_message().c_str());
 +      return EXIT_FAILURE;
 +    }
++    /* The output driver has closed the PNG. The parent can now decode it safely. */
++    printf("FRAME %d\n", int(i));
++    fflush(stdout);
 +  }
 +  return EXIT_SUCCESS;
 +}
@@ -111,7 +119,7 @@ index 8166ea0..1a9f732 100644
  #ifdef WITH_CYCLES_STANDALONE_GUI
  static void display_info(Progress &progress)
  {
-@@ -411,9 +477,15 @@ static void options_parse(const int argc, const char **argv)
+@@ -411,9 +485,15 @@ static void options_parse(const int argc, const char **argv)
  
    ap.usage("cycles [options] file.xml");
    ap.arg("filename").hidden().action([&](auto argv) { options.filepath = argv[0]; });
@@ -130,7 +138,7 @@ index 8166ea0..1a9f732 100644
  #ifdef WITH_OSL
    ap.arg("--shadingsys %s:SHADINGSYSTEM")
        .help("Shading system to use: svm, osl")
-@@ -499,6 +571,19 @@ static void options_parse(const int argc, const char **argv)
+@@ -499,6 +579,19 @@ static void options_parse(const int argc, const char **argv)
    }
  
    /* find matching device */
@@ -150,7 +158,7 @@ index 8166ea0..1a9f732 100644
    const DeviceType device_type = Device::type_from_string(devicename.c_str());
  
    bool device_available = false;
-@@ -555,6 +640,10 @@ int main(const int argc, const char **argv)
+@@ -555,6 +648,10 @@ int main(const int argc, const char **argv)
    system_max_open_files_ensure();
    options_parse(argc, argv);
  
@@ -161,3 +169,58 @@ index 8166ea0..1a9f732 100644
  #ifdef WITH_CYCLES_STANDALONE_GUI
    if (options.session_params.background) {
  #endif
+diff --git a/src/app/oiio_output_driver.cpp b/src/app/oiio_output_driver.cpp
+index 9b3c06f..5e22513 100644
+--- a/src/app/oiio_output_driver.cpp
++++ b/src/app/oiio_output_driver.cpp
+@@ -17,8 +17,9 @@ CCL_NAMESPACE_BEGIN
+
+ OIIOOutputDriver::OIIOOutputDriver(const string_view filepath,
+                                    const string_view pass,
+-                                   LogFunction log)
+-    : filepath_(filepath), pass_(pass), log_(log)
++                                   LogFunction log,
++                                   Output output)
++    : filepath_(filepath), pass_(pass), log_(log), output_(output)
+ {
+ }
+
+@@ -42,7 +43,11 @@ void OIIOOutputDriver::write_render_tile(const Tile &tile)
+   const int width = tile.size.x;
+   const int height = tile.size.y;
+
+-  const ImageSpec spec(width, height, 4, TypeDesc::FLOAT);
++  ImageSpec spec(width, height, 4, TypeDesc::FLOAT);
++  if (output_ == Output::TemporaryPNG) {
++    /* Workshop reads these frames immediately and compresses the published previews. */
++    spec.attribute("png:compressionLevel", 0);
++  }
+   if (!image_output->open(filepath_, spec)) {
+     log_("Failed to create image file");
+     return;
+diff --git a/src/app/oiio_output_driver.h b/src/app/oiio_output_driver.h
+index 311b8d0..3bd2745 100644
+--- a/src/app/oiio_output_driver.h
++++ b/src/app/oiio_output_driver.h
+@@ -13,8 +13,12 @@ CCL_NAMESPACE_BEGIN
+ class OIIOOutputDriver : public OutputDriver {
+  public:
+   using LogFunction = std::function<void(const string &)>;
++  enum class Output { Final, TemporaryPNG };
+
+-  OIIOOutputDriver(const string_view filepath, const string_view pass, LogFunction log);
++  OIIOOutputDriver(const string_view filepath,
++                   const string_view pass,
++                   LogFunction log,
++                   Output output = Output::Final);
+   ~OIIOOutputDriver() override;
+
+   void write_render_tile(const Tile &tile) override;
+@@ -23,6 +27,7 @@ class OIIOOutputDriver : public OutputDriver {
+   string filepath_;
+   string pass_;
+   LogFunction log_;
++  Output output_;
+ };
+
+ CCL_NAMESPACE_END

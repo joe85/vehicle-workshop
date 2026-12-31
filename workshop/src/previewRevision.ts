@@ -6,11 +6,11 @@ export class PreviewRevision {
   invalidate(){this.current++;this.updated=true}
   get vehicleUpdated(){return this.updated}
 
-  async render(worker:()=>Promise<void>,publish:()=>Promise<void>){
+  async render(worker:(isCurrent:()=>boolean)=>Promise<void>,publish:()=>Promise<void>){
     for(;;){
       const revision=this.current
       try{
-        await worker()
+        await worker(()=>revision===this.current)
         if(revision===this.current)await publish()
       }catch(error){
         if(revision===this.current)throw error

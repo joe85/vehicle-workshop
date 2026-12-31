@@ -81,7 +81,7 @@ foreach ($item in (Get-Content "$PSScriptRoot/data.json" -Raw | ConvertFrom-Json
     Copy-Item -LiteralPath $file -Destination $out
 }
 Get-ChildItem $runtime -File -Filter '*.dll' | Where-Object {
-    $_.Name -notmatch '^(OpenColorIO_d_|openjph\..*d\.dll|OpenImageDenoise_device_(cuda|hip|sycl))'
+    $_.Name -notmatch '^(OpenColorIO_d_|openjph\..*d\.dll|OpenImageDenoise_device_(hip|sycl))'
 } | Copy-Item -Destination $dest
 Copy-Item "$src/LICENSE" -Destination "$dest/LICENSE.txt"
 Copy-Item -LiteralPath ($patches + @("$src/AUTHORS", "$PSScriptRoot/NOTICE")) -Destination $dest

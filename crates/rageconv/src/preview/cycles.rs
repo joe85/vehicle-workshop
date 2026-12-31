@@ -786,7 +786,8 @@ fn execute(
     command: &mut Command,
     report: &Path,
     device: &mut String,
-    frames: &[PathBuf],
+    count: usize,
+    mut on_frame: impl FnMut(usize) -> Result<()>,
 ) -> Result<ExitStatus> {
     if CANCEL.load(Ordering::Relaxed) {
         return Err("Preview cancelled".into());
@@ -796,20 +797,34 @@ fn execute(
     let mut completed = 0;
     loop {
         let status = child.try_wait()?;
+        // File creation is too early: the PNG writer may still be filling it.
+        // Consume only flushed completion lines from this render attempt.
+        let text = fs::read_to_string(report).unwrap_or_default();
+        let lines = text.rsplit_once('\n').map_or("", |(lines, _)| lines);
         if device == "AUTO" {
-            let text = fs::read_to_string(report).unwrap_or_default();
-            if let Some(name) = text.lines().find_map(|line| line.strip_prefix("DEVICE ")) {
-                *device = name.to_owned();
+            if let Some(name) = lines.lines().find_map(|line| line.strip_prefix("DEVICE ")) {
+                *device = name.trim_end().to_owned();
                 eprintln!("Cycles render device: {device}");
                 start = Instant::now();
             }
         }
-        if let Some(status) = status {
-            return Ok(status);
-        }
-        while frames.get(completed).is_some_and(|frame| frame.is_file()) {
+        // Also drain frames on successful exit for older gallery executables.
+        let ready = if status.is_some_and(|s| s.success()) {
+            count
+        } else {
+            lines.lines().filter(|line| line.starts_with("FRAME ")).count().min(count)
+        };
+        while completed < ready && !CANCEL.load(Ordering::Relaxed) {
+            if let Err(error) = on_frame(completed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
             completed += 1;
             start = Instant::now();
+        }
+        if let Some(status) = status {
+            return Ok(status);
         }
         let timeout = match device.as_str() {
             "AUTO" => start.elapsed() > Duration::from_secs(10),
@@ -844,6 +859,9 @@ fn with_cpu_fallback(
     match render(&mut device) {
         Err(error) if device != "CPU" && !CANCEL.load(Ordering::Relaxed) => {
             eprintln!("Cycles {device} failed ({error}), retrying on CPU");
+            if std::env::var_os("RAGECONV_PREVIEW_STREAM").is_some() {
+                let _ = send_preview("reset", &[]);
+            }
             device = "CPU".to_owned();
             render(&mut device)
         }
@@ -867,8 +885,10 @@ fn run(
         .collect();
     let mut command = gallery_command(engine, dir, kind, views, device);
     command.stderr(fs::File::create(&log)?);
-    let status = execute(&mut command, &dir.join("device.txt"), device, &frames)?;
-    if !status.success() || frames.iter().any(|frame| !frame.is_file()) {
+    let status = execute(&mut command, &dir.join("progress.txt"), device, views.len(), |i| {
+        save_frame(&frames[i], output, views[i].0)
+    })?;
+    if !status.success() {
         return Err(format!(
             "Cycles {device} {status}: {}",
             fs::read_to_string(&log)?
@@ -878,16 +898,10 @@ fn run(
         )
         .into());
     }
-    for (frame, (view, _)) in frames.iter().zip(views) {
-        if CANCEL.load(Ordering::Relaxed) {
-            return Err("Preview cancelled".into());
-        }
-        save_frame(frame, &output.join(format!("{view}.png")))?;
-    }
     Ok(())
 }
 
-fn save_frame(frame: &Path, output: &Path) -> Result<()> {
+fn save_frame(frame: &Path, output: &Path, view: &str) -> Result<()> {
     let mut reader = png::Decoder::new(BufReader::new(fs::File::open(frame)?)).read_info()?;
     if (reader.info().width, reader.info().height) != (W as u32, H as u32) {
         return Err(format!(
@@ -910,16 +924,7 @@ fn save_frame(frame: &Path, output: &Path) -> Result<()> {
             .collect(),
         _ => return Err("Unexpected Cycles output format".into()),
     };
-    save(output, &rgb, 1)?;
-    save(
-        &output.with_file_name(format!(
-            "{}-card.png",
-            output.file_stem().unwrap().to_string_lossy()
-        )),
-        &rgb,
-        3,
-    )?;
-    Ok(())
+    save_view(output, view, &rgb)
 }
 
 pub(super) fn gallery(
@@ -989,7 +994,7 @@ pub(super) fn gallery(
     let mut file = BufWriter::new(fs::File::create(dir.join("scene.xml"))?);
     writeln!(
         file,
-        r#"<cycles><integrator max_bounce="6" transparent_max_bounce="16" use_denoise="true" denoise_use_gpu="false" denoiser_type="openimagedenoise"/>"#
+        r#"<cycles><integrator max_bounce="6" transparent_max_bounce="16" use_denoise="true" denoise_use_gpu="true" denoiser_type="openimagedenoise"/>"#
     )?;
     stage(&mut file, kind, scale)?;
     writeln!(file, "</cycles>")?;

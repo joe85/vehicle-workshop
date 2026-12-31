@@ -793,6 +793,30 @@ fn save(path: &Path, img: &[u8], scale: usize) -> Result<()> {
     out.finish()?;
     Ok(())
 }
+// Only Workshop requests a live stream. A length-prefixed "view\n" + PNG
+// travels over stdout, without exposing temporary paths or publishing partial galleries.
+fn send_preview(view: &str, png: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let size = (view.len() + 1 + png.len()) as u32;
+    out.write_all(&size.to_le_bytes())?;
+    writeln!(out, "{view}")?;
+    out.write_all(png)?;
+    out.flush()
+}
+
+fn save_view(dir: &Path, view: &str, rgb: &[u8]) -> Result<()> {
+    let frame = dir.join(format!("{view}.png"));
+    save(&frame, rgb, 1)?;
+    if std::env::var_os("RAGECONV_PREVIEW_STREAM").is_some() {
+        // A closed viewer must not invalidate the saved previews.
+        if let Ok(bytes) = fs::read(&frame) {
+            let _ = send_preview(view, &bytes);
+        }
+    }
+    save(&dir.join(format!("{view}-card.png")), rgb, 3)
+}
+
 fn preview_fragment(source: &Path, folder: &Path, model: &str) -> Result<Fragment> {
     let mut fragment = rageconv::gta5::read_yft(source)?.fragment;
     for level in rageconv::convert::strays::remove_stray_triangles(&mut fragment.drawable) {
@@ -1157,18 +1181,24 @@ pub fn run(folder: &Path) -> Result<()> {
         let render = |angle| studio::render(&draws, &mats, angle, kind, &floor);
         for batch in views.chunks(workers) {
             std::thread::scope(|scope| -> Result<()> {
-                let jobs: Vec<_> = batch
-                    .iter()
-                    .map(|&(view, angle)| (view, scope.spawn(move || render(angle))))
-                    .collect();
-                for (view, job) in jobs {
-                    let img = job.join().map_err(|_| "Gallery render failed")?;
-                    save(&tmp.path().join(format!("{view}.png")), &img, 1)?;
-                    save(&tmp.path().join(format!("{view}-card.png")), &img, 3)?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                let jobs: Vec<_> = batch.iter().map(|&(view, angle)| {
+                    let tx = tx.clone();
+                    scope.spawn(move || { let _ = tx.send((view, render(angle))); })
+                }).collect();
+                drop(tx);
+                for (view, img) in rx {
+                    save_view(tmp.path(), view, &img)?;
+                }
+                for job in jobs {
+                    job.join().map_err(|_| "Gallery render failed")?;
                 }
                 Ok(())
             })?;
         }
+    }
+    if CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Preview cancelled".into());
     }
     if saved != crate::package::plate::load(&folder.join(crate::package::plate::FILE))? {
         return Err("Plate changed during render".into());
