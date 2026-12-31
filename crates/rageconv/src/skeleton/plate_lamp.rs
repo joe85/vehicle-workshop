@@ -34,8 +34,15 @@ fn find(bones: &[Bone], name: &str) -> Option<usize> {
     bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
 }
 
+/// Whether this file has a plate lamp that the joints of the files before it do not place yet.
+pub(crate) fn unplaced(before: &[Bone], own: &[Bone]) -> bool {
+    find(own, LEFT).is_some() && [LEFT, RIGHT].iter().any(|name| find(before, name).is_none())
+}
+
 /// Moves the plate lamp to a better place and gives it a twin on the other side. The light table is made from the joints.
-pub(super) fn place(rig: &mut Skeleton, d: &Drawable) -> Result<(), String> {
+/// Without `search`, lamps that need the slow search stay in the middle of the plate. Only use that if another file
+/// decides where they are.
+pub(super) fn place(rig: &mut Skeleton, d: &Drawable, search: bool) -> Result<(), String> {
     let worlds = worlds_any(&rig.bones)?;
     let (Some(left), Some(plate)) = (find(&rig.bones, LEFT), find(&rig.bones, "plate_r")) else { return Ok(()) };
     if rig.bones[left].parent < 0 || !at_plate(la::trans(&worlds[left]), la::trans(&worlds[plate])) {
@@ -49,8 +56,10 @@ pub(super) fn place(rig: &mut Skeleton, d: &Drawable) -> Result<(), String> {
         // the lens positions, so they follow the lid when it opens.
         rig.bones[left].parent = boot as i64;
         pair
-    } else {
+    } else if search {
         best_places(d, &worlds[plate])
+    } else {
+        [middle; 2]
     };
     let right = find(&rig.bones, RIGHT).filter(|&i| rig.bones[i].parent >= 0).unwrap_or_else(|| {
         let twin = &rig.bones[left];
@@ -232,7 +241,7 @@ mod tests {
         d.shaders.push(crate::ir::Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() });
         let mut rig = d.skeleton.clone().unwrap();
         rig.bones.push(bone("plate_r", 1, [0., -0.502, -0.325]));
-        place(&mut rig, &d).unwrap();
+        place(&mut rig, &d, true).unwrap();
         let worlds = worlds_any(&rig.bones).unwrap();
         for (name, x) in [(LEFT, -0.144), (RIGHT, 0.144)] {
             let p = la::trans(&worlds[find(&rig.bones, name).unwrap()]);
@@ -261,7 +270,7 @@ mod tests {
         d.shaders.push(crate::ir::Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() });
         let rig = d.skeleton.clone().unwrap();
         let mut out = rig.clone();
-        place(&mut out, &d).unwrap();
+        place(&mut out, &d, true).unwrap();
         let worlds = worlds_any(&out.bones).unwrap();
         for (name, x) in [(LEFT, -0.145), (RIGHT, 0.145)] {
             let i = find(&out.bones, name).unwrap();

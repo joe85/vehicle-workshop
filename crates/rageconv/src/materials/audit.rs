@@ -328,7 +328,7 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
                 continue;
             }
             let Some(tx) = assets.get(&key) else { continue };
-            let counts = samples.entry(key).or_insert_with(|| {
+            let counts = samples.entry(key).or_insert_with(|| tx.cached("alpha counts", || {
                 let rgba = decode_rgba(
                     tx.mips.first()?,
                     tx.width as usize,
@@ -337,7 +337,7 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
                 )
                 .ok()?;
                 Some((rgba.data.len() / 4, alpha(&rgba.data)))
-            });
+            }));
             if let Some((pixels, (zero, partial))) = *counts {
                 row.set("pixels", pixels);
                 row.set("zero_alpha", zero);
@@ -411,7 +411,7 @@ mod tests {
             width: 4,
             height: 4,
             dxgi_format: 28,
-            mips: vec![pixel.repeat(16)],
+            mips: vec![pixel.repeat(16)].into(),
             ..Default::default()
         };
         let mut assets = HashMap::from([

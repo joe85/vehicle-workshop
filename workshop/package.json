@@ -8,6 +8,7 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
     "test:simulation": "tsc --strict --skipLibCheck --target ES2022 --module commonjs --outDir ../work/simulation-tests tests/simulation.test.ts && node ../work/simulation-tests/tests/simulation.test.js",
+    "test:rebuild": "esbuild tests/rebuild.test.ts --bundle --platform=node --outfile=../work/rebuild-tests/rebuild.test.cjs && node ../work/rebuild-tests/rebuild.test.cjs",
     "tauri": "tauri"
   },
   "dependencies": {

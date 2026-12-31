@@ -308,7 +308,7 @@ fn a_choice_paints_the_rim_but_not_its_brakes() -> Result<()> {
         width: 1,
         height: 1,
         dxgi_format: 28,
-        mips: vec![vec![rgb[0], rgb[1], rgb[2], 255]],
+        mips: vec![vec![rgb[0], rgb[1], rgb[2], 255]].into(),
         ..Default::default()
     };
     let textures = [texture("gold", [193, 147, 45]), texture("silver", [180; 3]), texture("brake_02", [120; 3]), texture("white_v", [255; 3])];
@@ -383,7 +383,7 @@ fn finish_map(
             dxgi_format: BC7_UNORM,
             depth: 1,
             dimension: 2,
-            mips,
+            mips: mips.into(),
             key64: Some(h(&texture_key_name(model, &name))),
             name_hash: Some(i64::from(j(&name))),
             name: Some(name),
@@ -473,7 +473,7 @@ fn a_finish_map_keeps_the_size_and_carries_the_brightness() {
         width: 8,
         height: 2,
         dxgi_format: RGBA8,
-        mips: vec![grey(128, 16), grey(0, 4), grey(255, 2)],
+        mips: vec![grey(128, 16), grey(0, 4), grey(255, 2)].into(),
         ..Default::default()
     };
     for (paint, mid) in [(RimPaint::Wheel, 55), (RimPaint::Chrome, 110)] {

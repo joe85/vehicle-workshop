@@ -25,7 +25,7 @@ cargo test -p rageconv window_door      # one test by name filter
 cargo test -p rageconv --test skeleton_derive   # one integration test file
 ```
 
-CLI subcommands (`crates/rageconv/src/main.rs`): `convert` (V→VI conversion), `gallery <import-dir>` / `gallery-mods <mod-dir>` (previews), and `workshop <vehicles-root> <imports-dir> <name> <action> <vi-refs> [flags]`, where action is `prepare|install|rebuild|uninstall|delete` and the flags (`--tune JSON`, `--identifier`, `--paint`, `--plate`/`--restore-plates`, `--mods`, `--wheels`) only apply to `prepare`/`rebuild`. Auxiliary `workshop` commands: `gameconfig`, `arrivals`, `audio <import> [clip]`, `mods`, `identifier`, `paint`, `plate-support`, `isolate-identity`.
+CLI subcommands (`crates/rageconv/src/main.rs`): `convert` (V→VI conversion), `gallery <import-dir>` / `gallery-mods <mod-dir>` (previews), and `workshop <vehicles-root> <imports-dir> <name> <action> <vi-refs> [flags]`, where action is `prepare|install|rebuild|uninstall|delete` and the flags (`--tune JSON`, `--identifier`, `--paint`, `--plate`/`--restore-plates`, `--mods`, `--wheels`) only apply to `prepare`/`rebuild`. `prepare --force` converts again even when the prepared package is current. `workshop <vehicles-root> <imports-dir> <names.json> rebuild-batch <vi-refs>` then installs those prepared packages and registers the fleet once; the app's bulk rebuild uses both. Auxiliary `workshop` commands: `gameconfig`, `arrivals`, `audio <import> [clip]`, `mods`, `identifier`, `paint`, `plate-support`, `isolate-identity`.
 
 With the game closed, `rageconv workshop gameconfig <VISE-mods-folder> <binary-export>` installs the same verified override as Settings. The local patch and collection tests use `WORKSHOP_TEST_GAMECONFIG` pointing to a stock 1.0.2.1 export.
 
@@ -40,6 +40,7 @@ npm run dev              # Vite only, 127.0.0.1:1420
 npm run tauri dev        # full app (starts Vite through beforeDevCommand)
 npm run build            # tsc --noEmit && vite build
 npm run test:simulation  # drag-race/tuning simulation tests
+npm run test:rebuild     # bulk rebuild order, stopping and failures
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 

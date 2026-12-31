@@ -191,7 +191,7 @@ mod tests {
             width: 4,
             height: 4,
             dxgi_format: 28,
-            mips: vec![[0, 0, 0, 255].repeat(16)],
+            mips: vec![[0, 0, 0, 255].repeat(16)].into(),
             ..Default::default()
         };
         let mut assets = HashMap::from([("trim".to_string(), texture)]);
@@ -233,7 +233,7 @@ mod tests {
             ..Default::default()
         };
         let swatch = |pixel: [u8; 4]| Texture {
-            width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)], ..Default::default()
+            width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)].into(), ..Default::default()
         };
         let mut assets = HashMap::from([("mirror".to_string(), swatch([90, 93, 99, 255]))]);
         let check = |assets: &HashMap<String, Texture>| {

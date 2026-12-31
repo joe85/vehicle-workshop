@@ -2163,8 +2163,15 @@ pub(crate) fn derive_with_cabin(src: &Skeleton, mode: &str, drawable: Option<&Dr
 }
 
 pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
-                       mut report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>, beams: Option<HighBeams>)
+                       report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>, beams: Option<HighBeams>)
                        -> Result<(Skeleton, DerivationPlan), String> {
+    derive_for_file(src, mode, drawable, report, cabin, beams, true)
+}
+
+/// `derive_with_lights` for one of several files. `search_plate` is false if another file places the plate lamps.
+pub(crate) fn derive_for_file(src: &Skeleton, mode: &str, drawable: Option<&Drawable>,
+                       mut report: Option<&mut ConversionReport>, cabin: Option<[f32; 3]>, beams: Option<HighBeams>,
+                       search_plate: bool) -> Result<(Skeleton, DerivationPlan), String> {
     let mut src = src.clone();
     if mode == "native" {
         src = rigid_source(&src, &mut report);
@@ -2176,7 +2183,7 @@ pub fn derive_with_lights(src: &Skeleton, mode: &str, drawable: Option<&Drawable
     let plan = plan_with_lights(&src, mode, drawable, cabin, beams)?;
     let mut out = apply_plan(&src, &plan)?;
     if let (true, Some(d)) = (mode == "native", drawable) {
-        plate_lamp::place(&mut out, d)?;
+        plate_lamp::place(&mut out, d, search_plate)?;
     }
     if report.is_some() {
         if mode == "off" {

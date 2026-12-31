@@ -109,7 +109,7 @@ impl Plate {
             depth: 1,
             dimension: 2,
             mip_count: mips.len() as i64,
-            mips,
+            mips: mips.into(),
             name_hash: Some(j(name) as i64),
             key64: Some(h(&format!("{model}/{name}").to_lowercase())),
             extras: rageconv::value::Dict::new(),

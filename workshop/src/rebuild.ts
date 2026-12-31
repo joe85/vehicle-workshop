@@ -21,49 +21,69 @@ export function rebuildPlan(state:Scan) {
   return {root:state.root,names,skipped}
 }
 
-// Every rebuild replaces shared VISE registration files. Finish and verify one
-// package before touching the next, and never expand the confirmed list.
-export async function rebuildAll(plan:ReturnType<typeof rebuildPlan>, scan:()=>Promise<Scan>,
-  rebuild:(root:string,name:string)=>Promise<void>, stopped:()=>boolean) {
+export type Batch = {installed:string[]; failed:[string,string][]; stopped?:string|null; warning?:string|null}
+type Steps = {
+  scan:()=>Promise<Scan>
+  convert:(root:string,name:string)=>Promise<void>
+  install:(root:string,names:string[])=>Promise<Batch>
+  stopped:()=>boolean
+}
+
+// Registration rewrites files that all vehicles share and takes longer with every
+// vehicle, so convert them all first and then install and register them together.
+// `converted` has vehicles that an earlier run converted but couldn't install.
+// Never expand the confirmed list.
+export async function rebuildAll(plan:ReturnType<typeof rebuildPlan>, {scan,convert,install,stopped}:Steps, converted:string[]=[]) {
   const failed:Issue[]=[]
   let installed=0
   let reason=""
+  let warning=""
+  let ready=[...converted]
+  const changedFolders=(state:Scan)=>state.root!==plan.root||!state.online||!state.packaging
   try{
-    let current=await scan()
-    for(const name of plan.names){
-      if(stopped())break
-      if(current.root!==plan.root||!current.online||!current.packaging){
-        reason=i18n.t("rebuildAll.plan.checkFolders")
-        break
-      }
-      if(!rebuildPlan(current).names.includes(name)){
-        failed.push({name,reason:i18n.t("rebuildAll.plan.filesChanged")})
-        continue
-      }
-      try{
-        await rebuild(plan.root,name)
-      }catch(e){
-        const message=String(e)
-        if(message==="Close the game before continuing."||message==="Another Workshop installation is running"){
-          reason=message
-          break
+    const current=await scan()
+    if(changedFolders(current))reason=i18n.t("rebuildAll.plan.checkFolders")
+    else if(!converted.length){
+      const names=rebuildPlan(current).names
+      for(const name of plan.names){
+        if(stopped())break
+        if(!names.includes(name)){
+          failed.push({name,reason:i18n.t("rebuildAll.plan.filesChanged")})
+          continue
         }
-        failed.push({name,reason:message})
-        current=await scan()
-        continue
+        try{
+          await convert(plan.root,name)
+          ready.push(name)
+        }catch(e){
+          const message=String(e)
+          if(message==="Close the game before continuing."){
+            reason=message
+            break
+          }
+          failed.push({name,reason:message})
+        }
       }
-      try{current=await scan()}catch(e){
-        failed.push({name,reason:i18n.t("rebuildAll.plan.verifyFailed", { error: String(e) })})
-        reason=i18n.t("rebuildAll.plan.checkInstalled")
-        break
-      }
-      if(current.root!==plan.root||!current.cars.some(c=>c.name===name&&c.installed&&c.build?.status==="current")){
-        failed.push({name,reason:i18n.t("rebuildAll.plan.confirmFailed")})
-        reason=i18n.t("rebuildAll.plan.checkInstalled")
-        break
-      }
-      installed++
     }
   }catch(e){reason=i18n.t("rebuildAll.plan.scanFailed", { error: String(e) })}
-  return {installed,failed,reason,remaining:plan.names.length-installed-failed.length}
+  if(ready.length&&!reason){
+    try{
+      const batch=await install(plan.root,ready)
+      reason=batch.stopped??""
+      warning=batch.warning??""
+      failed.push(...batch.failed.map(([name,reason])=>({name,reason})))
+      ready=ready.filter(name=>!batch.installed.includes(name)&&!batch.failed.some(([n])=>n===name))
+      if(batch.installed.length)try{
+        const current=await scan()
+        for(const name of batch.installed){
+          if(!changedFolders(current)&&current.cars.some(c=>c.name===name&&c.installed&&c.build?.status==="current"))installed++
+          else failed.push({name,reason:i18n.t("rebuildAll.plan.confirmFailed")})
+        }
+      }catch(e){
+        const text=i18n.t("rebuildAll.plan.verifyFailed", { error: String(e) })
+        failed.push(...batch.installed.map(name=>({name,reason:text})))
+        reason=reason||i18n.t("rebuildAll.plan.checkInstalled")
+      }
+    }catch(e){reason=String(e)}
+  }
+  return {installed,failed,reason,warning,converted:ready,remaining:plan.names.length-installed-failed.length}
 }

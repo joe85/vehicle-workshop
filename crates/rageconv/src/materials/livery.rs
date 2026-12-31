@@ -246,7 +246,7 @@ mod tests {
             width: 4,
             height: 4,
             dxgi_format: 28,
-            mips: vec![data],
+            mips: vec![data].into(),
             ..Default::default()
         }
     }

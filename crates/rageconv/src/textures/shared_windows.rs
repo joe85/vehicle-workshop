@@ -125,7 +125,7 @@ pub(crate) fn picture() -> Texture {
         dxgi_format: RGBA8_UNORM,
         depth: 1,
         dimension: 2,
-        mips,
+        mips: mips.into(),
         ..Default::default()
     }
 }
