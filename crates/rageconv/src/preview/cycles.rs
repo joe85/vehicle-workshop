@@ -731,13 +731,48 @@ fn camera(draws: &[Draw], angle: f32, kind: &str) -> String {
         matrix(pos, right, vertical, eye.map(|v| -v))
     )
 }
-fn cycles_command(engine: &Path, dir: &Path) -> Command {
+
+fn gallery_command(
+    engine: &Path,
+    dir: &Path,
+    kind: &str,
+    views: &[(&str, f32)],
+    device: &str,
+) -> Command {
     let mut command = Command::new(engine);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    command.args([
+        "--device",
+        device,
+        "--background",
+        "--quiet",
+        "--width",
+        &W.to_string(),
+        "--height",
+        &H.to_string(),
+        "--samples",
+        "12",
+        "--output",
+        device,
+        "--workshop-gallery",
+        "model.xml",
+    ]);
+    for (i, &(_, angle)) in views.iter().enumerate() {
+        let azimuth = if kind == "aircraft" || kind == "boat" {
+            angle
+        } else {
+            angle + 39.
+        };
+        command
+            .arg("--view")
+            .arg(format!("view-{i}.xml"))
+            .arg((-azimuth).to_string());
+    }
+    command.arg("scene.xml");
     command
         .current_dir(dir)
         .env("OCIO", engine.parent().unwrap().join("color/config.ocio"))
@@ -745,22 +780,50 @@ fn cycles_command(engine: &Path, dir: &Path) -> Command {
     command
 }
 
-fn execute(command: &mut Command, timeout: Option<Duration>) -> Result<ExitStatus> {
+// Device detection happens inside the render process. Keep the short probe
+// timeout and give each GPU view its own budget, including the first scene load.
+fn execute(
+    command: &mut Command,
+    report: &Path,
+    device: &mut String,
+    frames: &[PathBuf],
+) -> Result<ExitStatus> {
     if CANCEL.load(Ordering::Relaxed) {
         return Err("Preview cancelled".into());
     }
-    let mut child = command.spawn()?;
-    let start = Instant::now();
+    let mut child = command.stdout(fs::File::create(report)?).spawn()?;
+    let mut start = Instant::now();
+    let mut completed = 0;
     loop {
-        if let Some(status) = child.try_wait()? {
+        let status = child.try_wait()?;
+        if device == "AUTO" {
+            let text = fs::read_to_string(report).unwrap_or_default();
+            if let Some(name) = text.lines().find_map(|line| line.strip_prefix("DEVICE ")) {
+                *device = name.to_owned();
+                eprintln!("Cycles render device: {device}");
+                start = Instant::now();
+            }
+        }
+        if let Some(status) = status {
             return Ok(status);
         }
+        while frames.get(completed).is_some_and(|frame| frame.is_file()) {
+            completed += 1;
+            start = Instant::now();
+        }
+        let timeout = match device.as_str() {
+            "AUTO" => start.elapsed() > Duration::from_secs(10),
+            "CPU" => false,
+            _ => start.elapsed() > Duration::from_secs(180),
+        };
         let cancelled = CANCEL.load(Ordering::Relaxed);
-        if cancelled || timeout.is_some_and(|limit| start.elapsed() > limit) {
+        if cancelled || timeout {
             let _ = child.kill();
             let _ = child.wait();
             return Err(if cancelled {
                 "Preview cancelled"
+            } else if device == "AUTO" {
+                "Cycles device detection timed out"
             } else {
                 "Cycles GPU timed out"
             }
@@ -770,76 +833,42 @@ fn execute(command: &mut Command, timeout: Option<Duration>) -> Result<ExitStatu
     }
 }
 
-fn select_device(list: &str) -> &'static str {
-    ["OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"]
-        .into_iter()
-        .find(|backend| {
-            list.lines().any(|line| {
-                !line.contains("(driver outdated)")
-                    && line.split_whitespace().next() == Some(*backend)
-            })
-        })
-        .unwrap_or("CPU")
-}
-
-fn probe(engine: &Path, dir: &Path) -> Result<&'static str> {
-    let list = dir.join("devices.txt");
-    let status = execute(
-        cycles_command(engine, dir)
-            .arg("--list-devices")
-            .stdout(fs::File::create(&list)?)
-            .stderr(Stdio::null()),
-        Some(Duration::from_secs(10)),
-    )?;
-    if !status.success() {
-        return Ok("CPU");
-    }
-    Ok(select_device(&String::from_utf8_lossy(&fs::read(list)?)))
-}
-
 fn with_cpu_fallback(
-    device: &mut &'static str,
-    mut render: impl FnMut(&str) -> Result<()>,
+    force_cpu: bool,
+    mut render: impl FnMut(&mut String) -> Result<()>,
 ) -> Result<()> {
-    match render(device) {
-        Err(error) if *device != "CPU" && !CANCEL.load(Ordering::Relaxed) => {
+    let mut device = if force_cpu { "CPU" } else { "AUTO" }.to_owned();
+    if force_cpu {
+        eprintln!("Cycles render device: CPU");
+    }
+    match render(&mut device) {
+        Err(error) if device != "CPU" && !CANCEL.load(Ordering::Relaxed) => {
             eprintln!("Cycles {device} failed ({error}), retrying on CPU");
-            *device = "CPU";
-            render(device)
+            device = "CPU".to_owned();
+            render(&mut device)
         }
         result => result,
     }
 }
 
-fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
+fn run(
+    engine: &Path,
+    dir: &Path,
+    output: &Path,
+    kind: &str,
+    views: &[(&str, f32)],
+    device: &mut String,
+) -> Result<()> {
     let log = dir.join("cycles.log");
-    // Never accept a partial GPU frame as output from a CPU retry.
-    let frame = dir.join("render.png");
-    if frame.exists() {
-        fs::remove_file(&frame)?;
-    }
-    let status = execute(
-        cycles_command(engine, dir)
-            .args([
-                "--device",
-                device,
-                "--background",
-                "--quiet",
-                "--width",
-                &W.to_string(),
-                "--height",
-                &H.to_string(),
-                "--samples",
-                "12",
-                "--output",
-                "render.png",
-                "scene.xml",
-            ])
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log)?),
-        (device != "CPU").then_some(Duration::from_secs(180)),
-    )?;
-    if !status.success() || !frame.is_file() {
+    // A failed GPU job can leave a partial set of images. A CPU retry must
+    // produce every frame under its own prefix before any can be published.
+    let frames: Vec<_> = (0..views.len())
+        .map(|i| dir.join(format!("{device}-{i}.png")))
+        .collect();
+    let mut command = gallery_command(engine, dir, kind, views, device);
+    command.stderr(fs::File::create(&log)?);
+    let status = execute(&mut command, &dir.join("device.txt"), device, &frames)?;
+    if !status.success() || frames.iter().any(|frame| !frame.is_file()) {
         return Err(format!(
             "Cycles {device} {status}: {}",
             fs::read_to_string(&log)?
@@ -849,8 +878,17 @@ fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
         )
         .into());
     }
-    let mut reader =
-        png::Decoder::new(BufReader::new(fs::File::open(dir.join("render.png"))?)).read_info()?;
+    for (frame, (view, _)) in frames.iter().zip(views) {
+        if CANCEL.load(Ordering::Relaxed) {
+            return Err("Preview cancelled".into());
+        }
+        save_frame(frame, &output.join(format!("{view}.png")))?;
+    }
+    Ok(())
+}
+
+fn save_frame(frame: &Path, output: &Path) -> Result<()> {
+    let mut reader = png::Decoder::new(BufReader::new(fs::File::open(frame)?)).read_info()?;
     if (reader.info().width, reader.info().height) != (W as u32, H as u32) {
         return Err(format!(
             "Unexpected Cycles dimensions {}x{}",
@@ -861,6 +899,9 @@ fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
     }
     let mut bytes = vec![0; reader.output_buffer_size().ok_or("Oversized render")?];
     let info = reader.next_frame(&mut bytes)?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err("Unexpected Cycles output bit depth".into());
+    }
     let rgb = match info.color_type {
         png::ColorType::Rgb => bytes,
         png::ColorType::Rgba => bytes
@@ -878,9 +919,9 @@ fn run(engine: &Path, dir: &Path, output: &Path, device: &str) -> Result<()> {
         &rgb,
         3,
     )?;
-    fs::remove_file(dir.join("render.png"))?;
     Ok(())
 }
+
 pub(super) fn gallery(
     engine: &Path,
     output: &Path,
@@ -945,33 +986,24 @@ pub(super) fn gallery(
     }
     writeln!(w, "</cycles>")?;
     w.flush()?;
-    let mut device = if std::env::var("RAGECONV_RENDERER").as_deref() == Ok("cpu") {
-        "CPU"
-    } else {
-        probe(engine, dir).unwrap_or("CPU")
-    };
-    eprintln!("Cycles render device: {device}");
-    for &(view, angle) in views {
-        let mut file = BufWriter::new(fs::File::create(dir.join("scene.xml"))?);
-        writeln!(
-            file,
-            r#"<cycles><integrator max_bounce="6" transparent_max_bounce="16" use_denoise="true" denoise_use_gpu="false" denoiser_type="openimagedenoise"/>{}"#,
-            camera(draws, angle, kind)
+    let mut file = BufWriter::new(fs::File::create(dir.join("scene.xml"))?);
+    writeln!(
+        file,
+        r#"<cycles><integrator max_bounce="6" transparent_max_bounce="16" use_denoise="true" denoise_use_gpu="false" denoiser_type="openimagedenoise"/>"#
+    )?;
+    stage(&mut file, kind, scale)?;
+    writeln!(file, "</cycles>")?;
+    file.flush()?;
+    for (i, &(_, angle)) in views.iter().enumerate() {
+        fs::write(
+            dir.join(format!("view-{i}.xml")),
+            format!("<cycles>{}</cycles>", camera(draws, angle, kind)),
         )?;
-        let azimuth = if kind == "aircraft" || kind == "boat" {
-            angle
-        } else {
-            angle + 39.
-        };
-        writeln!(file, r#"<transform rotate="{} 0 0 1">"#, -azimuth)?;
-        stage(&mut file, kind, scale)?;
-        writeln!(file, r#"</transform><include src="model.xml"/></cycles>"#)?;
-        file.flush()?;
-        with_cpu_fallback(&mut device, |backend| {
-            run(engine, dir, &output.join(format!("{view}.png")), backend)
-        })?;
     }
-    Ok(())
+    let force_cpu = std::env::var("RAGECONV_RENDERER").as_deref() == Ok("cpu");
+    with_cpu_fallback(force_cpu, |device| {
+        run(engine, dir, output, kind, views, device)
+    })
 }
 
 #[cfg(test)]
@@ -979,39 +1011,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choose_available_backend_from_cycles_listing() {
-        assert_eq!(
-            select_device("Devices:\n    CPU       Intel\n    CUDA      NVIDIA (display)"),
-            "CUDA"
-        );
-        assert_eq!(
-            select_device("CUDA NVIDIA (driver outdated)\nHIP AMD"),
-            "HIP"
-        );
-        assert_eq!(
-            select_device("CPU Intel\nCUDA NVIDIA (driver outdated)"),
-            "CPU"
-        );
-        assert_eq!(select_device(""), "CPU");
+    fn one_gallery_command_pairs_each_camera_with_its_studio_angle() {
+        let views = [
+            ("quarter", -39.),
+            ("side", -90.),
+            ("rear", -141.),
+            ("front", 0.),
+        ];
+        for (kind, expected) in [
+            ("car", [0., 51., 102., -39.]),
+            ("boat", [39., 90., 141., 0.]),
+            ("aircraft", [39., 90., 141., 0.]),
+        ] {
+            let command = gallery_command(
+                Path::new("cycles.exe"),
+                Path::new("."),
+                kind,
+                &views,
+                "AUTO",
+            );
+            let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+            assert_eq!(args.iter().filter(|&&a| a == "model.xml").count(), 1);
+            let cameras: Vec<_> = args.windows(3).filter(|a| a[0] == "--view").collect();
+            assert_eq!(cameras.len(), views.len());
+            for (i, camera) in cameras.iter().enumerate() {
+                assert_eq!(camera[1], format!("view-{i}.xml"));
+                assert_eq!(camera[2].parse::<f32>().unwrap(), expected[i]);
+            }
+        }
     }
 
     #[test]
-    fn failed_gpu_retries_once_then_stays_on_cpu() {
-        let mut device = "CUDA";
+    fn failed_gallery_retries_once_on_cpu() {
         let mut attempts = Vec::new();
-        for _ in 0..2 {
-            with_cpu_fallback(&mut device, |d| {
-                attempts.push(d.to_string());
-                if d == "CUDA" {
-                    Err("GPU memory exhausted".into())
-                } else {
-                    Ok(())
-                }
+        with_cpu_fallback(false, |device| {
+            attempts.push(device.clone());
+            if device == "AUTO" {
+                *device = "CUDA".to_owned();
+                Err("GPU memory exhausted".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, ["AUTO", "CPU"]);
+    }
+
+    #[test]
+    fn failed_cpu_gallery_is_never_retried() {
+        for force_cpu in [true, false] {
+            let mut attempts = 0;
+            assert!(with_cpu_fallback(force_cpu, |device| {
+                attempts += 1;
+                *device = "CPU".to_owned();
+                Err("CPU failed".into())
             })
-            .unwrap();
+            .is_err());
+            assert_eq!(attempts, 1);
         }
-        assert_eq!(attempts, ["CUDA", "CPU", "CPU"]);
-        assert!(with_cpu_fallback(&mut device, |_| Err("CPU failed".into())).is_err());
     }
 
     fn shader_xml(name: &str, paint: bool, aircraft: bool) -> String {
