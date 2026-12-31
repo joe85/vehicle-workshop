@@ -77,7 +77,7 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
   const [handlingUnavailable,setHandlingUnavailable]=useState(false)
   const canTuneHandling=handlingSupported&&!handlingUnavailable
   const [section,setSection]=useState<"handling"|"design"|"mods"|"audio">(handlingSupported?"handling":"design")
-  const [part,setPart]=useState<"plate"|"id"|"paint">("plate")
+  const [part,setPart]=useState<"plate"|"id"|"paint">(handlingSupported?"plate":"paint")
   const identifier=useIdentifier(name,busy,queued?.identifier)
   const [review,setReview]=useState(!!queued)
   const mods=useMods(name,busy,canTuneHandling,visible&&section==="mods"&&!review,queued?.mods,queued?.wheels)

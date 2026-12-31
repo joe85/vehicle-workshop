@@ -74,6 +74,11 @@
 .tuneReview .identifierSummary small{display:block;text-align:right;font-size:14px}
 @container (max-width:680px){.identifierCard label{grid-template-columns:65px minmax(0,1fr) 26px;padding:10px}}
 
+.factoryPaint label{display:grid;gap:8px}
+.factoryPaint select{width:100%;min-width:0;border:1px solid #56565b;border-radius:8px;background:#17171a;color:inherit;padding:10px;font:inherit}
+.factoryPaint>div,.factoryPaint span{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.factoryPaint>div{margin-top:12px;column-gap:24px;font-size:14px}
+.factoryPaint i{width:24px;height:24px;border-radius:50%;border:1px solid #ffffff50}
 .paintPanel{flex:1;margin:12px;overflow:auto}
 .paintModes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .paintModes button{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:16px;text-align:left;border:1px solid #56565b;border-radius:9px;background:#17171ad9}

@@ -415,6 +415,7 @@ use std::collections::{HashMap, HashSet};
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
+    pub factory: crate::preview_style::VehiclePaint,
     pub plate_mounts: crate::convert::plates::Mounts,
     pub plate: Option<Texture>,
     pub front_entries: crate::convert::entry::FrontEntries,
@@ -448,10 +449,9 @@ pub struct PrepareOptions {
     pub pearl: Option<[u8; 3]>,
     pub dashboard: Option<[u8; 3]>,
     pub secondary_trim: Option<[u8; 3]>,
-    pub bike_paint: Option<[u8; 3]>,
+    pub bike_livery_colour: Option<[u8; 3]>,
     pub paint_layers: HashMap<usize, String>,
     pub matte_trim: HashSet<usize>,
-    pub paint4_swatch: Option<(String, u64, i64)>,
     pub paint_swatch: Option<(String, u64, i64)>,
     pub secondary_swatch: Option<(String, u64, i64)>,
     pub finish_namespace: Option<String>,
@@ -594,15 +594,7 @@ fn fixed_paint_eligible(
     }
 }
 
-/// The panel texture of the car when it has a pattern. A plain one is replaced by the colour itself.
-fn patterned_base(shader: &Shader, assets: &HashMap<String, Texture>) -> Option<String> {
-    let name = shader.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
-        .value.get("name")?.as_str()?.to_lowercase();
-    let tex = assets.get(&name)?;
-    let rgba = decode_rgba_bytes(tex.mips.first()?, tex.width, tex.height, tex.dxgi_format).ok()?;
-    let first = rgba.get(..3)?;
-    rgba.chunks_exact(4).any(|p| (0..3).any(|i| p[i].abs_diff(first[i]) > 8)).then_some(name)
-}
+use crate::preview_style::panel_pattern as patterned_base;
 
 #[test]
 fn only_a_patterned_panel_texture_is_kept_under_a_picked_colour() {
@@ -1707,7 +1699,9 @@ pub fn materials_and_geometry(
         let mesh_finish = source.zip(assets)
             .and_then(|(s, a)| mapping::mesh_trim_finish(s, |name| a.get(name)));
         let plate = source.is_some_and(|s| s.name.as_deref() == Some("vehicle_licenseplate"));
-        let trim = source.and_then(|s| {
+        let panel = source.and_then(|s| o.factory.panel(s, |n| assets.is_some_and(|a| a.contains_key(n)))).filter(|_| !plate && !custom && !masked && !body_atlas);
+        let factory_chrome = panel.zip(source).is_some_and(|(p, s)| p.native_chrome(s, o.paint_layers.contains_key(&index)));
+        let trim = source.filter(|_| !factory_chrome).and_then(|s| {
             let paint = crate::preview_style::mesh_tint(s, o.secondary_trim, o.dashboard)?;
             o.finish_namespace.as_ref()?;
             let diffuse = s.params.iter().find(|p| p.name.as_deref() == Some("DiffuseSampler"))?
@@ -1726,7 +1720,9 @@ pub fn materials_and_geometry(
             let tex = assets.get(&diffuse)?;
             (!tex.mips.is_empty() && tex.depth <= 1).then_some((Some(diffuse), paint))
         });
-        let finish = if trim.is_some() || plate || o.matte_trim.contains(&index) {
+        let finish = if factory_chrome {
+            Some(mapping::TrimFinish::Chrome)
+        } else if trim.is_some() || plate || o.matte_trim.contains(&index) {
             Some(mapping::TrimFinish::Textured)
         } else {
             mesh_finish
@@ -1802,7 +1798,7 @@ pub fn materials_and_geometry(
                 && (has_list_prefix(&plan, [2.0, 1.0, 1.0])
                     || (has_list_prefix(&plan, [2.0, 2.0, 2.0]) && o.secondary_swatch == o.paint_swatch))
         });
-        if !custom && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
+        if !custom && !chrome && two_lyr && plan.v_shader.starts_with("vehicle_paint") {
             if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
                 if let Some(n) = secondary_diffuse(rec) {
                     let low = n.to_ascii_lowercase();
@@ -1958,7 +1954,7 @@ pub fn materials_and_geometry(
                         && secondary_diffuse(rec).is_some_and(|name| name.eq_ignore_ascii_case(&st))
                     {
                         livery_uv.insert(here);
-                        if let Some(name) = o.bike_paint
+                        if let Some(name) = o.bike_livery_colour
                             .filter(|_| plan.v_shader == "vehicle_paint3" && has_list_prefix(&plan, [2., 1., 1.]))
                             .and_then(|rgb| mapping::bike_livery(&st, assets?, rgb))
                         {
@@ -1977,14 +1973,10 @@ pub fn materials_and_geometry(
         let primary_trim = o.paint_swatch.is_some() && source.is_some_and(|s| {
             crate::preview_style::plain_primary_trim(s, |n| assets.is_some_and(|a| a.contains_key(n)))
         });
-        if (plan.v_shader.starts_with("vehicle_paint") || primary_trim) && two_lyr && !full_livery_applied {
+        if (plan.v_shader.starts_with("vehicle_paint") || primary_trim) && two_lyr && !chrome && !full_livery_applied {
             let primary = primary_trim || has_list_prefix(&plan, [2.0, 1.0, 1.0]);
             let swatch = if primary {
-                if plan.v_shader == "vehicle_paint4" {
-                    o.paint4_swatch.as_ref()
-                } else {
-                    o.paint_swatch.as_ref()
-                }
+                o.paint_swatch.as_ref()
             } else if has_list_prefix(&plan, [2.0, 2.0, 2.0]) {
                 o.secondary_swatch.as_ref()
             } else {
@@ -1993,16 +1985,18 @@ pub fn materials_and_geometry(
             let swatch = swatch.filter(|_| {
                 reg.contains("standard_vehicle")
                     && (primary_trim || picked.is_some()
+                        || (panel.is_some() && matches!(plan.v_shader.as_str(), "vehicle_paint1" | "vehicle_paint2")
+                            && o.livery.is_none() && !o.paint_layers.contains_key(&index))
                         || (o.livery.is_none() && fixed_paint_eligible(&plan, d5.shaders.get(index), assets)))
             });
             if let Some((name, key, hash)) = swatch {
                 let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
                 fixed.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
                 fixed.set_texture("SpecularTex", Some("C519947BDA597C29"), "native specular", Some(0xF16081FC))?;
-                fixed.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "single authored car paint", Some(*hash))?;
+                fixed.set_texture("DiffuseTex", Some(&format!("{key:016X}")), "selected vehicle paint", Some(*hash))?;
                 let slot = fixed.schema.param("DiffuseTex")?.slot.ok_or("Missing diffuse slot")? as usize;
                 fixed.textures[slot].as_mut().ok_or("Missing paint texture")?.set("source_texture", name.as_str());
-                if let (Some(colour), Some(namespace), Some(assets)) = (picked, &o.finish_namespace, assets) {
+                if let (Some(colour), Some(namespace), Some(assets)) = (panel.map(|p| p.rgb).or(picked), &o.finish_namespace, assets) {
                     if let Some(base) = source.and_then(|s| patterned_base(s, assets)) {
                         crate::materials::finish::bind_colour_texture(&mut fixed, namespace, assets, finishes, &base, colour,
                             crate::materials::finish::ColourOp::Panel)?;
@@ -2028,7 +2022,7 @@ pub fn materials_and_geometry(
                 lin.push(0.0);
                 mat.as_mut()
                     .ok_or("'NoneType' object has no attribute 'set_value'")?
-                    .set_value("TintOverride", &lin, "single authored car paint")?;
+                    .set_value("TintOverride", &lin, "selected vehicle paint")?;
                 report.add(
                     "approximation",
                     "materials",
@@ -2073,7 +2067,7 @@ pub fn materials_and_geometry(
             if let Some(power) = source.and_then(|s| crate::preview_style::wheel_reflection(s, &d5.shaders)) {
                 extras.set("wheel_reflection", power as f64);
             }
-            if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index), o.primary_color.or(o.bike_paint)) {
+            if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index), o.primary_color) {
                 if plan.target.as_deref() == Some("standard_vehicle") {
                     if matches!(plan.v_shader.as_str(), "vehicle_paint3" | "vehicle_paint4") {
                         if let Some(pearl) = source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)) {
@@ -2106,7 +2100,12 @@ pub fn materials_and_geometry(
                     }
                     crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
                 }
-                crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
+                if let Some(paint) = panel.filter(|_| mat.schema.name.as_deref() == Some("standard_vehicle")
+                    && !o.matte_trim.contains(&index) && extras.get("fixed_pearl").is_none()) {
+                    crate::materials::finish::bind_factory_finish(&mut mat, namespace, assets, finishes, paint, &mut extras)?;
+                } else {
+                    crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
+                }
             }
         }
         for t in mat.textures.iter_mut().flatten() {
@@ -2210,6 +2209,12 @@ pub fn materials_and_geometry(
             extras.set("finish", Value::Dict(finish));
             let reason = if chrome { "reflective trim" } else { "shared chrome swatch" };
             report.add("approximation", "materials", format!("shader {here}: {reason} mapped to preset 11"));
+        }
+        if let Some(id) = panel.and_then(|p| p.id) {
+            if let Some(Value::Dict(mut finish)) = extras.get("finish").cloned() {
+                finish.set("paint_id", id as i64);
+                extras.set("finish", Value::Dict(finish));
+            }
         }
         shaders.push(Shader {
             name: mat.schema.name.clone(),

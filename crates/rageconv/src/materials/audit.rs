@@ -233,11 +233,12 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
         row.set("outputs", Value::Dict(outs));
         row.set("target", m.schema.label());
         row.set("bucket", s.draw_bucket);
-        if let Some(expected) = s
+        let native_chrome = s.extras.get("explicit_chrome").is_some();
+        if let Some(expected) = native_chrome.then_some("chrome").or_else(|| s
             .extras
             .get("source_material")
             .and_then(|source| source.get("finish_intent"))
-            .and_then(Value::as_str)
+            .and_then(Value::as_str))
             .filter(|_| {
                 matches!(
                     m.schema.label().as_str(),
@@ -323,7 +324,7 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
             }
             row.set("diffuse", name.map(String::from));
             if key.is_empty() {
-                risks.push("diffuse has no source texture binding".into());
+                if !native_chrome { risks.push("diffuse has no source texture binding".into()); }
                 continue;
             }
             let Some(tx) = assets.get(&key) else { continue };

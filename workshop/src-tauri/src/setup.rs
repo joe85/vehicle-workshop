@@ -186,15 +186,19 @@ pub(super) async fn install_plugin(
 }
 
 fn install(dir: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<()> {
+    install_for_vehicle(dir, folder, plugin, replace, None).map(|_| ())
+}
+
+fn install_for_vehicle(dir: &Path, folder: &Path, plugin: Plugin, replace: bool, vehicle: Option<&str>) -> Result<Option<String>> {
     if runner(dir).as_deref() != Some(folder) || !launcher::valid_runner(folder) {
         return Err("Runner folder changed. Check setup again.".into());
     }
     launcher::ensure_game_closed().map_err(err)?;
     copy_plugin(&plugin.source()?, folder, plugin, replace)?;
     if plugin == Plugin::Browser {
-        super::converter::arrivals(dir, &launcher::vehicles(folder).map_err(err)?)?;
+        return super::converter::arrivals(dir, &launcher::vehicles(folder).map_err(err)?, vehicle);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn copy_plugin(source: &Path, folder: &Path, plugin: Plugin, replace: bool) -> Result<()> {
@@ -266,8 +270,9 @@ pub(super) fn prepare_pool(dir: &Path, root: &Path) -> Result<()> {
 pub(super) fn vehicle_plugins(dir: &Path, root: &Path, vehicle: Option<&str>) -> Option<String> {
     let mut messages = vec![];
     if let Some(folder) = runner(dir).filter(|p| launcher::vehicles(p).ok().as_deref() == Some(root)) {
-        if let Err(e) = install(dir, &folder, Plugin::Browser, true) {
-            messages.push(format!("Vehicle installation succeeded. {e} Check Settings → Open setup → Workshop menu."));
+        match install_for_vehicle(dir, &folder, Plugin::Browser, true, vehicle) {
+            Ok(warning) => messages.extend(warning),
+            Err(e) => messages.push(format!("Vehicle installation succeeded. {e} Check Settings → Open setup → Workshop menu.")),
         }
     }
     messages.extend(flight_plugin(dir, root, vehicle));

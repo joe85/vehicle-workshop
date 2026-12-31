@@ -19,7 +19,7 @@ import "./style.css"
 import { Gallery, views, type Angle } from "./Gallery"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
-type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; hasMods?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
+type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
 type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
 type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; bogdy:boolean; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
@@ -45,7 +45,6 @@ function combineVehicles(rows:Vehicle[],root:string){
     const pkg=cars.get(name)
     cars.set(name,{...(pkg??source),name,source:source.name,imported_at:source.imported_at||pkg?.imported_at||0,
       sourceReady:!source.missing.length&&["","_hi","_mid"].some(s=>source.files.includes(source.name+s+".yft")),
-      hasMods:source.files.includes("carcols.meta"),
       image:source.image??pkg?.image??null,
       dimensions:source.dimensions,
       usePackageGallery:!source.image&&!!pkg?.image})
@@ -349,6 +348,7 @@ function Workshop(){
   }
   const [setupError,setSetupError]=useState("")
   const [pluginWarning,setPluginWarning]=useState("")
+  const [vehicleWarnings,setVehicleWarnings]=useState<Record<string,string>>({})
   const [success,setSuccess]=useState("")
   useEffect(()=>{
     if(!success)return
@@ -466,7 +466,8 @@ function Workshop(){
     const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
     if(action==="prepare")return
-    setPluginWarning(warning??"")
+    // Queued installs can finish while a different vehicle is open.
+    setVehicleWarnings(prev=>({...prev,[name]:warning??""}))
     try{
       if(action==="install"||action==="rebuild")localStorage.setItem(installKey(root,name),String(Date.now()))
       else localStorage.removeItem(installKey(root,name))
@@ -911,11 +912,11 @@ function Workshop(){
   const notice=(message:string,dismiss:()=>void)=>message&&<div role="alert">{message}<button onClick={dismiss} aria-label={t("common.dismiss")}><X size={17}/></button></div>
   const preparing=running.some(item=>item.name===selection&&item.kind==="Preparation")
   const labOpen=tuning==="open"
-  const canTune=selected?.sourceReady&&data?.packaging&&(!selected.dimensions||selected.hasMods)
+  const canTune=selected?.sourceReady&&data?.packaging
   const tabs=canTune&&<div className="vehicleTabs" role="group" aria-label={t("vehicle.tabsLabel")}>
     <button aria-pressed={!labOpen} disabled={!!busy} onClick={()=>{if(labOpen)setTuning("hidden")}}><CarFront size={17}/>{t("vehicle.overview")}</button>
     <button aria-pressed={labOpen} disabled={!!busy||selected.build?.status==="newer"||(selected.installed&&!data.online)}
-      onClick={()=>setTuning("open")}><SlidersHorizontal size={16}/>{t("vehicle.tuneCar")}</button>
+      onClick={()=>setTuning("open")}><SlidersHorizontal size={16}/>{t("vehicle.tuning")}</button>
   </div>
   const toast=success&&<div className="installedToast" role="status"><CheckCheck size={22}/><strong>{success}</strong>
     <button onClick={()=>setSuccess("")} aria-label={t("vehicle.dismissInstallNotice")}><X size={17}/></button></div>
@@ -1127,7 +1128,7 @@ function Workshop(){
         {selected.image&&selected.source&&previewErrors[selected.source]&&<div role="alert">{previewErrors[selected.source]}
           <button className="outline" onClick={()=>queuePreview(selected.source!)}>{t("plate.galleryRetry")}</button></div>}
         {vehicleError?.name===selected.name&&notice(vehicleError.message,()=>setVehicleError(undefined))}
-        {notice(pluginWarning,()=>setPluginWarning(""))}
+        {vehicleWarnings[selected.name]&&notice(vehicleWarnings[selected.name],()=>setVehicleWarnings(prev=>({...prev,[selected.name]:""})))}
         {previewSource ? previewErrors[previewSource]
           ? <div role="alert">{t("vehicle.previewFailedRetry", { error: previewErrors[previewSource] })}</div>
           : <div className="gallery">

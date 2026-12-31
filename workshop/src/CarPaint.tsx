@@ -3,9 +3,11 @@ import {invoke} from "@tauri-apps/api/core"
 import {LoaderCircle,Undo2} from "lucide-react"
 import {useTranslation} from "react-i18next"
 
-/** `original`, `unlocked` or `#rrggbb`. */
+/** `original`, `factory-N`, `unlocked` or `#rrggbb`. */
 export type Paint=string
-type PaintInfo={saved:Paint;factory:string|null;fixed:boolean;car:boolean}
+type Swatch={id:number;rgb:[number,number,number];finish:"anodized"|"pearl"|"chameleon"|"chrome"|"standard"|"matte"|"metallic"|"worn"|"brushed"}
+type FactoryRow={row:number;primary:Swatch;secondary:Swatch;indices:(number|null)[]}
+type PaintInfo={saved:Paint;factory:string|null;fixed:boolean;variations:FactoryRow[];unsupported:number[]}
 const isColour=(paint:string)=>/^#[0-9a-f]{6}$/i.test(paint)
 const swatches=["#0d1116","#fffff6","#999da0","#454b4f","#c00e1a","#f27d20","#ffcf20","#155c2d","#2354a1","#0b9cf1","#621276","#df5891"]
 
@@ -29,11 +31,19 @@ export function usePaint(vehicle:string,busy:boolean,queued?:Paint){
     return ()=>{live=false}
   },[vehicle,attempt])
 
-  const custom=draft!=="original"&&draft!=="unlocked"
-  const invalid=custom&&!isColour(draft)
+  const rows=info?.variations??[]
+  const factory=draft==="original"||draft.startsWith("factory-")
+  const selected=draft==="original"?rows[0]:rows.find(r=>draft===`factory-${r.row}`)
+  const custom=!factory&&draft!=="unlocked"
+  const invalid=custom&&!isColour(draft)||draft.startsWith("factory-")&&!selected
   const value=draft.toLowerCase()
   const dirty=!!info&&value!==info.saved
-  const label=(paint:Paint)=>paint==="original"?t("paint.original"):paint==="unlocked"?t("paint.unlocked"):paint
+  const describe=(p:Swatch)=>`${p.id} · ${t(`paint.${p.finish}`)}`
+  const label=(paint:Paint)=>{
+    const row=rows.find(r=>paint===`factory-${r.row}`)
+    if(row)return `#${row.row}  ${describe(row.primary)} / ${describe(row.secondary)}`
+    return paint==="original"?t("paint.original"):paint==="unlocked"?t("paint.unlocked"):paint
+  }
   function pick(next:string){
     if(isColour(next))setColour(next)
     setDraft(next)
@@ -42,19 +52,32 @@ export function usePaint(vehicle:string,busy:boolean,queued?:Paint){
     <button role="radio" aria-checked={selected} disabled={busy||disabled} onClick={choose}>
       <strong>{t(`paint.${mode}`)}</strong><small>{t(`paint.${mode}Help`)}</small>
     </button>
-  const actions=info?.car&&<button disabled={busy||!dirty} onClick={()=>pick(info.saved)}><Undo2 size={16}/>{t("paint.reset")}</button>
+  const actions=info&&<button disabled={busy||!dirty} onClick={()=>pick(info.saved)}><Undo2 size={16}/>{t("paint.reset")}</button>
   const editorView=error?<div className="plateAvailability" role="alert">
     <p>{error}</p><button className="outline" onClick={()=>retry(n=>n+1)}>{t("plate.retry")}</button>
   </div>:!info?<div className="plateAvailability" role="status"><LoaderCircle className="spin"/></div>:
-    !info.car?<div className="plateAvailability"><p>{t("paint.carsOnly")}</p></div>:
     <div className="platePanel paintPanel">
       <h3>{t("paint.title")}</h3>
       <div className="paintModes" role="radiogroup" aria-label={t("paint.title")}>
-        {option("original",draft==="original",()=>setDraft("original"))}
+        {option("original",factory,()=>setDraft("original"))}
         {option("unlocked",draft==="unlocked",()=>setDraft("unlocked"),!info.fixed&&draft!=="unlocked")}
         {option("colour",custom,()=>{if(!custom)setDraft(colour)})}
       </div>
-      {!info.fixed&&<p>{t("paint.notFixed")}</p>}
+      {factory&&rows.length>0&&<div className="factoryPaint">
+        <label>{t("paint.combination")}
+          <select disabled={busy} value={selected?`factory-${selected.row}`:draft}
+            onChange={e=>pick(e.target.value===`factory-${rows[0].row}`?"original":e.target.value)}>
+            {rows.map(row=><option key={row.row} value={`factory-${row.row}`}>{label(`factory-${row.row}`)}</option>)}
+          </select>
+        </label>
+        {selected&&<div>{(["primary","secondary"] as const).map(slot=>{
+          const p=selected[slot]
+          return <span key={slot}><i style={{background:p.finish==="chrome"?"linear-gradient(135deg,#666,#fff,#454950,#fff)":`rgb(${p.rgb.join(",")})`}}/>
+            {t(`paint.${slot}`)} · {describe(p)}</span>
+        })}</div>}
+      </div>}
+      {!!info.unsupported?.length&&<p role="status">{t("paint.unsupported",{rows:info.unsupported.join(", ")})}</p>}
+      {!info.fixed&&!info.unsupported?.length&&<p>{t("paint.notFixed")}</p>}
       {custom&&<div className="paintColour">
         <input type="color" aria-label={t("paint.colour")} disabled={busy} value={isColour(draft)?draft:colour}
           onChange={e=>pick(e.target.value)}/>

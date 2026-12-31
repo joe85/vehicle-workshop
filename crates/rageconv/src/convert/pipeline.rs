@@ -1116,25 +1116,26 @@ fn convert_level(
     for tx in &texs {
         assets.insert(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase(), tx.clone());
     }
-    let local = if o.textures == "embedded" && o.name.is_some() {
-        crate::preview_style::selected_finish(folder, &model, &g5.fragment.drawable, &assets, o.livery.as_deref())
-    } else {
-        Default::default()
-    };
+    let (mut factory, local) = crate::preview_style::resolve_paint(
+        folder, &model, o.paint, &g5.fragment.drawable, &assets, o.livery.as_deref(),
+    )?;
     let bike = crate::preview_style::motorcycle(folder, &model, &bone_names);
-    let [authored, mut secondary_paint] = local.factory_pair.map(|pair| pair.map(Some))
-        .unwrap_or_else(|| crate::preview_style::fixed_vehicle_paints(folder, &model, aircraft));
-    let picked = o.paint.colour().filter(|_| !aircraft && !boat && !bike);
-    if picked.is_some() && secondary_paint.is_some() && secondary_paint == authored {
-        secondary_paint = picked; // A car in one colour stays in one colour.
+    if o.secondary_color.is_some() { factory.secondary = None; }
+    let authored = factory.primary.map(|p| p.rgb);
+    let secondary_paint = factory.secondary.map(|p| p.rgb);
+    let picked = o.paint.colour();
+    if let Some(row) = factory.row {
+        report.add("info", "materials", format!("Factory row {row}, primary {:?}, secondary {:?}", factory.primary, factory.secondary));
     }
     // Leave the panels on the native paint so they can be resprayed, unless artwork has to be blended into the colour.
-    let repaintable = o.paint == crate::paint_choice::PaintChoice::Unlocked && !aircraft && authored.is_some()
+    let repaintable = o.paint == crate::paint_choice::PaintChoice::Unlocked && authored.is_some()
         && crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets).is_empty()
         && local.liveries.is_empty();
     let primary = picked.or(authored).filter(|_| !repaintable);
     if repaintable {
-        report.add("info", "materials", "Single factory colour left on repaintable native paint");
+        factory.primary = None;
+        factory.pearl = None;
+        report.add("info", "materials", "Primary colour left on repaintable native paint");
     }
     let mut bake = |[r, g, b]: [u8; 3]| {
         let name = format!("rvc_paint_{r:02x}{g:02x}{b:02x}");
@@ -1156,26 +1157,14 @@ fn convert_level(
         None
     };
     let paint_swatch = primary.and_then(&mut bake);
-    // Empty paint4 overlays can expose the donor's weathered panel finish.
-    // Give these plain panels a clean single-layer factory swatch instead.
-    let paint4_swatch = if primary.is_none() && !aircraft && !boat
-        && g5.fragment.drawable.shaders.iter().any(|s| s.name.as_deref() == Some("vehicle_paint4"))
-    {
-        picked.or_else(|| crate::preview_style::first_primary(folder, &model)).and_then(&mut bake)
-    } else {
-        paint_swatch.clone()
-    };
     let secondary_swatch = if o.secondary_color.is_some() {
         None // Respect an explicit --secondary-color.
-    } else if secondary_paint.is_some() && secondary_paint == picked.or(authored) && paint4_swatch.is_some() {
-        paint4_swatch.clone()
+    } else if secondary_paint.is_some() && secondary_paint == picked.or(authored) && paint_swatch.is_some() {
+        paint_swatch.clone()
     } else {
         secondary_paint.and_then(bake)
     };
-    let mut secondary = o.secondary_color;
-    if boat && secondary.is_none() {
-        secondary = crate::preview_style::single_car_paint(folder, &model, true).map(|c| [c.0, c.1, c.2]);
-    }
+    let secondary = o.secondary_color;
     let wheels = crate::convert::wheels::extract_wheels(&g5.fragment)?;
     let sockets: Option<Value> = fit_sockets(&mut g5, yft, o)?.filter(|s| !s.is_empty()).map(|s| {
         let repr = s.iter().map(|(k, v)| format!("'{k}': '{v}'")).collect::<Vec<_>>().join(", ");
@@ -1190,9 +1179,9 @@ fn convert_level(
     for tx in &texs {
         assets.entry(tx.name.clone().unwrap_or_else(|| "None".into()).to_lowercase()).or_insert_with(|| tx.clone());
     }
-    let bike_paint = if bike { crate::preview_style::first_primary(folder, &model) } else { None };
+    let bike_livery_colour = authored.filter(|_| bike);
     let mut paint_layers = std::collections::HashMap::new();
-    if primary.or(bike_paint).is_some() && o.name.is_some() {
+    if primary.is_some() && o.name.is_some() {
         paint_layers = crate::materials::mapping::paint_layers(&g5.fragment.drawable, &assets);
         let removed = crate::convert::extras::resolve_paint_overlap(&mut g5.fragment.drawable, &paint_layers);
         if bike {
@@ -1205,7 +1194,7 @@ fn convert_level(
             report.add("approximation", "geometry", format!("Omitted {removed} duplicate faces under painted panels"));
         }
     }
-    if primary.or(bike_paint).is_some() {
+    if primary.is_some() {
         paint_layers.extend(local.liveries);
     }
     let mut expected = vec![];
@@ -1247,12 +1236,12 @@ fn convert_level(
         primary_color: primary,
         picked_paint: picked.is_some(),
         // The factory pearl belongs to the factory colour.
-        pearl: crate::preview_style::car_pearl(folder, &model).filter(|_| picked.is_none()),
-        dashboard: crate::preview_style::dashboard_paint(folder, &model),
-        secondary_trim: secondary_paint.filter(|_| !aircraft && secondary.is_none()),
-        bike_paint,
+        factory,
+        pearl: factory.pearl,
+        dashboard: factory.dashboard.or_else(|| crate::preview_style::dashboard_paint(folder, &model)),
+        secondary_trim: secondary_paint,
+        bike_livery_colour,
         paint_layers,
-        paint4_swatch,
         paint_swatch,
         secondary_swatch,
         finish_namespace: o.name.clone().filter(|_| o.textures == "embedded"),
@@ -1263,7 +1252,7 @@ fn convert_level(
         livery_paintable: o.livery_paintable,
         livery_bg: o.livery_bg.or_else(|| {
             g5.fragment.drawable.extras.get("kit_livery")?;
-            crate::preview_style::first_primary(folder, &model)
+            authored
         }),
         extra_shader_records,
         ..rig_options(yft, o)

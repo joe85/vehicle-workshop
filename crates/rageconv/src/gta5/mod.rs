@@ -25,7 +25,7 @@ pub struct MetaXml<'a> {
 
 impl<'a> MetaXml<'a> {
     pub fn new(xml: &'a str) -> Self {
-        Self { text: clean_comments(xml), repaired: Default::default() }
+        Self { text: clean_comments(xml.trim_end_matches('\0')), repaired: Default::default() }
     }
 
     pub fn parse(&self) -> Result<roxmltree::Document<'_>, roxmltree::Error> {

@@ -97,6 +97,25 @@ fn solid(
     Ok(name)
 }
 
+pub(crate) fn bind_factory_finish(
+    mat: &mut MaterialInstance, namespace: &str, assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>, paint: crate::preview_style::Paint, extras: &mut Dict,
+) -> Result<(), String> {
+    let [metal, rough] = paint.finish.response();
+    let pixel = [metal, rough, 255, 255];
+    let name = format!("rvc_paint_finish_{metal:02x}{rough:02x}");
+    let name = solid(namespace, name, pixel.repeat(16), 28, assets, generated)?;
+    let key = name_hash(&format!("{namespace}/{name}").to_lowercase());
+    mat.set_texture(SPEC, Some(&format!("{key:016X}")), "factory finish", Some(joaat(&name) as i64))?;
+    let slot = mat.schema.param(SPEC)?.slot.ok_or("Missing paint finish slot")? as usize;
+    mat.textures[slot].as_mut().ok_or("Missing paint finish")?.set("source_texture", name.as_str());
+    let mut details = Dict::new();
+    details.set("method", format!("estimated factory {:?}", paint.finish));
+    details.set("binding", name);
+    extras.set("finish", Value::Dict(details));
+    Ok(())
+}
+
 /// Bind the measured pair together. In particular the finish is already
 /// linear roughness, so it must bypass the ordinary V gloss inversion.
 pub(crate) fn bind_calibrated(
@@ -269,7 +288,7 @@ pub(crate) fn bind_colour_texture(
     let (name, label) = match op {
         ColourOp::Overlay | ColourOp::OverlayPaint4 => (format!("rvc_layer_{:08x}", joaat(source)), "paint with livery"),
         ColourOp::Tint => (format!("rvc_tint_{:08x}_{:02x}{:02x}{:02x}", joaat(source), paint[0], paint[1], paint[2]), "palette trim"),
-        ColourOp::Panel => (format!("rvc_panel_{:08x}", joaat(source)), "picked paint"),
+        ColourOp::Panel => (format!("rvc_panel_{:08x}_{:02x}{:02x}{:02x}", joaat(source), paint[0], paint[1], paint[2]), "picked paint"),
     };
     let hash = joaat(&name) as i64;
     let key = name_hash(&format!("{namespace}/{name}").to_lowercase());

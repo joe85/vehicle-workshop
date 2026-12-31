@@ -586,7 +586,7 @@ async fn change_package(
             let _ = progress.send("Preparing Workshop menu and arrival effects".to_owned());
             setup::vehicle_plugins(&dir, &root, Some(&name))
         } else if changes_fleet && setup::target(&dir).as_ref() == Some(&root) {
-            converter::arrivals(&dir, &root).err()
+            converter::arrivals(&dir, &root, None).err()
         } else {
             None
         })

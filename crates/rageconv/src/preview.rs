@@ -53,10 +53,10 @@ fn material(
     assets: &HashMap<String, Texture>,
     paints: &(String, String),
     aircraft: bool,
-    bike_paint: Option<[u8; 3]>,
+    bike_livery_colour: Option<[u8; 3]>,
     paint_layer: Option<&str>,
 ) -> Material {
-    material_with(s, assets, None, paints, aircraft, bike_paint, paint_layer)
+    material_with(s, assets, None, paints, aircraft, bike_livery_colour, paint_layer)
 }
 
 fn material_with(
@@ -65,7 +65,7 @@ fn material_with(
     extra_assets: Option<&HashMap<String, Texture>>,
     paints: &(String, String),
     aircraft: bool,
-    bike_paint: Option<[u8; 3]>,
+    bike_livery_colour: Option<[u8; 3]>,
     paint_layer: Option<&str>,
 ) -> Material {
     let lookup = |k: &str| extra_assets.and_then(|m| m.get(k)).or_else(|| assets.get(k));
@@ -165,7 +165,7 @@ fn material_with(
                 None
             } else {
                 let selected = paint_layer.or_else(|| {
-                    bike_paint.filter(|_| key == "vehicle_paint3" && !secondary)
+                    bike_livery_colour.filter(|_| key == "vehicle_paint3" && !secondary)
                         .and_then(|rgb| rageconv::materials::mapping::bike_livery(&second, assets, rgb))
                 });
                 decode(selected.unwrap_or(&second))
@@ -847,29 +847,13 @@ pub fn run(folder: &Path) -> Result<()> {
     let bones = &d.skeleton.as_ref().unwrap().bones;
     let saved_mods = crate::package::mods::load_selection(&folder.join(crate::package::mods::FILE))?;
     let selected_livery = crate::package::mods::resolve_livery(folder, &saved_mods)?;
-    let local = style::selected_finish(folder, model, d, &assets, selected_livery.as_deref());
-    let picked = rageconv::paint_choice::PaintChoice::load(folder)?.colour().filter(|_| !matches!(kind, "aircraft" | "boat" | "bike"));
-    let mut paints = if let Some([p, s]) = local.factory_pair {
-        let hex = |[r, g, b]: [u8; 3]| format!("{r:02x}{g:02x}{b:02x}");
-        (hex(p), hex(s))
-    } else {
-        style::paints(folder, model, None, &names)
-    };
-    let dashboard = style::dashboard_paint(folder, model);
-    let [authored, mut secondary] = local.factory_pair.map(|pair| pair.map(Some))
-        .unwrap_or_else(|| style::fixed_car_paints(folder, model));
-    if let Some([r, g, b]) = picked {
-        let hex = format!("{r:02x}{g:02x}{b:02x}");
-        if paints.0 == paints.1 {
-            paints.1 = hex.clone();
-        }
-        paints.0 = hex;
-        if secondary.is_some() && secondary == authored {
-            secondary = picked;
-        }
-    }
-    let pearl = style::car_pearl(folder, model).filter(|_| picked.is_none());
-    let bike_paint = if kind == "bike" { style::first_primary(folder, model) } else { None };
+    let choice = rageconv::paint_choice::PaintChoice::load(folder)?;
+    let (factory, local) = style::resolve_paint(folder, model, choice, d, &assets, selected_livery.as_deref())?;
+    let paints = factory.pair(folder, model, &names);
+    let dashboard = factory.dashboard.or_else(|| style::dashboard_paint(folder, model));
+    let secondary = factory.secondary.map(|p| p.rgb);
+    let pearl = factory.pearl;
+    let bike_livery_colour = factory.primary.filter(|_| kind == "bike").map(|p| p.rgb);
     let level = preview_level(d).ok_or("No preview geometry")?;
     let mut mats: Vec<_> = d
         .shaders
@@ -884,7 +868,15 @@ pub fn run(folder: &Path) -> Result<()> {
                 };
             }
             let layer = local.bindings.get(&i).or_else(|| layers.get(&i)).map(String::as_str);
-            let mut m = material(s, &assets, &paints, kind == "aircraft", bike_paint, layer);
+            let mut m = material(s, &assets, &paints, kind == "aircraft", bike_livery_colour, layer);
+            let paint = factory.panel(s, |n| assets.contains_key(n));
+            if paint.is_some_and(|p| p.native_chrome(s, layer.is_some()))
+            {
+                let mut chrome = Material::opaque_trim([255.; 3]);
+                chrome.trim_metal = Some(1.);
+                chrome.gloss = 1.;
+                return chrome;
+            }
             let tint = style::mesh_tint(s, secondary, dashboard);
             let panel = m.tex.as_ref().filter(|_| m.uses_livery_uv).and_then(|(w,h,rgba)| {
                 rageconv::materials::livery::compose_panel(d, i, &assets, (*w,*h,rgba),
@@ -911,6 +903,23 @@ pub fn run(folder: &Path) -> Result<()> {
             }
             if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) && m.trim_metal.is_none() {
                 m.pearl = style::pearl_finish(s, pearl);
+            }
+            if let Some(paint) = paint.filter(|_| m.trim_metal.is_none() && m.pearl.is_none()
+                && !m.glass && !m.lit && !m.uses_livery_uv) {
+                let [metal, rough] = paint.finish.response();
+                m.trim_metal = Some(f32::from(metal) / 255.);
+                m.gloss = 1. - f32::from(rough) / 255.;
+                if m.paint && m.tex.is_none() && layer.is_none() {
+                    if let Some(base) = style::panel_pattern(s, &assets) {
+                        let t = &assets[&base];
+                        let (w,h) = (t.width as usize, t.height as usize);
+                        if let Ok(mut image) = decode_rgba(&t.mips[0], w, h, t.dxgi_format) {
+                            style::tint_secondary(&mut image.data, paint.rgb);
+                            for p in image.data.chunks_exact_mut(4) { p[3] = 255; }
+                            m.tex = Some((w,h,image.data));
+                        }
+                    }
+                }
             }
             if local.matte.contains(&i) {
                 matte_trim(s, &assets, &mut m);
@@ -1351,7 +1360,9 @@ pub fn render_mods(folder: &Path) -> Result<()> {
             }
         }
     }
-    let paints = style::paints(folder, model, None, &[]);
+    let choice = rageconv::paint_choice::PaintChoice::load(folder)?;
+    let (paint, _) = style::resolve_paint(folder, model, choice, &Drawable::default(), &assets, None)?;
+    let paints = paint.pair(folder, model, &[]);
     let base_extra: Option<(Drawable, Vec<Material>)> = if pending.iter().any(|e| e.extra_bone.is_some()) {
         let hi = folder.join(format!("{model}_hi.yft"));
         let src = if hi.is_file() { hi } else { folder.join(format!("{model}.yft")) };
