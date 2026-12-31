@@ -1,8 +1,11 @@
 //! Port of rageconv/convert/pipeline.py: end-to-end GTA V -> GTA VI vehicle conversion and the `convert` CLI.
+use super::bodies::{Body, BodySources};
+use crate::gta6::{synth::Synthesis, writer::Built};
 use crate::ir::{ConversionReport, Fragment};
 use crate::skeleton::shared::SharedRig;
+use crate::validate::{registry::Registry, structural::{self, ValidationReport}};
 use crate::value::{Dict, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const LEVEL_SUFFIXES: [&str; 3] = ["_hi", "_mid", "_lo"];
@@ -441,13 +444,34 @@ fn parse_rgb(text: &str) -> Result<[u8; 3], String> {
     Ok([b(0), b(2), b(4)])
 }
 
+impl ConvertArgs {
+    fn embedded() -> Self {
+        Self { textures: "embedded".into(), derived_bones: "native".into(), ..Default::default() }
+    }
+
+    fn check_inputs(&self) -> Result<(), String> {
+        if self.sources.is_empty() {
+            return Err("the following arguments are required: sources".into());
+        }
+        if let Some(name) = &self.name {
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                return Err("Use only letters, numbers, underscores and hyphens in the model name".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Workshop packages all levels directly, without a CLI output directory.
+    pub fn workshop(name: &str, sources: Vec<String>, ytd: Vec<String>) -> Result<Self, String> {
+        let args = Self { name: Some(name.into()), sources, ytd, levels: true, ..Self::embedded() };
+        args.check_inputs()?;
+        Ok(args)
+    }
+}
+
 /// argparse-compatible parsing of `convert` arguments (after the subcommand name).
 pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
-    let mut a = ConvertArgs {
-        textures: "embedded".into(),
-        derived_bones: "native".into(),
-        ..Default::default()
-    };
+    let mut a = ConvertArgs::embedded();
     let mut out = None;
     let mut i = 0;
     let choice = |opt: &str, v: &str, choices: &[&str]| -> Result<String, String> {
@@ -519,14 +543,7 @@ pub fn parse_convert_args(args: &[String]) -> Result<ConvertArgs, String> {
         }
         i += 1;
     }
-    if a.sources.is_empty() {
-        return Err("the following arguments are required: sources".into());
-    }
-    if let Some(name) = &a.name {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            return Err("Use only letters, numbers, underscores and hyphens in the model name".into());
-        }
-    }
+    a.check_inputs()?;
     a.out = out.ok_or("the following arguments are required: -o/--out")?;
     Ok(a)
 }
@@ -587,8 +604,8 @@ pub fn main_cli(args: Vec<String>) -> i32 {
 }
 
 /// `ConversionResult`
-pub struct ConversionResult {
-    pub resource: Vec<u8>,
+pub struct ConversionResult<R = Vec<u8>> {
+    pub resource: R,
     pub inflated_cpu: usize,
     pub inflated_gpu: usize,
     pub texture_keys: Vec<(String, u64)>,
@@ -596,6 +613,39 @@ pub struct ConversionResult {
     pub timings: Vec<(String, f64)>,
     pub validation: Option<crate::validate::structural::ValidationReport>,
     pub stats: Dict,
+}
+
+/// The standalone converter emits stored resources. Workshop needs the two
+/// original buffers for native registration and its loose vehicle package.
+trait LevelOutput: Sized + Send {
+    fn encode(syn: &mut Synthesis, order: &str) -> Result<Self, String>;
+    fn sizes(&self) -> Result<(usize, usize), String>;
+    fn validate(&mut self, keys: &HashSet<u64>, reg: Option<&Registry>) -> Result<ValidationReport, String>;
+}
+
+impl LevelOutput for Vec<u8> {
+    fn encode(syn: &mut Synthesis, order: &str) -> Result<Self, String> {
+        syn.write(order, 9)
+    }
+    fn sizes(&self) -> Result<(usize, usize), String> {
+        let r = crate::container::rsc8::Rsc8::parse(self)?;
+        Ok((r.cpu_pages.iter().map(Vec::len).sum(), r.gpu_pages.iter().map(Vec::len).sum()))
+    }
+    fn validate(&mut self, keys: &HashSet<u64>, reg: Option<&Registry>) -> Result<ValidationReport, String> {
+        Ok(structural::validate_bytes(self, Some(keys), reg, "<bytes>"))
+    }
+}
+
+impl LevelOutput for Built {
+    fn encode(syn: &mut Synthesis, order: &str) -> Result<Self, String> {
+        syn.build(order)
+    }
+    fn sizes(&self) -> Result<(usize, usize), String> {
+        Ok((self.cpu.len(), self.gpu.len()))
+    }
+    fn validate(&mut self, keys: &HashSet<u64>, reg: Option<&Registry>) -> Result<ValidationReport, String> {
+        structural::validate_parts(&mut self.cpu, &mut self.gpu, &self.pages, keys, reg)
+    }
 }
 
 /// Options of `convert` (Python keyword arguments).
@@ -690,13 +740,7 @@ fn stem_of(p: &str) -> String {
     Path::new(p).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-/// Read a GTA V body and move its lamps to the joints that light them.
-fn load_body(yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
-    let body = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
-    prepare_body(body, yft, o, report)
-}
-
-fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<crate::gta5::Gta5Fragment, String> {
+fn prepare_body(mut g5: Body, yft: &str, o: &ConvertOptions, report: &mut ConversionReport) -> Result<Body, String> {
     crate::convert::mods::apply_mods(&mut g5.fragment, yft, &o.mods, o.mod_cache.as_ref(), report)?;
     crate::convert::mods::hide_bones(&mut g5.fragment, &o.hidden_extras);
     let stem = std::path::Path::new(yft).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
@@ -782,7 +826,7 @@ fn prepare_body(mut g5: crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions
 type Sockets = Option<Vec<(String, String)>>;
 
 /// Move the pilot sockets of an aircraft to the axes of the game's own.
-fn fit_sockets(g5: &mut crate::gta5::Gta5Fragment, yft: &str, o: &ConvertOptions) -> Result<Sockets, String> {
+fn fit_sockets(g5: &mut Body, yft: &str, o: &ConvertOptions) -> Result<Sockets, String> {
     if o.derived_bones != "native" {
         return Ok(None);
     }
@@ -820,7 +864,7 @@ pub fn supports_plate(sources: &[String]) -> Result<bool, String> {
     // geometry check, after the level planner chooses the actual source slots.
     let mut candidates = BTreeMap::new();
     let plan = plan_levels(sources, false, &mut |yft| {
-        let body = crate::gta5::read_yft(yft).map_err(|e| format!("{e:?}"))?;
+        let body = Body::read(Path::new(yft))?;
         let drawable = &body.fragment.drawable;
         let slots = populated_slots(drawable);
         if drawable.shaders.iter().any(super::plates::plate_shader) {
@@ -842,11 +886,14 @@ pub fn supports_plate(sources: &[String]) -> Result<bool, String> {
 
 /// The joints of all detail files together. The finest file comes first and decides where they are.
 /// Picked parts have to be on the body here, because they can add joints.
-fn share_rig(sources: &[&str], o: &ConvertOptions, plan: &[LevelSpec]) -> Result<(SharedRig, super::plates::Mounts), String> {
+fn share_rig(
+    sources: &[&str], bodies: &BodySources, o: &ConvertOptions, plan: &[LevelSpec],
+) -> Result<(SharedRig, super::plates::Mounts), String> {
     let mut faces = vec![];
     let mut shared: Option<SharedRig> = None;
     for yft in sources {
-        let mut g5 = load_body(yft, o, &mut ConversionReport::default())?;
+        let body = bodies.get(Path::new(yft))?.clone();
+        let mut g5 = prepare_body(body, yft, o, &mut ConversionReport::default())?;
         fit_sockets(&mut g5, yft, o)?;
         let own = crate::gta6::from_v::own_rig(&g5.fragment, &rig_options(yft, o))?;
         if o.plate.is_some() {
@@ -871,10 +918,10 @@ fn share_rig(sources: &[&str], o: &ConvertOptions, plan: &[LevelSpec]) -> Result
 
 /// Convert one GTA V body file into one GTA VI detail-level resource (`convert`).
 pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<ConversionResult, String> {
-    convert_level(yft, ytds, o, &mut BodyLevels::default())
+    convert_level(yft, Body::read(Path::new(yft))?, ytds, o, &mut BodyLevels::default())
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct BodyLevels {
     rig: Option<crate::skeleton::translate::TranslatedSkeleton>,
     near: Option<(String, usize)>,
@@ -1010,10 +1057,10 @@ mod near_slot_tests {
     }
 }
 
-fn convert_level(
-    yft: &str, ytds: &[String], o: &ConvertOptions,
+fn convert_level<R: LevelOutput>(
+    yft: &str, body: Body, ytds: &[String], o: &ConvertOptions,
     levels: &mut BodyLevels,
-) -> Result<ConversionResult, String> {
+) -> Result<ConversionResult<R>, String> {
     use std::time::Instant;
     if o.textures != "pack" && o.textures != "embedded" {
         return Err(format!("textures must be 'pack' or 'embedded', not '{}'", o.textures));
@@ -1040,7 +1087,7 @@ fn convert_level(
         report.add("approximation", "levels", a.clone());
     }
     let t = Instant::now();
-    let mut g5 = load_body(yft, o, &mut report)?;
+    let mut g5 = prepare_body(body, yft, o, &mut report)?;
     t_.push(("read_gta5".into(), t.elapsed().as_secs_f64()));
     let extra_shader_records = crate::convert::shell::attach_shells(
         &mut g5.fragment, &o.shells, Path::new(yft), &mut report);
@@ -1257,7 +1304,8 @@ fn convert_level(
         extra_shader_records,
         ..rig_options(yft, o)
     };
-    let mut frag = crate::gta6::from_v::prepare_level(&g5, &mut report, &popts, &mut levels.rig)?;
+    let mut frag = crate::gta6::from_v::prepare_level(&g5.fragment, &g5.rsc, &mut report, &popts, &mut levels.rig)?;
+    drop(g5.rsc);
     for tx in std::mem::take(&mut frag.drawable.embedded_textures) {
         let name = tx.name.clone().ok_or("Unnamed generated finish")?;
         keys.push((name.clone(), tx.key64.ok_or("Missing finish texture key")?));
@@ -1329,6 +1377,28 @@ fn convert_level(
         let row = |(bone, area): (usize, f32)| Value::List(vec![Value::Int(bone as i128), Value::Float(area as f64)]);
         skeleton.extras.set("lamp_areas", Value::List(glowing.into_iter().map(row).collect()));
     }
+    // Finish the source-dependent measurements before allocating the output graph.
+    let mut lamp_stats = Dict::new();
+    if suffix == "_hi" {
+        let lamps = frag.drawable.skeleton.as_ref()
+            .map(|rig| crate::skeleton::derive::lamp_positions(&g5.fragment.drawable, rig))
+            .transpose()?.unwrap_or_default();
+        if frag.drawable.skeleton.is_some() {
+            lamp_stats.set("lamp_strips", crate::skeleton::derive::lamp_strips(&g5.fragment.drawable, &lamps)?);
+        }
+        lamp_stats.set("lamp_positions", lamps);
+        if popts.front_entries != crate::convert::entry::FrontEntries::Standard && levels.rig.as_ref().is_some_and(crate::convert::entry::driver_on_right) {
+            lamp_stats.set("right_hand_drive", Value::Bool(true));
+        }
+    }
+    let lods_v: Vec<Value> = match &o.lods {
+        Some(l) => l.iter().enumerate().map(|(i, &k)| slot_dict(i, k)).collect(),
+        None => g5.fragment.drawable.lods.iter().enumerate().filter(|(_, l)| l.is_some()).map(|(i, _)| slot_dict(i, i)).collect(),
+    };
+    drop(g5.fragment);
+    let material_audit = popts.texture_assets.as_ref().map(|assets| crate::materials::audit::inspect(&frag.drawable, assets));
+    drop(popts);
+
     let t = Instant::now();
     let mut syn = crate::gta6::synth::synthesize(&frag, &mut report)?;
     let embedded = crate::textures::embed::embed_textures(&mut syn.graph, &texs, true, Some(&mut report), &binding)?;
@@ -1356,28 +1426,20 @@ fn convert_level(
         }
     }
     let embed_rep = embedded.as_dict();
-    let stored = syn.write(&o.order, 9)?;
+    let mut resource = R::encode(&mut syn, &o.order)?;
     t_.push(("synthesize_write".into(), t.elapsed().as_secs_f64()));
     let t = Instant::now();
-    let r = crate::container::rsc8::Rsc8::parse(&stored)?;
+    let (inflated_cpu, inflated_gpu) = resource.sizes()?;
     t_.push(("container".into(), t.elapsed().as_secs_f64()));
-    let mut stats = syn.stats.clone();
-    if suffix == "_hi" {
-        let lamps = frag.drawable.skeleton.as_ref()
-            .map(|rig| crate::skeleton::derive::lamp_positions(&g5.fragment.drawable, rig))
-            .transpose()?.unwrap_or_default();
-        if frag.drawable.skeleton.is_some() {
-            stats.set("lamp_strips", crate::skeleton::derive::lamp_strips(&g5.fragment.drawable, &lamps)?);
-        }
-        stats.set("lamp_positions", lamps);
-        if popts.front_entries != crate::convert::entry::FrontEntries::Standard && levels.rig.as_ref().is_some_and(crate::convert::entry::driver_on_right) {
-            stats.set("right_hand_drive", Value::Bool(true));
-        }
+    let mut stats = syn.stats;
+    drop(syn.graph);
+    for (key, value) in lamp_stats.0 {
+        stats.set(key, value);
     }
     stats.set("glowing_lamps", Value::List(glowing_lamps));
     stats.set("collision_audit", frag.extras.get("collision_audit").cloned().unwrap_or(Value::None));
-    if let Some(assets) = &popts.texture_assets {
-        stats.set("material_audit", crate::materials::audit::inspect(&frag.drawable, assets));
+    if let Some(audit) = material_audit {
+        stats.set("material_audit", audit);
     }
     if o.plate.is_some() {
         stats.set("plate_patches",Value::List(patches));
@@ -1386,10 +1448,6 @@ fn convert_level(
     }
     stats.set("level", suffix.as_str());
     stats.set("source", basename(yft));
-    let lods_v: Vec<Value> = match &o.lods {
-        Some(l) => l.iter().enumerate().map(|(i, &k)| slot_dict(i, k)).collect(),
-        None => g5.fragment.drawable.lods.iter().enumerate().filter(|(_, l)| l.is_some()).map(|(i, _)| slot_dict(i, i)).collect(),
-    };
     stats.set("lods", Value::List(lods_v));
     stats.set(
         "lod_distances",
@@ -1419,7 +1477,7 @@ fn convert_level(
         let mut ks = crate::validate::keys::default_keyset(crate::paths::root()).unwrap_or_default();
         ks.extend(keys.iter().map(|(_, v)| *v));
         let reg = crate::validate::registry::load();
-        validation = Some(crate::validate::structural::validate_bytes(&stored, Some(&ks), reg.as_ref(), "<bytes>"));
+        validation = Some(resource.validate(&ks, reg.as_ref())?);
         t_.push(("validate".into(), t.elapsed().as_secs_f64()));
     }
     if suffix == "_hi" && levels.near.is_some() {
@@ -1434,9 +1492,9 @@ fn convert_level(
     let total: f64 = t_.iter().map(|(_, v)| v).sum();
     t_.push(("total".into(), total));
     Ok(ConversionResult {
-        inflated_cpu: r.virtual_().len(),
-        inflated_gpu: r.physical().len(),
-        resource: stored,
+        inflated_cpu,
+        inflated_gpu,
+        resource,
         texture_keys: keys,
         report,
         timings: t_,
@@ -1513,10 +1571,18 @@ pub fn convert_levels(
     keep_unmapped_lods: bool,
     base: &ConvertOptions,
 ) -> Result<Vec<(String, ConversionResult, LevelSpec)>, String> {
+    convert_levels_for(sources, ytds, keep_unmapped_lods, base, BodySources::new(sources))
+}
+
+fn convert_levels_for<R: LevelOutput>(
+    sources: &[String], ytds: &[String], keep_unmapped_lods: bool, base: &ConvertOptions, bodies: BodySources,
+) -> Result<Vec<(String, ConversionResult<R>, LevelSpec)>, String> {
     let mut out = vec![];
     // plan_levels emits the highest-detail body first. Scope its joint
     // layout to this vehicle, even when the other levels use different YFTs.
-    let plan = plan_levels(sources, keep_unmapped_lods, &mut |p| present_lods(p))?;
+    let plan = plan_levels(sources, keep_unmapped_lods, &mut |p| {
+        Ok(populated_slots(&bodies.fragment(p)?.drawable))
+    })?;
     let mut files: Vec<&str> = vec![];
     for sp in &plan {
         if !files.contains(&sp.source.as_str()) {
@@ -1525,7 +1591,7 @@ pub fn convert_levels(
     }
     // Files that are built from the same source have the same joints.
     let (shared_rig, plate_mounts) = if files.len() > 1 || base.plate.is_some() {
-        let (rig, mounts) = share_rig(&files, base, &plan)?;
+        let (rig, mounts) = share_rig(&files, &bodies, base, &plan)?;
         (Some(rig), mounts)
     } else { (None, Default::default()) };
     let mut levels = BodyLevels::default();
@@ -1539,7 +1605,7 @@ pub fn convert_levels(
     {
         levels.near = Some((high.source.clone(), high.lods[0]));
     }
-    let run_one = |mut sp: LevelSpec, levels: &mut BodyLevels| -> Result<(String, ConversionResult, LevelSpec), String> {
+    let run_one = |(mut sp, body): (LevelSpec, Body), levels: &mut BodyLevels| -> Result<(String, ConversionResult<R>, LevelSpec), String> {
         let o = ConvertOptions {
             shared_rig: shared_rig.clone(),
             plate_mounts: plate_mounts.clone(),
@@ -1550,7 +1616,7 @@ pub fn convert_levels(
             approximation: sp.approximation.clone(),
             ..base.clone()
         };
-        let mut res = convert_level(&sp.source, ytds, &o, levels)?;
+        let mut res = convert_level(&sp.source, body, ytds, &o, levels)?;
         if sp.level == "_mid" {
             if let Some((path, slot)) = &levels.near {
                 sp.lods[0] = *slot;
@@ -1570,7 +1636,7 @@ pub fn convert_levels(
         Ok((sp.level.clone(), res, sp))
     };
 
-    let mut plan_iter = plan.into_iter();
+    let mut plan_iter = bodies.into_jobs(plan)?.into_iter();
     if levels.near.is_some() || shared_rig.is_none() {
         if let Some(first) = plan_iter.next() {
             out.push(run_one(first, &mut levels)?);
@@ -1578,13 +1644,18 @@ pub fn convert_levels(
     }
     let remaining: Vec<_> = plan_iter.collect();
     if !remaining.is_empty() {
-        let results: Vec<Result<(String, ConversionResult, LevelSpec), String>> = std::thread::scope(|scope| {
+        let results: Vec<Result<(String, ConversionResult<R>, LevelSpec), String>> = std::thread::scope(|scope| {
             let handles: Vec<_> = remaining
                 .into_iter()
-                .map(|sp| {
-                    let mut local_levels = levels.clone();
+                .map(|job| {
+                    // Only the middle level consumes the detailed near mesh and its textures.
+                    let mut local_levels = BodyLevels { rig: levels.rig.clone(), ..Default::default() };
+                    if job.0.level == "_mid" {
+                        local_levels.near = levels.near.take();
+                        local_levels.high = levels.high.take();
+                    }
                     let run = &run_one;
-                    scope.spawn(move || run(sp, &mut local_levels))
+                    scope.spawn(move || run(job, &mut local_levels))
                 })
                 .collect();
             handles
@@ -1643,10 +1714,16 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
     std::fs::create_dir_all(out_dir).map_err(|e| format!("{out_dir}: {e}"))?;
     let path = Path::new(out_dir).join(format!("{base}.#ft"));
     std::fs::write(&path, &res.resource).map_err(|e| format!("{}: {e}", path.display()))?;
-    let st = &res.stats;
-    let g = |k: &str| st.get(k).cloned().unwrap_or(Value::None);
     let mut d = Dict::new();
     d.set("summary", Value::Dict(summary(res)));
+    let text = result_report(res, d);
+    let path = Path::new(out_dir).join(format!("{base}.report.json"));
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn result_report<R>(res: &ConversionResult<R>, mut d: Dict) -> String {
+    let st = &res.stats;
+    let g = |k: &str| st.get(k).cloned().unwrap_or(Value::None);
     d.set(
         "report",
         Value::List(
@@ -1695,8 +1772,7 @@ pub fn write_result(out_dir: &str, base: &str, res: &ConversionResult) -> Result
         }
     }
     d.set("validation", res.validation.as_ref().map(|v| v.to_value()).unwrap_or(Value::None));
-    let path = Path::new(out_dir).join(format!("{base}.report.json"));
-    std::fs::write(&path, crate::pyjson::dumps(&Value::Dict(d), Some(1))).map_err(|e| format!("{}: {e}", path.display()))
+    crate::pyjson::dumps(&Value::Dict(d), Some(1))
 }
 
 // Some exporters leave unused material slots as empty batches. Keep malformed
@@ -1803,7 +1879,11 @@ pub fn convert_command(a: &ConvertArgs) -> Result<i32, String> {
 }
 
 pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> Result<i32, String> {
-    let base = ConvertOptions {
+    run_command(a, command_options(a, window_movers))
+}
+
+fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> ConvertOptions {
+    ConvertOptions {
         driver_seat: a.driver_seat,
         popup_door: a.popup_door,
         popup_pods: a.popup_pods.clone(),
@@ -1832,7 +1912,45 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
         hidden_extras: a.hidden_extras.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
         ..Default::default()
-    };
+    }
+}
+
+pub struct WorkshopLevel {
+    pub cpu: Vec<u8>,
+    pub gpu: Vec<u8>,
+    pub report: serde_json::Value,
+}
+
+/// Produce validated, loose body data for the workshop. No .#ft or report files.
+pub fn workshop_levels(
+    a: &ConvertArgs, movers: Vec<crate::gta6::window_collision::WindowMover>, models: BodySources,
+) -> Result<BTreeMap<String, WorkshopLevel>, String> {
+    let opts = command_options(a, movers);
+    let mut out = BTreeMap::new();
+    let levels = convert_levels_for::<Built>(&a.sources, &a.ytd, a.keep_unmapped_lods, &opts, models)?;
+    for (suffix, res, spec) in levels {
+        let validation = res.validation.as_ref().ok_or("Missing vehicle validation")?;
+        print_level(&format!("{}{suffix}", a.name.as_deref().unwrap_or_default()), &spec, Some(validation));
+        if !validation.passed() {
+            let issue = validation.issues.iter().find(|i| i.severity == "error");
+            return Err(issue.map(|i| format!("{} {}", i.code, i.message))
+                .unwrap_or_else(|| format!("Validation failed for {suffix}")));
+        }
+        // Preserve the existing report's numeric and key conversions for the package audits.
+        let report = serde_json::from_str(&result_report(&res, Dict::new())).map_err(|e| e.to_string())?;
+        out.insert(suffix, WorkshopLevel { cpu: res.resource.cpu, gpu: res.resource.gpu, report });
+    }
+    Ok(out)
+}
+
+fn print_level(name: &str, spec: &LevelSpec, validation: Option<&ValidationReport>) {
+    let status = validation.map_or("None", |v| v.status.as_str());
+    let lods: Vec<_> = spec.lods.iter().map(|&k| format!("{} (LOD {k})", LOD_LABEL[k])).collect();
+    let note = spec.approximation.as_ref().map(|x| format!("  [APPROXIMATION: {x}]")).unwrap_or_default();
+    println!("{name}: {} -> validation {status}{note}", lods.join(", "));
+}
+
+fn run_command(a: &ConvertArgs, base: ConvertOptions) -> Result<i32, String> {
     if a.levels || a.sources.len() > 1 {
         let results = convert_levels(&a.sources, &a.ytd, a.keep_unmapped_lods, &base)?;
         let mut rc = 0;
@@ -1843,11 +1961,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
                 None => format!("{}{lv}", stem.strip_suffix(level_suffix(&stem).as_str()).unwrap_or(&stem)),
             };
             write_result(&a.out, &b, res)?;
-            let status = res.validation.as_ref().map(|v| v.to_value());
-            let status = status.as_ref().and_then(|v| v.get("status")).map(py_str).unwrap_or_else(|| "None".into());
-            let lods: Vec<String> = sp.lods.iter().map(|&k| format!("{} (LOD {k})", LOD_LABEL[k])).collect();
-            let ap = sp.approximation.as_ref().map(|x| format!("  [APPROXIMATION: {x}]")).unwrap_or_default();
-            println!("{b}: {} -> validation {status}{ap}", lods.join(", "));
+            print_level(&b, sp, res.validation.as_ref());
             if !res.validation.as_ref().map(|v| v.passed()).unwrap_or(false) {
                 rc |= 1;
             }

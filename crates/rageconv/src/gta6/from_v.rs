@@ -961,18 +961,19 @@ pub fn prepare_from_gta5(
     report: &mut ConversionReport,
     o: &PrepareOptions,
 ) -> Result<Fragment, String> {
-    prepare_level(g5, report, o, &mut None)
+    prepare_level(&g5.fragment, &g5.rsc, report, o, &mut None)
 }
 
 pub(crate) fn prepare_level(
-    g5: &crate::gta5::Gta5Fragment,
+    source: &Fragment,
+    rsc: &crate::container::rsc7::Rsc7,
     report: &mut ConversionReport,
     o: &PrepareOptions,
     body_rig: &mut Option<crate::skeleton::translate::TranslatedSkeleton>,
 ) -> Result<Fragment, String> {
     use crate::convert::tank;
     use crate::skeleton::translate::translate_skeleton;
-    let Rigged { body, wipers, skeleton: mut sk5, plan: dplan } = Rigged::new(&g5.fragment, report, o)?;
+    let Rigged { body, wipers, skeleton: mut sk5, plan: dplan } = Rigged::new(source, report, o)?;
     let src0 = body.as_ref();
     let d5 = wipers.as_ref().unwrap_or(&src0.drawable);
     let reg = ShaderRegistry::load()?;
@@ -1077,7 +1078,9 @@ pub(crate) fn prepare_level(
         derived_bones: dplan.as_dict(),
     };
     let mut finishes = Vec::new();
-    let (mut shaders, mut lods, sel) = materials_and_geometry(g5, d5, &stage, &reg, o, report, &mut finishes)?;
+    let (mut shaders, mut lods, sel) = translate_drawable(
+        rsc, source.name.as_deref(), d5, &stage, &reg, o, report, &mut finishes,
+    )?;
     if o.prune_shaders {
         let mut used: Vec<i64> = lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries).map(|g| g.shader_index).collect();
         used.sort();
@@ -1211,7 +1214,7 @@ pub(crate) fn prepare_level(
             src0
         };
         physics_stage(&mut frag, src, &tsk, &sk, o.tank, report)?;
-        if let Some(rows) = super::recovery::audit(&g5.fragment, src) {
+        if let Some(rows) = super::recovery::audit(source, src) {
             frag.extras.set("collision_audit", rows);
         }
         if !o.no_panel_bounds {
@@ -1618,16 +1621,27 @@ pub fn materials_and_geometry(
     report: &mut ConversionReport,
     finishes: &mut Vec<Texture>,
 ) -> Result<(Vec<Shader>, Vec<Option<Lod>>, Vec<usize>), String> {
-    let d5 = src_drawable;
-    let src_name = g5.fragment.name.clone();
+    translate_drawable(&g5.rsc, g5.fragment.name.as_deref(), src_drawable, skel, reg, o, report, finishes)
+}
+
+fn translate_drawable(
+    rsc: &crate::container::rsc7::Rsc7,
+    src_name: Option<&str>,
+    d5: &Drawable,
+    skel: &SkeletonStage,
+    reg: &ShaderRegistry,
+    o: &PrepareOptions,
+    report: &mut ConversionReport,
+    finishes: &mut Vec<Texture>,
+) -> Result<(Vec<Shader>, Vec<Option<Lod>>, Vec<usize>), String> {
     let bones = &skel.bones;
     let remap = &skel.remap;
     let nb = bones.len() as i64;
     // ---- materials
     let names = crate::materials::database::load_names()?;
     let mut sg = crate::materials::shadergroup::gta5_fragment_shader_group(
-        &g5.rsc.r#virtual,
-        &g5.rsc.physical,
+        &rsc.r#virtual,
+        &rsc.physical,
     )
     .map_err(|e| format!("{e:?}"))?;
     if let Some(Value::List(extra)) = d5.extras.get("mod_shader_records") {
@@ -2235,7 +2249,7 @@ pub fn materials_and_geometry(
             if k >= d5.lods.len() || d5.lods[k].is_none() {
                 return Err(format!(
                     "GTA V LOD {k} is not present in {}",
-                    src_name.clone().unwrap_or_else(|| "None".into())
+                    src_name.unwrap_or("None")
                 ));
             }
         }

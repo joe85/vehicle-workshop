@@ -151,6 +151,27 @@ pub fn validate_bytes(
             }
         }
     };
+    validate_container(c, keyset, registry, name, t0).0
+}
+
+/// Validate the page map, sizes and the typed graph without constructing a zlib stream.
+pub(crate) fn validate_parts(
+    cpu: &mut Vec<u8>, gpu: &mut Vec<u8>, pages: &(Vec<usize>, Vec<usize>),
+    keys: &HashSet<u64>, registry: Option<&Registry>,
+) -> Result<ValidationReport, String> {
+    let t0 = std::time::Instant::now();
+    let c = rsc::from_parts(std::mem::take(cpu), std::mem::take(gpu), pages)
+        .map_err(|e| e.0)?;
+    let (result, v, p) = validate_container(c, Some(keys), registry, "<pages>", t0);
+    *cpu = v;
+    *gpu = p;
+    Ok(result)
+}
+
+fn validate_container(
+    c: rsc::Container, keyset: Option<&HashSet<u64>>, registry: Option<&Registry>,
+    name: &str, t0: std::time::Instant,
+) -> (ValidationReport, Vec<u8>, Vec<u8>) {
     let mut issues: Vec<Issue> = c
         .issues
         .iter()
@@ -177,7 +198,7 @@ pub fn validate_bytes(
     issues.append(&mut w.m.issues);
     let errors = issues.iter().filter(|i| i.severity == "error").count();
     let warnings = issues.iter().filter(|i| i.severity == "warn").count();
-    ValidationReport {
+    let report = ValidationReport {
         file: name.into(),
         status: if errors != 0 { "FAIL" } else { "PASS" }.into(),
         kind: w.kind.clone(),
@@ -189,7 +210,8 @@ pub fn validate_bytes(
         issues,
         seconds: py_round(t0.elapsed().as_secs_f64(), 4),
         unreadable: false,
-    }
+    };
+    (report, w.m.v, w.m.p)
 }
 
 /// `validate_file(path)` with the default keyset and registry.

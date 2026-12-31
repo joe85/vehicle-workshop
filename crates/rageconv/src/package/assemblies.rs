@@ -664,8 +664,9 @@ impl Assembly {
         source: &Path,
         name: &str,
         paths: &[PathBuf],
+        bodies: &rageconv::convert::bodies::BodySources,
     ) -> Option<Self> {
-        generate(vi, source, name, paths)
+        generate(vi, source, name, paths, bodies)
             .inspect_err(|e| println!("workshop:Keeping native wheels ({e})"))
             .ok()
     }
@@ -803,24 +804,20 @@ fn generate(
     source: &Path,
     name: &str,
     paths: &[PathBuf],
+    bodies: &rageconv::convert::bodies::BodySources,
 ) -> Result<Assembly> {
     let base = name.strip_suffix("_gta5").unwrap();
     let path = source.join(format!("{base}.yft"));
     let hi = source.join(format!("{base}_hi.yft"));
-    let f = rageconv::gta5::read_yft(if hi.is_file() { &hi } else { &path })?.fragment;
+    let f = bodies.fragment(if hi.is_file() { &hi } else { &path })?;
     let mut addon = AddonWheel::read(source, name)?;
     // The car's own wheels still give the size, but an add-on wheel does not need them to convert.
     let own = |f: &Fragment| if addon.is_some() { Ok(models(f).unwrap_or_default()) } else { models(f) };
-    let high = own(&f)?;
-    let other = if hi.is_file() && path.is_file() {
-        Some(rageconv::gta5::read_yft(path)?.fragment)
-    } else {
-        None
-    };
-    let low = other.as_ref().unwrap_or(&f);
+    let high = own(f)?;
+    let low = if hi.is_file() && path.is_file() { bodies.fragment(path)? } else { f };
     let lower = own(low)?;
-    let mut designs = [0, 1].map(|axle| Design::new([(&f, &high), (low, &lower)], axle));
-    let shapes = LEFT_WHEELS.map(|wheel| shape_size(low, wheel).or_else(|| shape_size(&f, wheel)));
+    let mut designs = [0, 1].map(|axle| Design::new([(f, &high), (low, &lower)], axle));
+    let shapes = LEFT_WHEELS.map(|wheel| shape_size(low, wheel).or_else(|| shape_size(f, wheel)));
     let mut models = designs.each_ref().map(|d| d.as_ref().map(Design::size));
     if let Some(wheel) = &mut addon {
         if models.iter().all(Option::is_none) {
@@ -831,7 +828,7 @@ fn generate(
             });
         }
         // Mod shop wheels face -X, like the joints of most cars.
-        if LEFT_WHEELS.iter().any(|w| outside(&f, w).is_ok_and(|x| x > 0.)) {
+        if LEFT_WHEELS.iter().any(|w| outside(f, w).is_ok_and(|x| x > 0.)) {
             return Err("The add-on wheel would face inwards on this car".into());
         }
         let fit = axle_sizes(models, shapes).ok_or("No size for the add-on wheel")?[0];
@@ -867,7 +864,7 @@ fn generate(
     for (axle, inset) in inset.iter_mut().enumerate() {
         let design = designs[axle].as_ref().unwrap_or(main);
         let stretch = (sizes[axle].width() / design.size().width()) as f32;
-        let along = outside(&f, LEFT_WHEELS[axle])? * stretch;
+        let along = outside(f, LEFT_WHEELS[axle])? * stretch;
         let rim = design.near.1[0].parts[0]
             .iter()
             .flat_map(|g| profile(&g.vertices))
