@@ -104,14 +104,13 @@ fn material_with(
         .into_iter()
         .filter(|s| lookup(s).is_some())
         .collect();
-    let paint = key.contains("paint")
-        || (key.ends_with("shuts")
-            && !rageconv::materials::mapping::textured_shut(
-                Some(&name),
-                Some(&supplied),
-                &selector,
-            ));
-    let glass = rageconv::materials::mapping::flake_lens(s, assets)
+    use rageconv::materials::mapping::{mesh_texture, shared_window_glass};
+    let shared_glass = shared_window_glass(key, mesh_texture(s, "DiffuseSampler"), |n| lookup(n).is_some())
+        && lookup(&sampler("EmissiveTex")).is_none();
+    let paint = !shared_glass && (key.contains("paint") || (key.ends_with("shuts")
+        && !rageconv::materials::mapping::textured_shut(Some(&name), Some(&supplied), &selector)));
+    let glass = shared_glass
+        || rageconv::materials::mapping::flake_lens(s, assets)
         || (key.contains("glass") && !rageconv::materials::mapping::lantern_glass(&name, Some(&supplied)));
     let secondary = s.params.iter().any(|p| {
         p.name.as_deref() == Some("matDiffuseColor")
@@ -190,6 +189,8 @@ fn material_with(
     let uses_livery_uv = overlay.is_some() && key.starts_with("vehicle_paint");
     let color = if trim == Some(TrimFinish::Textured) {
         rageconv::materials::mapping::TRIM_BLACK.map(f32::from)
+    } else if glass {
+        [38., 48., 58.]
     } else if paint || style::plain_primary_trim(s, |n| lookup(n).is_some()) {
         if paint && overlay.is_none() && paint_layer.is_none_or(str::is_empty) {
             name =
@@ -201,8 +202,6 @@ fn material_with(
                 .unwrap_or_default()
         }
         [16, 8, 0].map(|a| ((rgb >> a) & 255u32) as f32)
-    } else if glass {
-        [38., 48., 58.]
     } else if chrome {
         [160., 162., 164.]
     } else if key == "vehicle_licenseplate" && selector.len() >= 3 {
@@ -250,6 +249,41 @@ fn material_with(
         lit: key.contains("emissive") || key.contains("lightsemissive"),
     }
 }
+
+#[test]
+fn shared_window_diffuse_respects_local_pictures_and_special_passes() {
+    use rageconv::value::{Dict, Value};
+    let empty = HashMap::new();
+    let local = HashMap::from([("vehicle_generic_glasswindows2".into(), Texture {
+        width: 1, height: 1, dxgi_format: 28, mips: vec![vec![50, 60, 70, 80]], ..Default::default()
+    })]);
+    let sample = |key: &str, slot: &str, assets: &HashMap<_, _>, extra: Option<&HashMap<_, _>>| {
+        let mut fields = Dict::new();
+        fields.set("name", "Vehicle_Generic_GlassWindows2");
+        let shader = Shader {
+            name: Some(key.into()),
+            params: vec![ShaderParam {
+                name: Some(slot.into()), value: Value::Dict(fields), ..Default::default()
+            }],
+            ..Default::default()
+        };
+        material_with(&shader, assets, extra, &("aa0000".into(), "000000".into()), false, None, None)
+    };
+    for slot in ["DiffuseSampler", "DiffuseTex"] {
+        let badge = sample("vehicle_badges", slot, &empty, None);
+        assert!(badge.glass && !badge.inner && badge.tex.is_none());
+        let inner = sample("vehicle_vehglass_inner", slot, &empty, None);
+        assert!(inner.glass && inner.inner);
+        let light = sample("emissive", slot, &empty, None);
+        assert!(light.lit && !light.glass);
+        for (assets, extra) in [(&local, None), (&empty, Some(&local))] {
+            let supplied = sample("vehicle_badges", slot, assets, extra);
+            assert!(!supplied.glass && supplied.tex.is_some());
+        }
+    }
+    assert!(!sample("vehicle_badges", "DiffuseSampler2", &empty, None).glass);
+}
+
 #[test]
 fn plain_mesh_trim_uses_primary_colour_only_for_the_shared_placeholder() {
     use rageconv::value::{Dict, NdArray, Value};

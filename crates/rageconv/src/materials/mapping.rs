@@ -743,6 +743,15 @@ pub fn mesh_trim_finish<'a>(
     (finish != TrimFinish::Textured || base == "black").then_some(finish)
 }
 
+/// A shared window diffuse can supply the transparency even on a decal.
+/// A local picture with the same name and emissive passes keep their own behaviour.
+pub fn shared_window_glass(shader: &str, diffuse: Option<&str>, supplied: impl FnOnce(&str) -> bool) -> bool {
+    use crate::textures::shared_windows::NAME;
+    diffuse.is_some_and(|name| name.eq_ignore_ascii_case(NAME))
+        && !shader.contains("emissive")
+        && !supplied(NAME)
+}
+
 // Some authors use a translucent badge as the lens and a flake normal
 // for sparkle. The alpha shader exaggerates that grain into ripples.
 pub fn flake_lens(s: &ir::Shader, assets: &HashMap<String, ir::Texture>) -> bool {

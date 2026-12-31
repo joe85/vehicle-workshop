@@ -2167,21 +2167,22 @@ pub fn materials_and_geometry(
         if white_modulation.contains(&here) || full_livery_applied || custom || o.matte_trim.contains(&index) {
             extras.set("finish_override", true);
         }
-        if plan.v_shader == "vehicle_vehglass"
+        let diffuse = plan.actions.iter().find(|a| a.source.eq_ignore_ascii_case("DiffuseTex"))
+            .and_then(|a| a.source_value.as_str());
+        let shared_window = assets.is_some_and(|map| {
+            mapping::shared_window_glass(&plan.v_shader, diffuse, |n| map.contains_key(n))
+        });
+        if plan.v_shader == "vehicle_vehglass" && shared_window
             && !plan.actions.iter().any(|a| a.source.eq_ignore_ascii_case("DiffuseColorTint"))
-            && plan.actions.iter().any(|a| {
-                a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str().is_some_and(|n| {
-                    n.eq_ignore_ascii_case("vehicle_generic_glasswindows2")
-                        && assets.is_some_and(|map| !map.contains_key(&n.to_ascii_lowercase()))
-                })
-            })
         {
             extras.set("missing_generic_glass", true);
         }
-        if plan.v_shader.starts_with("vehicle_vehglass") {
-            let picture = plan.actions.iter().find(|a| a.source.eq_ignore_ascii_case("DiffuseTex"));
-            let name =
-                picture.and_then(|a| a.source_value.as_str()).unwrap_or(crate::textures::glass_picture::NO_PICTURE);
+        // Keep the original shader identity for pane physics and lamp detection.
+        // A shared window mapped from another shader still needs the same glass picture.
+        if plan.v_shader.starts_with("vehicle_vehglass")
+            || (shared_window && mat.schema.name.as_deref() == Some("standard_vehicle_glass"))
+        {
+            let name = diffuse.unwrap_or(crate::textures::glass_picture::NO_PICTURE);
             match assets.and_then(|map| map.get(&name.to_ascii_lowercase())) {
                 Some(shipped) if super::lens_glass::is_solid(shipped) => extras.set(SOLID_PICTURE, true),
                 Some(_) => {}
