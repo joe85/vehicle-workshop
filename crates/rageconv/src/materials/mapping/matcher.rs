@@ -259,6 +259,16 @@ mod tests {
     }
 
     #[test]
+    fn snow_variants_convert_as_the_mesh_shader() {
+        let inputs = ["DiffuseTex", "SpecularTex", "BumpTex"];
+        let plain = surface("vehicle_mesh", &inputs);
+        for shader in ["vehicle_mesh_enveff", "vehicle_mesh2_enveff"] {
+            let snow = surface(shader, &inputs);
+            assert_eq!((snow.v_shader, snow.target), (plain.v_shader.clone(), plain.target.clone()), "{shader}");
+        }
+    }
+
+    #[test]
     fn material_behavior_wins_over_sampler_count() {
         for (shader, target) in [
             ("vehicle_paint3", PANEL),

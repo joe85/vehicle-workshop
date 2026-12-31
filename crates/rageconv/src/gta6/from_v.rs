@@ -745,6 +745,28 @@ fn chrome_candidate(
     }
 }
 
+/// GTA V darkens the colour and the reflection of trim by the red of its vertex colour. Green and blue hold damage and
+/// dirt, which would tint the baked finish.
+fn trim_shading(vd: &VertexData) -> Vec<Option<NdArray>> {
+    let Some(Some(c)) = vd.colors.first() else { return vec![] };
+    let Some(&width) = c.shape.get(1).filter(|&&w| w > 0) else { return vec![] };
+    let shade: Vec<u8> = c.to_u8().chunks_exact(width).flat_map(|p| [p[0], p[0], p[0], 255]).collect();
+    vec![Some(NdArray::from_u8(vec![vd.count(), 4], &shade))]
+}
+
+#[test]
+fn trim_shading_keeps_only_the_occlusion() {
+    let mut vd = VertexData {
+        positions: NdArray::from_f32(vec![2, 3], &[0.; 6]),
+        ..Default::default()
+    };
+    assert!(trim_shading(&vd).is_empty());
+    vd.colors = vec![Some(NdArray::from_u8(vec![2, 4], &[103, 0, 7, 9, 255, 255, 255, 255])), None];
+    let out = trim_shading(&vd);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].as_ref().unwrap().to_u8(), [103, 103, 103, 255, 255, 255, 255, 255]);
+}
+
 /// `_primary_panel_colors`
 pub fn primary_panel_colors(vd: &VertexData) -> VertexData {
     let mut out = vd.clone();
@@ -1710,6 +1732,7 @@ pub fn materials_and_geometry(
             mesh_finish
         };
         let chrome = finish == Some(mapping::TrimFinish::Chrome);
+        let tinted = trim.is_some();
         let mut plan = mapping::translate_with_streams(
             rec,
             &names,
@@ -2074,7 +2097,7 @@ pub fn materials_and_geometry(
                 crate::materials::finish::bind_calibrated(
                     &mut mat, &mut plan, namespace, assets, finishes, swatch, &mut extras,
                 )?;
-                white_modulation.insert(here);
+                extras.set("source_shading", true);
             } else {
                 if let Some(source) = source {
                     if plan.target.as_deref() == Some("standard_vehicle_alpha") && mapping::flake_lens(source, assets) {
@@ -2170,7 +2193,8 @@ pub fn materials_and_geometry(
             a.action == "native" && a.source.eq_ignore_ascii_case("DiffuseTex") && a.source_value.as_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_chrome_colour"))
         });
-        if two_lyr && extras.get("finish_override").is_none()
+        // The split makes its own material, so the shader chosen for the swatch does not matter.
+        if !custom && !tinted && !o.matte_trim.contains(&index)
             && d5.shaders.get(index).zip(assets).is_some_and(|(s, textures)| {
                 crate::materials::mirror_glass::candidate(s, textures)
             })
@@ -2377,9 +2401,12 @@ pub fn materials_and_geometry(
                                 if let Some((rest, mut pair)) = crate::materials::mirror_glass::split_pair(&g2) {
                                     if let std::collections::hash_map::Entry::Vacant(e) = mirror_variants.entry(si) {
                                         let mut sh = shaders[si as usize].clone();
-                                        let name = sh.name.as_deref().unwrap_or("standard_vehicle_2lyr");
+                                        let name = if o.lowest_detail { "standard_vehicle_2lyr_lod" } else { "standard_vehicle_2lyr" };
                                         let mut mat = reg.instantiate(name, Some(0))?;
                                         mapping::_panel_defaults(&mut mat)?;
+                                        sh.name = mat.schema.name.clone();
+                                        sh.name_hash = mat.schema.hash;
+                                        sh.draw_bucket = mat.draw_bucket;
                                         sh.material = Some(Box::new(mat));
                                         let mut finish = Dict::new();
                                         finish.set("method", "native side mirror preset");
@@ -2673,6 +2700,8 @@ fn geometry_body(
             g.vertices.colors = vec![Some(NdArray::from_u8(
                 vec![count, 4], &[216u8, 0, 0, 11].repeat(count),
             ))];
+        } else if shaders[si as usize].extras.get("source_shading").is_some() {
+            g.vertices.colors = trim_shading(&g.vertices);
         } else if white_modulation.contains(&si) {
             g.vertices.colors = vec![];
         }

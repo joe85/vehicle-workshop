@@ -909,11 +909,11 @@ pub fn run(folder: &Path) -> Result<()> {
                     m.gloss = power.min(0.99);
                 }
             }
-            if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) {
+            if (m.tex.is_none() || local.liveries.contains_key(&i)) && !local.matte.contains(&i) && m.trim_metal.is_none() {
                 m.pearl = style::pearl_finish(s, pearl);
             }
             if local.matte.contains(&i) {
-                m.gloss = 0.;
+                matte_trim(s, &assets, &mut m);
             }
             if rageconv::materials::mapping::emissive_body_atlas(d, i, &assets) {
                 m.body_atlas = true;
@@ -932,6 +932,7 @@ pub fn run(folder: &Path) -> Result<()> {
         for g in &mut model.geometries {
             let i = g.shader_index as usize;
             if local.matte.contains(&i) || local.bindings.contains_key(&i) || layers.contains_key(&i)
+                || d.shaders.get(i).is_some_and(|s| style::mesh_tint(s, secondary, dashboard).is_some())
                 || !d.shaders.get(i).is_some_and(|s| rageconv::materials::mirror_glass::candidate(s, &assets))
             {
                 continue;
@@ -1203,10 +1204,25 @@ fn extra_draws(d: &Drawable, bone_name: &str) -> Vec<Draw> {
     out
 }
 
+/// The converter keeps the authored colour of trim that is matte by choice, instead of its calibrated reflection.
+fn matte_trim(s: &Shader, assets: &HashMap<String, Texture>, m: &mut Material) {
+    use rageconv::materials::mapping::{mesh_texture, uniform_pixel};
+    m.gloss = 0.;
+    if m.trim_metal.take().is_some() {
+        m.tex = mesh_texture(s, "DiffuseSampler")
+            .and_then(|n| uniform_pixel(assets.get(&n.to_lowercase())?))
+            .map(|pixel| (1, 1, pixel.to_vec()));
+    }
+}
+
 /// Wheels borrow plain textures that ship with GTA V and are not in the pack, and draw chrome as a dark swatch that only
 /// the game's reflections brighten.
 fn wheel_finish(s: &Shader, assets: &HashMap<String, Texture>, mut m: Material) -> Material {
     const SWATCH: i64 = 128;
+    // The chrome rule shared with the conversion already decided this one.
+    if m.trim_metal.is_some() {
+        return m;
+    }
     let name = s
         .params
         .iter()

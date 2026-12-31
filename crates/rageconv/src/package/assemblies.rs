@@ -1,11 +1,11 @@
 //! Split reusable GTA V wheel meshes and transfer a native wheel rig.
-use super::{rim_paint::{RimColour, RimPaint}, *};
+use super::{rim_paint::{RimColour, RimPaint, Surface}, *};
 use rageconv::{
     convert::wheels::shape_size,
     geometry::vertexblock as vb,
     gta6::synth::Gta6Synthesizer,
     ir::*,
-    materials::shadergroup as sg,
+    materials::{mapping, shadergroup as sg},
     textures::solid::{solid_texture, SOLID_TEXTURES},
     value::{Dict, NdArray, Value as V},
 };
@@ -601,6 +601,15 @@ fn shader(
 ) -> Result<Shader> {
     let mut sh = neutral(reference);
     let paint = RimPaint::of(src);
+    // GTA V draws chrome as a dark colour under a full reflection. Its brightness alone would make the rim black.
+    let chrome = paint == RimPaint::Chrome
+        && mapping::mesh_trim_finish(src, |n| textures.get(n)).is_some_and(mapping::TrimFinish::is_mirror);
+    if chrome {
+        let white = textures.get("white").ok_or("No white")?;
+        let map = Surface::Chrome.finish_map(model, white, paint, None)?;
+        bind_texture(&mut sh, FINISH_SLOTS, map.key64, map.name_hash);
+        used.insert(map.name.clone().unwrap_or_default(), map);
+    }
     for p in &src.params {
         if p.kind != "texture" {
             continue;
@@ -616,6 +625,9 @@ fn shader(
         };
         let texture = textures.get(&name);
         if matches!(param, "DiffuseSampler" | "DiffuseTex") {
+            if chrome {
+                continue;
+            }
             let shared = name == SHARED_SPECULAR;
             // The shared map is plain white under wheel paint, so the neutral finish stays.
             if shared && paint == RimPaint::Wheel {
@@ -1243,6 +1255,54 @@ fn rim_is_measured_at_its_visible_lip() {
     // A lip that sits deep inside a tall tyre, right at its bead.
     let deep = [-0.16, 0.36, 0., -0.06, 0.29, 0., 0.14, 0.29, 0.];
     assert!((lip(&[-0.05, 0.30, 0., 0.13, 0.34, 0.], &deep) - 0.30).abs() < 1e-6);
+}
+
+#[test]
+fn a_chrome_rim_is_not_converted_as_black_paint() -> Result<()> {
+    let texture = |name: &str, texture: &str| ShaderParam {
+        name: Some(name.into()),
+        kind: "texture".into(),
+        value: {
+            let mut value = Dict::new();
+            value.set("name", V::Str(texture.into()));
+            V::Dict(value)
+        },
+        ..Default::default()
+    };
+    // The '67 Impala's rims, which only name pictures of the game.
+    let material = |selector: [f32; 4], specular: &str| Shader {
+        name: Some("vehicle_tire".into()),
+        params: vec![
+            texture("DiffuseSampler", "dinghyblack"),
+            texture("BumpSampler", "blank_normal"),
+            texture("SpecSampler", specular),
+            ShaderParam {
+                name: Some("matDiffuseColor".into()),
+                value: V::Nd(NdArray::from_f32(vec![4], &selector)),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let reference = Shader { params: vec![ShaderParam { slot: Some(3), ..texture("", "") }], ..Default::default() };
+    let mut textures = BTreeMap::new();
+    add_solids("car", &mut textures);
+    for (selector, specular, mirror) in [
+        ([2., 5., 5., 0.], SHARED_SPECULAR, true),
+        ([2., 4., 4., 0.], SHARED_SPECULAR, false),
+        ([2., 5., 5., 0.], "vehicle_generic_tyrewall_spec", false),
+    ] {
+        let mut used = BTreeMap::new();
+        let rim = shader("car", &material(selector, specular), &reference, &textures, &mut used)?;
+        let bound = rim.params[0].value.get("key64").and_then(V::as_int);
+        let map = used.values().find(|t| t.key64.map(i128::from) == bound);
+        assert_eq!(map.is_some(), mirror, "{selector:?} {specular}");
+        if let Some(map) = map {
+            let pixels = rageconv::textures::decode::decode_rgba(&map.mips[0], 4, 4, map.dxgi_format).unwrap().data;
+            assert!(pixels.chunks_exact(4).all(|p| p[0] == 255 && p[1] < 32 && p[2] >= 250), "{:?}", &pixels[..4]);
+        }
+    }
+    Ok(())
 }
 
 #[test]

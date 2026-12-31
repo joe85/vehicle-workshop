@@ -72,6 +72,9 @@ const GREY: [f64; 16] = [
     1.,
 ];
 
+// Darkest base with its own booth grid. Anything below is interpolated.
+const FITTED_BASE: f64 = 115.;
+
 fn sample(values: &[f64], x: f64) -> f64 {
     let pos = x * (values.len() - 1) as f64;
     let i = (pos as usize).min(values.len() - 2);
@@ -91,23 +94,29 @@ pub(super) fn translate(base: [u8; 3], spec: [u8; 3]) -> TrimSwatch {
     let low = high - 1;
     let fraction = (response - GREY[low]) / (GREY[high] - GREY[low]);
     let lift = ((low as f64 + fraction) * 17.).round();
-    if base == [0; 3] {
-        return TrimSwatch {
-            diffuse: [lift as u8; 3],
-            finish: [255, rough, 255, 255],
-        };
-    }
-
     // Fit from the grey and red controls. Combine pigment with the neutral
     // reflection and scale all channels together to retain the tint.
     let gain = 0.74 - 0.16 * (strength * 5.).min(1.);
     let rgb = base.map(|v| (f64::from(v) * gain).hypot(lift));
     let peak = rgb.into_iter().fold(255., f64::max);
-    let intensity = (255. * (strength * 3.).min(1.)).round() as u8;
-    let floor = (255. * (1. - (strength * 2.).min(1.)).powi(2)).round() as u8;
+
+    // The black control is all reflection. The grey and red controls also show
+    // pigment, which needs a rougher, less metallic finish on weak speculars.
+    // Move between them by the pigment's share of the result, so a base of 1
+    // looks like 0. Bases as bright as the grey control keep the fitted finish.
+    let share = |v: f64| {
+        let pigment = (v * gain).powi(2);
+        if pigment > 0. { pigment / (pigment + lift * lift) } else { 0. }
+    };
+    let brightest = f64::from(base.into_iter().max().unwrap_or(0));
+    let coloured = (share(brightest) / share(FITTED_BASE)).min(1.);
+    let mix = |black: f64, fitted: f64| (black + (fitted - black) * coloured).round() as u8;
+    let intensity = 255. * (strength * 3.).min(1.);
+    let floor = 255. * (1. - (strength * 2.).min(1.)).powi(2);
+    let rough = f64::from(rough);
     TrimSwatch {
         diffuse: rgb.map(|v| (255. * v / peak).round() as u8),
-        finish: [intensity, rough.max(floor), 255, 255],
+        finish: [mix(255., intensity), mix(rough, rough.max(floor)), 255, 255],
     }
 }
 
@@ -129,4 +138,28 @@ fn paired_booth_controls() {
     ] {
         assert_eq!(translate(base, spec), TrimSwatch { diffuse, finish });
     }
+}
+
+#[test]
+fn near_black_keeps_the_black_reflection() {
+    // Carbon, weak grey and stronger grey speculars.
+    for spec in [[90, 205, 33], [57, 125, 33], [66; 3], [115; 3], [255; 3]] {
+        let black = translate([0; 3], spec);
+        let near = translate([1; 3], spec);
+        for (a, b) in black.diffuse.iter().chain(&black.finish).zip(near.diffuse.iter().chain(&near.finish)) {
+            assert!(a.abs_diff(*b) <= 2, "{spec:?}: {black:?} {near:?}");
+        }
+        // Lighter bases move steadily towards the fitted finish, without a jump.
+        let mut last = black;
+        for v in 1..=255 {
+            let next = translate([v; 3], spec);
+            assert!(next.diffuse[0] >= last.diffuse[0] && next.finish[1] >= last.finish[1], "{spec:?} {v}");
+            assert!(next.finish[0] <= last.finish[0], "{spec:?} {v}");
+            assert!(next.finish[1] - last.finish[1] <= 12, "{spec:?} {v}");
+            last = next;
+        }
+    }
+    // Glossy black plastic is often authored slightly above black.
+    let trim = translate([12; 3], [90, 205, 33]);
+    assert!(trim.finish[1] < 50 && trim.finish[0] > 220, "{trim:?}");
 }

@@ -546,27 +546,72 @@ fn chrome_requires_a_dedicated_opaque_uniform_specular_swatch() {
 }
 
 fn swatch_pixels(t: &ir::Texture) -> Option<Vec<u8>> {
-    if !(1..=64).contains(&t.width) || !(1..=64).contains(&t.height) || t.depth > 1 { return None; }
+    pixels_within(t, 64)
+}
+
+fn pixels_within(t: &ir::Texture, size: i64) -> Option<Vec<u8>> {
+    if !(1..=size).contains(&t.width) || !(1..=size).contains(&t.height) || t.depth > 1 { return None; }
     Some(crate::textures::decode::decode_rgba(t.mips.first()?, t.width as usize,
         t.height as usize, t.dxgi_format).ok()?.data)
 }
 
 // Require actual uniform pixels, not a colour inferred from a filename.
-pub(super) fn uniform_pixel(t: &ir::Texture) -> Option<[u8; 4]> {
+pub fn uniform_pixel(t: &ir::Texture) -> Option<[u8; 4]> {
     let rgba = swatch_pixels(t)?;
     let pixel = *rgba.first_chunk::<4>()?;
     rgba.chunks_exact(4).all(|p| p == pixel).then_some(pixel)
 }
 
+/// Average of a map with nothing on it but faint grain. Anything that could be a drawn detail is refused.
+fn even_finish(t: &ir::Texture) -> Option<[u8; 3]> {
+    const GRAIN: u8 = 16;
+    let rgba = pixels_within(t, 256)?;
+    let count = rgba.len() / 4;
+    let mut mean = [0; 3];
+    for (axis, out) in mean.iter_mut().enumerate() {
+        let channel = || rgba.iter().skip(axis).step_by(4);
+        if channel().max()? - channel().min()? > GRAIN { return None; }
+        *out = ((channel().map(|&v| usize::from(v)).sum::<usize>() + count / 2) / count) as u8;
+    }
+    Some(mean)
+}
+
+fn opaque(t: &ir::Texture) -> bool {
+    pixels_within(t, 256).is_some_and(|rgba| rgba.chunks_exact(4).all(|p| p[3] == 255))
+}
+
+/// Whitewalls and coloured hubs have the same maps as chrome on the tyre shader. Only a dark to mid grey is metal.
+fn bare_metal(rgb: [u8; 3]) -> bool {
+    let (low, high) = (rgb.into_iter().min().unwrap_or(0), rgb.into_iter().max().unwrap_or(255));
+    high <= 192 && high - low <= 16
+}
+
+/// A plain grey is also an ordinary base for paint, so on the paint shaders the picture has to say that it is chrome.
+fn chrome_picture(name: &str) -> bool {
+    ["chrom", "crome"].iter().any(|word| name.contains(word))
+}
+
+/// Shared GTA V pictures that packs use as the base of trim without shipping them.
+fn shared_trim_base(name: &str) -> Option<[u8; 3]> {
+    match name {
+        "blackfull" => Some([0; 3]),
+        "dinghyblack" => Some([12; 3]),
+        _ => crate::textures::solid::solid_colour(name),
+    }
+}
+
 // Some flat tangent normals alternate adjacent byte values around neutral.
 // Keep the existing allowance for uniform compression offsets, but only
-// tolerate a one-step spread per axis. Never relax diffuse or specular data.
-fn flat_trim_normal(t: &ir::Texture) -> bool {
+// tolerate a one-step spread per axis. Never relax diffuse data of body trim.
+// Reflection maps, and chrome on the tyre and paint shaders, have their own
+// limit in even_finish.
+pub(super) fn flat_trim_normal(t: &ir::Texture) -> bool {
     let Some(rgba) = swatch_pixels(t) else { return false };
     let mut lo = [255u8; 2];
     let mut hi = [0u8; 2];
     for pixel in rgba.chunks_exact(4) {
-        if !matches!(pixel, [124..=132, 124..=132, 255, 255]) { return false; }
+        // Block compression can round a full blue down by one step.
+        if !matches!(pixel, [124..=132, 124..=132, 247..=255, 255]) { return false; }
         for axis in 0..2 {
             lo[axis] = lo[axis].min(pixel[axis]);
             hi[axis] = hi[axis].max(pixel[axis]);
@@ -581,6 +626,7 @@ fn flat_trim_normal(t: &ir::Texture) -> bool {
 pub(crate) fn mesh_slot(s: &ir::Shader, key: &str) -> Option<usize> {
     let enhanced = match key {
         "DiffuseSampler" => "DiffuseTex",
+        "DiffuseSampler2" => "DiffuseTex2",
         "SpecSampler" => "SpecularTex",
         "BumpSampler" => "BumpTex",
         "DirtSampler" => "DirtTex",
@@ -607,11 +653,21 @@ pub(crate) fn mesh_trim<'a>(
     shader: &ir::Shader,
     lookup: impl Fn(&str) -> Option<&'a ir::Texture>,
 ) -> Option<(String, TrimFinish)> {
-    if shader.name.as_deref() != Some("vehicle_mesh") {
+    // The tyre and paint shaders read the same maps. Packs also use them for chrome hardware.
+    let name = shader.name.as_deref()?;
+    let (body, paint) = (name == "vehicle_mesh", name.starts_with("vehicle_paint"));
+    if !body && !paint && name != "vehicle_tire" {
         return None;
     }
     let selector = mesh_selector(shader)?;
-    if !texture_driven(&selector) {
+    if paint {
+        // Wheel colour and fixed tints keep their colour, and so does artwork on a second layer.
+        if selector.first() != Some(&2.) || selector.starts_with(&[2., 4., 4.])
+            || mesh_texture(shader, "DiffuseSampler2").is_some()
+        {
+            return None;
+        }
+    } else if !texture_driven(&selector) {
         return None;
     }
     let sampler = |key: &str| mesh_texture(shader, key).map(str::to_lowercase);
@@ -621,30 +677,40 @@ pub(crate) fn mesh_trim<'a>(
     let spec_name = sampler("SpecSampler")?;
     let normal = sampler("BumpSampler");
     let shared_flat = normal.as_deref() == Some("blank_normal") && lookup("blank_normal").is_none();
+    let no_bump = normal.as_deref() == Some("no_bump") && lookup("no_bump").is_none();
 
     let spec = lookup(&spec_name);
     // Only use the measured single-layer response on the same surface type.
     // A local texture always wins over a shared fallback, even if unreadable.
-    // Preserve the original mirror sampler for the geometry split.
-    if shader.draw_bucket == 0 && selector.starts_with(&[2., 5., 5.]) && base != "mirror" {
-        let flat = shared_flat || normal.as_deref().and_then(&lookup).is_some_and(flat_trim_normal);
+    // Side mirror glass is split off later. Everything else on the same swatch
+    // (cabin mirror, wheel hardware, unpaired faces) keeps this finish.
+    if shader.draw_bucket == 0 && (paint || selector.starts_with(&[2., 5., 5.])) {
+        let flat = paint && normal.is_none() || shared_flat || no_bump || normal.as_deref().and_then(&lookup).is_some_and(flat_trim_normal);
         if flat {
-            let rgb = match diffuse {
-                Some(tex) => uniform_pixel(tex).and_then(|p| match p {
-                    [r, g, b, 255] => Some([r, g, b]),
-                    _ => None,
-                }),
-                None => shared(),
-            };
             let packed = match spec {
-                Some(tex) => uniform_pixel(tex).map(|[r, g, b, _]| [r, g, b]),
+                Some(tex) => even_finish(tex),
                 None if spec_name == "vehicle_generic_smallspecmap" => Some([255; 3]),
                 None => None,
             };
+            // Grain in the colour can't be seen under a full reflection. Body trim keeps the strict limit.
+            let mirror = packed.is_some_and(|p| p.iter().all(|&v| v >= 250));
+            let rgb = match diffuse {
+                Some(tex) => match uniform_pixel(tex) {
+                    Some([r, g, b, 255]) => Some([r, g, b]),
+                    Some(_) => None,
+                    None if !body && mirror && opaque(tex) => even_finish(tex),
+                    None => None,
+                },
+                None => shared_trim_base(&base),
+            }
+            .filter(|&rgb| body || mirror && bare_metal(rgb) && (!paint || chrome_picture(&base)));
             if let (Some(rgb), Some(packed)) = (rgb, packed) {
                 return Some((base, TrimFinish::Calibrated(super::trim::translate(rgb, packed))));
             }
         }
+    }
+    if !body {
+        return None;
     }
     // Preserve the old fallback for meshes outside the measured setup.
     let spec = spec?;
@@ -654,6 +720,17 @@ pub(crate) fn mesh_trim<'a>(
         TrimFinish::Textured
     };
     Some((base, finish))
+}
+
+impl TrimFinish {
+    /// Whether this is a full mirror, the way GTA V draws chrome.
+    pub fn is_mirror(self) -> bool {
+        match self {
+            Self::Chrome => true,
+            Self::Calibrated(t) => t.diffuse.iter().all(|&v| v >= 250) && t.finish[0] >= 250 && t.finish[1] <= 5,
+            Self::Textured => false,
+        }
+    }
 }
 
 /// Shared by preview and conversion. Other solid colours get their own
@@ -754,6 +831,101 @@ fn hardware_and_lenses_require_specific_sampler_combinations() {
     assets.insert("grey".into(), swatch([0, 0, 0, 255]));
     assert!(calibrated(&mesh, &assets));
     assert!(calibrated(&no_dirt, &assets));
+
+    // The Springer Softail and the '67 Impala rely on pictures that only the game has.
+    for (name, bump) in [("blackfull", "no_bump"), ("dinghyblack", "blank_normal")] {
+        let mut bare = mesh.clone();
+        bare.params[0] = sampler("DiffuseSampler", name);
+        bare.params[3] = sampler("BumpSampler", bump);
+        let Some((_, TrimFinish::Calibrated(chrome))) = mesh_trim(&bare, |_| None) else { panic!("{name}") };
+        assert!(chrome.diffuse[0] >= 250 && chrome.finish[0] >= 250 && chrome.finish[1] <= 5, "{chrome:?}");
+        // A picture in the pack always wins over the shared one.
+        let own = HashMap::from([(name.to_string(), ir::Texture::default())]);
+        assert!(!calibrated(&bare, &own));
+    }
+    // The Fat Boy's reflection map has a faint grain, and its flat normal lost a step of blue to compression.
+    let grain = |low: u8, high: u8| {
+        let mut t = swatch([low, low, low, 255]);
+        (t.width, t.height) = (256, 256);
+        t.mips = vec![[[low, low, low, 255], [high, high, high, 255]].concat().repeat(256 * 128)];
+        t
+    };
+    let mut fat_boy = mesh.clone();
+    fat_boy.params[1] = sampler("SpecSampler", "grain");
+    let mut local = assets.clone();
+    local.insert("flat".into(), swatch([132, 130, 247, 255]));
+    local.insert("grain".into(), grain(140, 156));
+    assert_eq!(mesh_trim_finish(&fat_boy, |n| local.get(n)),
+        Some(TrimFinish::Calibrated(super::trim::translate([0; 3], [148; 3]))));
+    local.insert("grain".into(), grain(140, 157));
+    assert!(!calibrated(&fat_boy, &local));
+
+    // Its chrome is on the tyre shader, with the grain in the colour.
+    let mut hardware = mesh.clone();
+    hardware.name = Some("vehicle_tire".into());
+    local.insert("grey".into(), grain(140, 156));
+    let finish = |s: &ir::Shader, local: &HashMap<String, ir::Texture>| mesh_trim_finish(s, |n| local.get(n));
+    assert!(finish(&hardware, &local).is_some_and(TrimFinish::is_mirror));
+    local.get_mut("grey").unwrap().mips[0][3] = 254;
+    assert_eq!(finish(&hardware, &local), None);
+    local.insert("grey".into(), grain(140, 157));
+    assert_eq!(finish(&hardware, &local), None);
+    // Grain stays on a part that reflects less.
+    local.insert("grey".into(), grain(140, 156));
+    local.insert("vehicle_generic_smallspecmap".into(), swatch([90, 90, 90, 255]));
+    assert_eq!(finish(&hardware, &local), None);
+    assert!(!calibrated(&mesh, &local));
+    // Rubber reflects little, and whitewalls and painted hubs are not metal.
+    local.insert("grey".into(), swatch([20, 20, 20, 255]));
+    assert_eq!(finish(&hardware, &local), None);
+    local.remove("vehicle_generic_smallspecmap");
+    assert!(finish(&hardware, &local).is_some_and(TrimFinish::is_mirror));
+    for colour in [[255; 4], [224, 32, 24, 255]] {
+        local.insert("grey".into(), swatch(colour));
+        assert_eq!(finish(&hardware, &local), None);
+    }
+
+    // The Softail has the same maps on secondary paint, without a normal map.
+    let mut painted = mesh.clone();
+    painted.name = Some("vehicle_paint2".into());
+    painted.params[0] = sampler("DiffuseSampler", "chrom_generic_detail2");
+    painted.params.remove(3);
+    let select = |s: &mut ir::Shader, v: [f32; 3]| {
+        s.params.last_mut().unwrap().value = Value::Nd(NdArray::from_f32(vec![3], &v));
+    };
+    local.insert("chrom_generic_detail2".into(), grain(140, 156));
+    for paint in [[2., 2., 2.], [2., 1., 1.]] {
+        select(&mut painted, paint);
+        assert!(finish(&painted, &local).is_some_and(TrimFinish::is_mirror), "{paint:?}");
+    }
+    for paint in [[2., 4., 4.], [0.6, 0.4, 0.1]] {
+        select(&mut painted, paint);
+        assert_eq!(finish(&painted, &local), None, "{paint:?}");
+    }
+    select(&mut painted, [2., 2., 2.]);
+    let mut snow = painted.clone();
+    snow.name = Some("vehicle_paint2_enveff".into());
+    assert!(finish(&snow, &local).is_some_and(TrimFinish::is_mirror));
+    let mut artwork = painted.clone();
+    artwork.params.insert(1, sampler("DiffuseSampler2", "sign_1"));
+    assert_eq!(finish(&artwork, &local), None);
+    // Ordinary paint: a plain base, a grey one, and one that reflects less.
+    for (name, colour) in [("vehicle_generic_smallspecmap", [255; 4]), ("base", [148, 148, 148, 255]), ("black", [0, 0, 0, 255])] {
+        let mut plain = painted.clone();
+        plain.params[0] = sampler("DiffuseSampler", name);
+        let own = HashMap::from([(name.to_string(), swatch(colour))]);
+        assert_eq!(finish(&plain, &own), None, "{name}");
+        assert_eq!(finish(&plain, &HashMap::new()), None, "{name}");
+    }
+    local.insert("vehicle_generic_smallspecmap".into(), swatch([90, 90, 90, 255]));
+    assert_eq!(finish(&painted, &local), None);
+    local.remove("vehicle_generic_smallspecmap");
+
+    let mut tyre = hardware.clone();
+    tyre.params[0] = sampler("DiffuseSampler", "vehicle_generic_tyrewallblack");
+    tyre.params[1] = sampler("SpecSampler", "vehicle_generic_tyrewall_spec");
+    tyre.params[3] = sampler("BumpSampler", "vehicle_generic_tyrewall_normal");
+    assert_eq!(finish(&tyre, &local), None);
 
     let mut ring = mesh;
     ring.params[2] = sampler("DirtSampler", "vehicle_genericmud_car");
@@ -1494,7 +1666,8 @@ pub(crate) fn translate_with_streams(
     let vname: Option<String> = names
         .get(&rhash)
         .cloned()
-        .or_else(|| super::legacy_names::name(rhash));
+        .or_else(|| super::legacy_names::name(rhash))
+        .map(crate::gta5::names::without_snow);
     let vn = vname.as_deref();
     let mut rule = find_shader_rule(vn)
         .unwrap_or_else(|| ShaderRule::simple("", None, None, "UN", "no shader rule"));

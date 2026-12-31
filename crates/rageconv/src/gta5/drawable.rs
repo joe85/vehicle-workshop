@@ -893,7 +893,7 @@ fn read_shader_g9(ctx: &mut Ctx, h: Dict, embedded: &HashSet<String>) -> RResult
         ));
     }
     Ok(Shader {
-        name: sname,
+        name: sname.map(names::without_snow),
         name_hash: name_hash as i64,
         params,
         draw_bucket: h.i("render_bucket"),
@@ -964,7 +964,7 @@ fn read_shader_legacy(ctx: &mut Ctx, h: Dict, embedded: &HashSet<String>) -> RRe
     extras.set("raw", Value::Dict(h.clone()));
     extras.set("gen9", false);
     Ok(Shader {
-        name: names::lookup(h.u("name_hash") as u32),
+        name: names::lookup(h.u("name_hash") as u32).map(names::without_snow),
         name_hash: h.i("name_hash"),
         params,
         draw_bucket: h.i("render_bucket"),

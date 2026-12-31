@@ -14,8 +14,12 @@ pub fn candidate(s: &Shader, assets: &HashMap<String, Texture>) -> bool {
             .is_some_and(|n| n.eq_ignore_ascii_case("vehicle_generic_smallspecmap"))
         || !mapping::mesh_texture(s, "BumpSampler")
             .is_some_and(|n| n.eq_ignore_ascii_case("blank_normal"))
-        || assets.contains_key("vehicle_generic_smallspecmap")
-        || assets.contains_key("blank_normal")
+        // Some packs ship their own copy of the shared maps. The shared specular
+        // map measures as white, so accept a copy that is.
+        || !assets.get("vehicle_generic_smallspecmap").is_none_or(|t| {
+            mapping::uniform_pixel(t).is_some_and(|[r, g, b, _]| r.min(g).min(b) >= 250)
+        })
+        || !assets.get("blank_normal").is_none_or(mapping::flat_trim_normal)
     {
         return false;
     }
@@ -202,6 +206,48 @@ mod tests {
         assets.get_mut("trim").unwrap().mips[0][3] = 255;
         g.vertices.colors[0].as_mut().unwrap().data[3] = 0;
         assert!(housing_color(&g, &shader, &assets, &pair).is_none());
+    }
+
+    #[test]
+    fn parts_left_on_the_mirror_swatch_stay_reflective() {
+        use crate::ir::ShaderParam;
+        use crate::materials::mapping::{mesh_trim_finish, TrimFinish};
+        use crate::value::{Dict, Value};
+        let sampler = |param: &str, name: &str| {
+            let mut fields = Dict::new();
+            fields.set("name", name);
+            ShaderParam { name: Some(param.into()), value: Value::Dict(fields), ..Default::default() }
+        };
+        let shader = Shader {
+            name: Some("vehicle_mesh".into()),
+            params: vec![
+                sampler("DiffuseSampler", "mirror"),
+                sampler("SpecSampler", "vehicle_generic_smallspecmap"),
+                sampler("BumpSampler", "blank_normal"),
+                ShaderParam {
+                    name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., 5., 5.])),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let swatch = |pixel: [u8; 4]| Texture {
+            width: 4, height: 4, dxgi_format: 28, mips: vec![pixel.repeat(16)], ..Default::default()
+        };
+        let mut assets = HashMap::from([("mirror".to_string(), swatch([90, 93, 99, 255]))]);
+        let check = |assets: &HashMap<String, Texture>| {
+            let chrome = matches!(mesh_trim_finish(&shader, |n| assets.get(n)),
+                Some(TrimFinish::Calibrated(t)) if t.diffuse.iter().all(|&v| v >= 250) && t.finish == [255, 0, 255, 255]);
+            (candidate(&shader, assets), chrome)
+        };
+        assert_eq!(check(&assets), (true, true));
+        // Packs can ship their own copies of the shared maps.
+        assets.insert("vehicle_generic_smallspecmap".into(), swatch([255; 4]));
+        assets.insert("blank_normal".into(), swatch([128, 127, 255, 255]));
+        assert_eq!(check(&assets), (true, true));
+        assets.insert("vehicle_generic_smallspecmap".into(), swatch([90, 90, 90, 255]));
+        assert_eq!(check(&assets), (false, false));
     }
 
     #[test]

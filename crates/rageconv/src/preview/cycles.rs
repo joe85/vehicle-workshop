@@ -364,17 +364,58 @@ fn shoreline(w: &mut impl Write) -> Result<()> {
     }
     Ok(())
 }
-fn stage(w: &mut impl Write, kind: &str, scale: f32) -> Result<()> {
+/// The studio has no walls behind the camera, and chrome without roughness does not catch the lamps, so it would show one
+/// flat grey. Give those reflections a horizon under a bright sky. Every other ray keeps the plain studio backdrop.
+fn surroundings(w: &mut impl Write) -> Result<()> {
+    // Linear colour by height, from straight down to straight up.
+    const SKY: [(f32, Point); 9] = [
+        (0., [0.02, 0.018, 0.016]),
+        (0.44, [0.06, 0.055, 0.05]),
+        (0.495, [0.16, 0.15, 0.14]),
+        (0.5, [0.04, 0.042, 0.048]),
+        (0.535, [0.05, 0.053, 0.06]),
+        (0.545, [1.25, 1.2, 1.12]),
+        (0.62, [0.95, 1., 1.08]),
+        (0.8, [0.55, 0.63, 0.78]),
+        (1., [0.3, 0.37, 0.52]),
+    ];
+    let ramp: Vec<_> = (0..256)
+        .map(|i| {
+            let t = i as f32 / 255.;
+            let k = SKY.partition_point(|s| s.0 < t).clamp(1, SKY.len() - 1);
+            let ((a, low), (b, high)) = (SKY[k - 1], SKY[k]);
+            xyz(std::array::from_fn(|c| low[c] + (high[c] - low[c]) * (t - a) / (b - a)))
+        })
+        .collect();
     writeln!(
         w,
-        r#"<background><background_shader name="world" color="{}" strength="1"/><connect from="world background" to="output surface"/></background>
- <shader name="lamp"><emission name="e" color="1 1 1" strength="1"/><connect from="e emission" to="output surface"/></shader>
- <shader name="tube"><emission name="e" color="1 0.77 0.56" strength="5"/><connect from="e emission" to="output surface"/></shader>"#,
-        if kind == "boat" {
-            "0.82 1.25 1.65"
-        } else {
-            "0.09 0.09 0.09"
-        }
+        r#"<background><texture_coordinate name="tc"/><separate_xyz name="axis"/><connect from="tc generated" to="axis vector"/>
+ <noise_texture name="skyline" scale="3" detail="4"/><connect from="tc generated" to="skyline vector"/>
+ <math name="uneven" math_type="multiply_add" value2="0.22" value3="0.39"/><connect from="skyline fac" to="uneven value1"/>
+ <math name="height" math_type="multiply_add" value2="0.5"/><connect from="axis z" to="height value1"/><connect from="uneven value" to="height value3"/>
+ <rgb_ramp name="sky" ramp="{}" ramp_alpha="{}" interpolate="true"/><connect from="height value" to="sky fac"/>
+ <light_path name="ray"/><mix name="seen" color1="{BACKDROP}"/><connect from="ray is_singular_ray" to="seen fac"/><connect from="sky color" to="seen color2"/>
+ <background_shader name="world" strength="1"/><connect from="seen color" to="world color"/><connect from="world background" to="output surface"/></background>"#,
+        ramp.join(" "),
+        ["1"; 256].join(" ")
+    )?;
+    Ok(())
+}
+const BACKDROP: &str = "0.09 0.09 0.09";
+
+fn stage(w: &mut impl Write, kind: &str, scale: f32) -> Result<()> {
+    if kind == "boat" {
+        writeln!(
+            w,
+            r#"<background><background_shader name="world" color="0.82 1.25 1.65" strength="1"/><connect from="world background" to="output surface"/></background>"#
+        )?;
+    } else {
+        surroundings(w)?;
+    }
+    writeln!(
+        w,
+        r#" <shader name="lamp"><emission name="e" color="1 1 1" strength="1"/><connect from="e emission" to="output surface"/></shader>
+ <shader name="tube"><emission name="e" color="1 0.77 0.56" strength="5"/><connect from="e emission" to="output surface"/></shader>"#
     )?;
     for (name, rgb, metal, rough) in [
         ("steel", "0.025 0.027 0.033", 0.62, 0.37),
@@ -382,9 +423,15 @@ fn stage(w: &mut impl Write, kind: &str, scale: f32) -> Result<()> {
         ("concrete", "0.32 0.34 0.36", 0.06, 0.55),
         ("gold", "0.9 0.45 0.06", 0.1, 0.45),
     ] {
+        // The unlit walls would turn chrome black where it faces them. Let its reflections through to the surroundings.
+        let output = if matches!(name, "steel" | "dark") {
+            r#"<transparent_bsdf name="open"/><light_path name="ray"/><mix_closure name="seen"/><connect from="ray is_singular_ray" to="seen fac"/><connect from="p BSDF" to="seen closure1"/><connect from="open BSDF" to="seen closure2"/><connect from="seen closure" to="output surface"/>"#
+        } else {
+            r#"<connect from="p BSDF" to="output surface"/>"#
+        };
         writeln!(
             w,
-            r#"<shader name="{name}"><principled_bsdf name="p" base_color="{rgb}" metallic="{metal}" roughness="{rough}"/><connect from="p BSDF" to="output surface"/></shader>"#
+            r#"<shader name="{name}"><principled_bsdf name="p" base_color="{rgb}" metallic="{metal}" roughness="{rough}"/>{output}</shader>"#
         )?;
     }
     let air = kind == "aircraft";
@@ -1016,6 +1063,28 @@ mod tests {
     }
 
     #[test]
+    fn only_polished_chrome_sees_the_surroundings() {
+        let draw = |kind| {
+            let mut xml = Vec::new();
+            stage(&mut xml, kind, 1.).unwrap();
+            String::from_utf8(xml).unwrap()
+        };
+        let car = draw("car");
+        assert!(car.contains(&format!(r#"<mix name="seen" color1="{BACKDROP}"/><connect from="ray is_singular_ray" to="seen fac"/>"#)));
+        let ramp = car.split(r#" ramp=""#).nth(1).unwrap().split('"').next().unwrap();
+        let ramp: Vec<f32> = ramp.split(' ').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(ramp.len(), 256 * 3);
+        assert!(ramp.iter().all(|v| (0.0..=1.25).contains(v)));
+        // Dark ground below the horizon and a bright sky above it.
+        assert!(ramp[3 * 100] < 0.1 && ramp[3 * 150] > 0.9);
+        // One switch for the backdrop, and one for each of the two wall finishes.
+        assert_eq!(car.matches("is_singular_ray").count(), 3);
+
+        // Open water already surrounds a boat with bright sky.
+        assert!(draw("boat").contains(r#"color="0.82 1.25 1.65""#));
+    }
+
+    #[test]
     fn calibrated_trim_uses_one_finish_and_retains_colour() {
         use rageconv::value::{Dict, NdArray, Value};
         let sampler = |param: &str, name: &str| {
@@ -1046,6 +1115,15 @@ mod tests {
         assert!(xml.contains(r#"metallic="1" roughness="0""#));
         assert!(xml.contains(&xyz(linear(m.color))));
         assert!(!xml.contains("image_texture"));
+
+        // Trim made matte in Workshop shows its own colour, as in the game.
+        let mut m = m;
+        matte_trim(&shader, &assets, &mut m);
+        assert_eq!(m.tex, Some((1, 1, vec![224, 32, 24, 255])));
+        let mut xml = Vec::new();
+        surface(&mut xml, dir.path(), 1, &m, &shader, false, &assets, 0.).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"metallic="0" roughness="0.95""#), "{xml}");
     }
 
     #[test]
