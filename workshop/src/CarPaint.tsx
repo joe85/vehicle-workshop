@@ -7,7 +7,7 @@ import {useTranslation} from "react-i18next"
 export type Paint=string
 type Swatch={id:number;rgb:[number,number,number];finish:"anodized"|"pearl"|"chameleon"|"chrome"|"standard"|"matte"|"metallic"|"worn"|"brushed"}
 type FactoryRow={row:number;primary:Swatch;secondary:Swatch;indices:(number|null)[]}
-type PaintInfo={saved:Paint;factory:string|null;fixed:boolean;variations:FactoryRow[];unsupported:number[]}
+type PaintInfo={saved:Paint;factory:string|null;automaticRow:number|null;fixed:boolean;variations:FactoryRow[];unsupported:number[]}
 const isColour=(paint:string)=>/^#[0-9a-f]{6}$/i.test(paint)
 const swatches=["#0d1116","#fffff6","#999da0","#454b4f","#c00e1a","#f27d20","#ffcf20","#155c2d","#2354a1","#0b9cf1","#621276","#df5891"]
 
@@ -33,7 +33,8 @@ export function usePaint(vehicle:string,busy:boolean,queued?:Paint){
 
   const rows=info?.variations??[]
   const factory=draft==="original"||draft.startsWith("factory-")
-  const selected=draft==="original"?rows[0]:rows.find(r=>draft===`factory-${r.row}`)
+  const automatic=rows.find(r=>r.row===info?.automaticRow)
+  const selected=draft==="original"?automatic:rows.find(r=>draft===`factory-${r.row}`)
   const custom=!factory&&draft!=="unlocked"
   const invalid=custom&&!isColour(draft)||draft.startsWith("factory-")&&!selected
   const value=draft.toLowerCase()
@@ -42,7 +43,8 @@ export function usePaint(vehicle:string,busy:boolean,queued?:Paint){
   const label=(paint:Paint)=>{
     const row=rows.find(r=>paint===`factory-${r.row}`)
     if(row)return `#${row.row}  ${describe(row.primary)} / ${describe(row.secondary)}`
-    return paint==="original"?t("paint.original"):paint==="unlocked"?t("paint.unlocked"):paint
+    return paint==="original"&&automatic?t("paint.automatic",{row:automatic.row})
+      :paint==="original"?t("paint.original"):paint==="unlocked"?t("paint.unlocked"):paint
   }
   function pick(next:string){
     if(isColour(next))setColour(next)
@@ -65,8 +67,8 @@ export function usePaint(vehicle:string,busy:boolean,queued?:Paint){
       </div>
       {factory&&rows.length>0&&<div className="factoryPaint">
         <label>{t("paint.combination")}
-          <select disabled={busy} value={selected?`factory-${selected.row}`:draft}
-            onChange={e=>pick(e.target.value===`factory-${rows[0].row}`?"original":e.target.value)}>
+          <select disabled={busy} value={draft} onChange={e=>pick(e.target.value)}>
+            <option value="original">{label("original")}</option>
             {rows.map(row=><option key={row.row} value={`factory-${row.row}`}>{label(`factory-${row.row}`)}</option>)}
           </select>
         </label>

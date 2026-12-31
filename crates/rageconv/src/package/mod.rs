@@ -136,10 +136,12 @@ pub fn run(args: &[String]) -> Result<()> {
             let src = Path::new(path);
             install::plain(src)?;
             let base = src.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
-            let style::FactoryPalette { rows, unsupported } = style::factory_palette(src, base);
-            let factory = rows.first().map(|r| PaintChoice::Colour(r.primary.rgb).text());
+            let palette = style::factory_palette(src, base);
+            let automatic = palette.automatic(src, base);
+            let factory = automatic.map(|r| PaintChoice::Colour(r.primary.rgb).text());
             println!("{}", json!({"saved":PaintChoice::load(src)?.text(),"factory":factory,
-                "fixed":!rows.is_empty(),"variations":rows,"unsupported":unsupported}));
+                "automaticRow":automatic.map(|r| r.row), "fixed":!palette.rows.is_empty(),
+                "variations":palette.rows,"unsupported":palette.unsupported}));
             return Ok(());
         }
         if action == "plate-support" {

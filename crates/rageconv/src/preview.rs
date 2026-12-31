@@ -424,7 +424,8 @@ fn collapse_paint_backings(body: &mut [Draw], shaders: &[Shader]) {
 
 // Both preview engines draw both sides. Avoid fighting between an exterior
 // and its coincident, reverse-wound interior lining. The game keeps both.
-fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader]) {
+fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader], assets: &HashMap<String, Texture>) {
+    use rageconv::materials::mapping::{mesh_texture, uniform_pixel};
     let name = |d: &Draw| shaders[d.mat].name.as_deref().unwrap_or("");
     // Separate material batches can have unrelated vertex numbers. Compare
     // exact positions, preserving winding but ignoring the starting corner.
@@ -432,27 +433,101 @@ fn preview_panels(body: &mut Vec<Draw>, shaders: &[Shader]) {
         let [a, b, c] = face.map(|i| verts[i].p.map(|v| if v == 0. { 0 } else { v.to_bits() }));
         [a, b, c].min([b, c, a]).min([c, a, b])
     };
-    let mut strip_reverse = |outside: fn(&str) -> bool, inside: fn(&str) -> bool| {
-        if !body.iter().any(|d| inside(name(d))) {
+    let mut strip_reverse = |outside: fn(&str) -> bool, inside: &dyn Fn(&Draw) -> bool, same_texture: bool| {
+        if !body.iter().any(inside) {
             return;
         }
+        let texture = |d: &Draw| if same_texture {
+            mesh_texture(&shaders[d.mat], "DiffuseSampler").filter(|n| !n.is_empty())
+        } else { None };
         let mut exterior = std::collections::HashSet::new();
         for d in body.iter().filter(|d| outside(name(d))) {
-            exterior.extend(d.faces.iter().map(|&face| key(&d.verts, face)));
+            let tex = texture(d);
+            if same_texture && tex.is_none() { continue; }
+            exterior.extend(d.faces.iter().map(|&face| (tex, key(&d.verts, face))));
         }
         if !exterior.is_empty() {
-            for d in body.iter_mut().filter(|d| inside(name(d))) {
-                d.faces.retain(|&[a, b, c]| !exterior.contains(&key(&d.verts, [a, c, b])));
+            for d in body.iter_mut().filter(|d| inside(d)) {
+                let tex = texture(d);
+                d.faces.retain(|&[a, b, c]| !exterior.contains(&(tex, key(&d.verts, [a, c, b]))));
             }
         }
     };
-    strip_reverse(|s| s.starts_with("vehicle_paint"), |s| s == "vehicle_shuts");
+    strip_reverse(
+        |s| s.starts_with("vehicle_paint"),
+        &|d| name(d) == "vehicle_shuts" || style::plain_panel_backing(&shaders[d.mat], assets),
+        false,
+    );
     strip_reverse(
         |s| matches!(s, "default" | "vehicle_lightsemissive"),
-        |s| matches!(s, "vehicle_interior" | "vehicle_interior2"),
+        &|d| matches!(name(d), "vehicle_interior" | "vehicle_interior2"),
+        false,
+    );
+    // Some windshields use a translucent, solid badge on the inner face.
+    // Only pair it with actual glass sharing the very same diffuse sampler.
+    strip_reverse(
+        |s| s == "vehicle_vehglass",
+        &|d| name(d) == "vehicle_vehglass_inner" || name(d) == "vehicle_badges"
+            && mesh_texture(&shaders[d.mat], "DiffuseSampler")
+                .and_then(|n| assets.get(&n.to_lowercase())).and_then(uniform_pixel)
+                .is_some_and(|p| (1..255).contains(&p[3])),
+        true,
     );
     collapse_paint_backings(body, shaders);
     body.retain(|d| !d.faces.is_empty());
+}
+
+#[test]
+fn preview_removes_only_exact_reverse_linings_on_paint_and_windows() {
+    use rageconv::value::{Dict, NdArray, Value};
+    let shader = |kind: &str, texture: &str, slot: f32| {
+        let mut sampler = Dict::new();
+        sampler.set("name", texture);
+        Shader {
+            name: Some(kind.into()),
+            params: vec![
+                ShaderParam { name: Some("DiffuseSampler".into()), value: Value::Dict(sampler), ..Default::default() },
+                ShaderParam { name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., slot, slot])), ..Default::default() },
+            ],
+            ..Default::default()
+        }
+    };
+    let shaders = [
+        shader("vehicle_paint1", "paint", 1.),
+        shader("vehicle_mesh", "flat", 5.),
+        shader("vehicle_mesh", "pattern", 5.),
+        shader("vehicle_mesh", "flat", 2.),
+        shader("vehicle_vehglass", "tint", 5.),
+        shader("vehicle_vehglass_inner", "tint", 5.),
+        shader("vehicle_vehglass_inner", "other", 5.),
+        shader("vehicle_badges", "tint", 5.),
+        shader("vehicle_badges", "other", 5.),
+    ];
+    let tex = |a: u8, b: u8, alpha| Texture {
+        width: 2, height: 1, dxgi_format: 28,
+        mips: vec![vec![a, a, a, alpha, b, b, b, alpha]], ..Default::default()
+    };
+    let assets = HashMap::from([
+        ("flat".into(), tex(8, 8, 255)), ("pattern".into(), tex(8, 192, 255)),
+        ("tint".into(), tex(0, 0, 82)), ("other".into(), tex(0, 0, 82)),
+    ]);
+    let draw = |mat: usize| {
+        let z = if mat < 4 { 0. } else { 1. };
+        let verts = [[0.,0.,z], [1.,0.,z], [0.,1.,z], [0.,1.,z+0.0001]].map(|p| Vertex {
+            p, n: [0.,0.,1.], uv: [0.;2], dirt_uv: [0.;2], tangent: [0.;4], light: [0;5], visibility: 1.,
+        }).to_vec();
+        let faces = if matches!(mat, 0 | 4) { vec![[0,1,2]] } else { vec![[1,0,2], [0,1,2], [1,0,3]] };
+        Draw { mat, verts, faces }
+    };
+    let mut body: Vec<_> = (0..shaders.len()).map(draw).collect();
+    preview_panels(&mut body, &shaders, &assets);
+    for i in [1, 5, 7] {
+        assert_eq!(body[i].faces, [[0,1,2], [1,0,3]]);
+    }
+    for i in [0, 2, 3, 4, 6, 8] {
+        assert_eq!(body[i].faces, draw(i).faces);
+    }
 }
 
 #[test]
@@ -498,7 +573,7 @@ fn only_reverse_copies_are_removed_from_panel_backings() {
             faces: vec![[1, 0, 2], [0, 1, 2], [0, 2, 3]],
         },
     ];
-    preview_panels(&mut body, &shaders);
+    preview_panels(&mut body, &shaders, &HashMap::new());
     assert_eq!(body[0].faces, [[0, 1, 3], [1, 0, 2]]);
     assert_eq!(body[1].faces, [[0, 1, 2]]);
     assert_eq!(body[2].faces, [[0, 2, 1]]);
@@ -522,7 +597,7 @@ fn paint_backings_require_matching_material_position_and_uv() {
         panel(0, true, 1., 0.25), panel(0, true, 1.001, 0.),
         panel(1, true, 1., 0.), panel(2, true, 1., 0.), panel(2, false, 1., 0.),
     ];
-    preview_panels(&mut body, &shaders);
+    preview_panels(&mut body, &shaders, &HashMap::new());
     assert_eq!(body.len(), 6);
     assert_eq!(body[0].verts[0].n[2], 1.);
 
@@ -530,7 +605,7 @@ fn paint_backings_require_matching_material_position_and_uv() {
     let mut flipped = panel(0, true, -1., 0.);
     for v in &mut flipped.verts { v.n = [0., 0., 1.]; }
     let mut body = vec![flipped, panel(0, false, -1., 0.)];
-    preview_panels(&mut body, &shaders);
+    preview_panels(&mut body, &shaders, &HashMap::new());
     assert_eq!(body.len(), 1);
     assert_eq!(body[0].faces, [[0, 1, 2]]);
 }
@@ -993,7 +1068,7 @@ pub fn run(folder: &Path) -> Result<()> {
         })
         .map(|g| geometry(g, [0.; 3], false))
         .collect();
-    preview_panels(&mut draws, &d.shaders);
+    preview_panels(&mut draws, &d.shaders, &assets);
     let worlds = rageconv::skeleton::derive::worlds_any(bones)?;
     let mut wheels = vec![];
     for ch in &f.children {

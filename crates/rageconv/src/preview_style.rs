@@ -407,13 +407,35 @@ pub struct FactoryRow {
     pub indices: Vec<Option<usize>>,
     pub liveries: Vec<usize>,
     #[serde(skip)]
-    has_livery_flags: bool,
+    livery_flags: Vec<Option<bool>>,
 }
 
 #[derive(Default)]
 pub struct FactoryPalette {
     pub rows: Vec<FactoryRow>,
     pub unsupported: Vec<usize>,
+}
+
+impl FactoryPalette {
+    /// Use the gallery's visibility thresholds for automatic car paint only.
+    /// Take a whole authored row, without switching liveries or adding/removing chrome.
+    pub fn automatic(&self, folder: &Path, model: &str) -> Option<&FactoryRow> {
+        let first = self.rows.first()?;
+        let peak = |p: Paint| p.rgb.into_iter().max().unwrap();
+        if self.rows.len() == 1 || peak(first.primary) > 40
+            || !model_entry(folder, "vehicles.meta", model).is_some_and(|v|
+                v.findtext("type", "").trim().eq_ignore_ascii_case("VEHICLE_TYPE_CAR"))
+        {
+            return Some(first);
+        }
+        let chrome = |p: Paint| p.finish == PaintFinish::Chrome;
+        self.rows.iter().skip(1).find(|r| {
+            peak(r.primary) >= 96
+                && chrome(r.primary) == chrome(first.primary)
+                && chrome(r.secondary) == chrome(first.secondary)
+                && r.livery_flags == first.livery_flags
+        }).or(Some(first))
+    }
 }
 
 pub fn factory_palette(folder: &Path, model: &str) -> FactoryPalette {
@@ -432,10 +454,11 @@ pub fn factory_palette(folder: &Path, model: &str) -> FactoryPalette {
             unsupported.push(i + 1);
             return None;
         };
-        let liveries = item.findall("liveries/Item").iter().enumerate()
-            .filter_map(|(index, flag)| (flag.get("value") == Some("true")).then_some(index + 1)).collect();
-        Some(FactoryRow { row: i + 1, primary, secondary, indices, liveries,
-            has_livery_flags: !item.findall("liveries/Item").is_empty() })
+        let livery_flags: Vec<_> = item.findall("liveries/Item").iter()
+            .map(|flag| flag.get("value")?.parse::<bool>().ok()).collect();
+        let liveries = livery_flags.iter().enumerate()
+            .filter_map(|(index, &flag)| (flag == Some(true)).then_some(index + 1)).collect();
+        Some(FactoryRow { row: i + 1, primary, secondary, indices, liveries, livery_flags })
     }).collect();
     FactoryPalette { rows, unsupported }
 }
@@ -488,11 +511,13 @@ pub fn resolve_paint(
     assets: &std::collections::HashMap<String, crate::ir::Texture>, selected: Option<&str>,
 ) -> Result<(VehiclePaint, LocalFinish), String> {
     let mut local = selected_finish(folder, model, drawable, assets, selected);
-    let rows = factory_palette(folder, model).rows;
+    let palette = factory_palette(folder, model);
+    let rows = &palette.rows;
     let row = match choice {
+        PaintChoice::Original => palette.automatic(folder, model),
         PaintChoice::Factory(n) => Some(rows.iter().find(|r| r.row == n)
             .ok_or_else(|| format!("Factory paint row {n} is unavailable for {model}"))?),
-        _ => rows.first(),
+        PaintChoice::Colour(_) | PaintChoice::Unlocked => rows.first(),
     };
     let mut paint = VehiclePaint::default();
     if let Some(r) = row {
@@ -513,7 +538,7 @@ pub fn resolve_paint(
                     || !crate::materials::mapping::mesh_selector(shader).is_some_and(|s| s.starts_with(&[2.,1.,1.])) { continue; }
                 let Some(second) = crate::materials::mapping::mesh_texture(shader, "DiffuseSampler2") else {continue};
                 let second = second.to_lowercase();
-                let Some((prefix, _)) = crate::materials::mapping::sign_name(&second) else {continue};
+                let Some((prefix, number)) = crate::materials::mapping::sign_name(&second) else {continue};
                 // Prefer a complete matching overlay over a blank default when
                 // the selected row enables both.
                 let enabled = || r.liveries.iter().map(|slot| format!("{prefix}_sign_{slot}"));
@@ -522,7 +547,9 @@ pub fn resolve_paint(
                     .find(|name| assets.get(name).is_some_and(|t| !t.mips.is_empty()))) {
                     local.bindings.insert(i, name.clone());
                     local.liveries.insert(i, name);
-                } else if r.liveries.is_empty() && r.has_livery_flags {
+                } else if r.liveries.is_empty() && number > 0
+                    && r.livery_flags.get(number as usize - 1) == Some(&Some(false)) {
+                    // A short flag list says nothing about higher numbered signs.
                     local.bindings.insert(i, String::new());
                 }
             }
@@ -1145,6 +1172,27 @@ pub fn secondary_mesh(s: &crate::ir::Shader) -> bool {
     })
 }
 
+/// A flat, texture-driven lining can be drawn on the reverse of a body panel.
+/// Keep painted trim, reflective hardware and any authored detail intact.
+pub fn plain_panel_backing(
+    s: &crate::ir::Shader,
+    assets: &std::collections::HashMap<String, crate::ir::Texture>,
+) -> bool {
+    use crate::materials::mapping::{mesh_selector, mesh_texture, mesh_trim_finish, texture_driven, uniform_pixel, TrimFinish};
+    if !matches!(s.name.as_deref(), Some("vehicle_mesh" | "vehicle_tire"))
+        || !mesh_selector(s).is_some_and(|v| texture_driven(&v))
+        || mesh_texture(s, "DiffuseSampler2").is_some()
+        || matches!(mesh_trim_finish(s, |k| assets.get(k)), Some(TrimFinish::Chrome | TrimFinish::Calibrated(_)))
+    {
+        return false;
+    }
+    let Some(name) = mesh_texture(s, "DiffuseSampler") else { return false };
+    match assets.get(&name.to_lowercase()) {
+        Some(t) => uniform_pixel(t).is_some(),
+        None => crate::textures::solid::solid_colour(name).is_some(),
+    }
+}
+
 pub fn tint_secondary(data: &mut [u8], tint: [u8; 3]) {
     for pixel in data.chunks_exact_mut(4) {
         for (v, c) in pixel.iter_mut().zip(tint) {
@@ -1249,9 +1297,7 @@ fn fixed_car_paint_uses_both_slots_only_for_a_single_variation() {
     assert_eq!(fixed_car_paints(folder, "car"), [None; 2]);
 }
 
-/// Use a repeatable source pair for the gallery. A near-black first swatch
-/// hides panel details in the studio, so look for a clearer factory option
-/// on cars only. Fixed paint and conversion use their own selection above.
+/// Use the same automatic factory row for callers that only need swatches.
 pub fn paints(
     folder: &Path,
     model: &str,
@@ -1269,33 +1315,11 @@ pub fn paints(
             },
         );
     }
-    if let Some(row) = paint_variation(folder, model) {
-        let items = row.findall("colors/Item");
-        let mut pairs = items.iter().filter_map(|item| {
-            let mut parts = paint_indices(item).into_iter();
-            let primary = *COLORS.get(parts.next()??)?;
-            let secondary = match parts.next() {
-                Some(id) => *COLORS.get(id?)?,
-                None => primary,
-            };
-            Some((primary, secondary))
-        });
-        if let Some(first) = pairs.next() {
-            let peak = |hex: &str| {
-                let (r, g, b) = hex_rgb(hex);
-                r.max(g).max(b)
-            };
-            let (primary, secondary) = if peak(first.0) <= 40
-                && !aircraft(folder, model, bones)
-                && !motorcycle(folder, model, bones)
-                && !watercraft(folder, model, bones)
-            {
-                pairs.find(|pair| peak(pair.0) >= 96).unwrap_or(first)
-            } else {
-                first
-            };
-            return (primary.into(), secondary.into());
-        }
+    if let Some(row) = factory_palette(folder, model).automatic(folder, model) {
+        // Raw swatch callers expect the palette colour. Only the resolved
+        // material uses white as the reflection base for native chrome.
+        let swatch = |p: Paint| p.id.map_or_else(|| p.hex(), |id| COLORS[id].to_owned());
+        return (swatch(row.primary), swatch(row.secondary));
     }
     if aircraft(folder, model, bones) {
         ("aaaeb1".into(), "aaaeb1".into())
@@ -1318,6 +1342,10 @@ fn gallery_uses_a_visible_factory_pair_without_changing_fixed_paint() {
     };
     let check = |a: usize, b: usize| {
         assert_eq!(paints(folder, "test", None, &[]), (COLORS[a].into(), COLORS[b].into()));
+        let (resolved, _) = resolve_paint(folder, "test", PaintChoice::Original,
+            &Default::default(), &Default::default(), None).unwrap();
+        assert_eq!(resolved.primary.unwrap().id, Some(a));
+        assert_eq!(resolved.secondary.unwrap().id, Some(b));
     };
     write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
     colors(&["0 0", "2 2", "29 5", "112 0"]);
@@ -1337,4 +1365,52 @@ fn gallery_uses_a_visible_factory_pair_without_changing_fixed_paint() {
     write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type>");
     write("workshop-paint.meta", "<colors><Item><indices>0 27</indices></Item></colors>");
     check(0, 27);
+}
+
+#[test]
+fn automatic_paint_keeps_chrome_and_livery_slots_and_respects_manual_row_one() {
+    use crate::ir::{Drawable, Shader, ShaderParam};
+    use crate::value::{Dict, NdArray, Value};
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path();
+    let write = |file: &str, body: &str| std::fs::write(folder.join(file),
+        format!("<root><Item><modelName>test</modelName>{body}</Item></root>")).unwrap();
+    write("vehicles.meta", "<type>VEHICLE_TYPE_CAR</type><flags>FLAG_HAS_LIVERY</flags>");
+    let row = |indices, enabled| format!(r#"<Item><indices>{indices}</indices>
+        <liveries><Item value="{enabled}"/></liveries></Item>"#);
+    let set = |rows: String| write("carvariations.meta", &format!("<colors>{rows}</colors>"));
+    let mut d = Drawable::default();
+    for name in ["test_sign_1", "test_sign_11"] {
+        let mut sampler = Dict::new();
+        sampler.set("name", name);
+        d.shaders.push(Shader {
+            name: Some("vehicle_paint3".into()),
+            params: vec![
+                ShaderParam { name: Some("DiffuseSampler2".into()), value: Value::Dict(sampler), ..Default::default() },
+                ShaderParam { name: Some("matDiffuseColor".into()),
+                    value: Value::Nd(NdArray::from_f32(vec![3], &[2., 1., 1.])), ..Default::default() },
+            ],
+            ..Default::default()
+        });
+    }
+    let resolve = |choice, selected| resolve_paint(folder, "test", choice, &d, &Default::default(), selected).unwrap();
+    let rows = row("0 120 0 0 1 27", false) + &row("112 0", false) + &row("4 120", true);
+    set(rows.clone());
+    assert_eq!(resolve(PaintChoice::Original, None).0.row, Some(1));
+    set(rows + &row("73 120 74 0 1 62", false));
+    let (auto, finish) = resolve(PaintChoice::Original, None);
+    assert_eq!(auto.row, Some(4));
+    assert_eq!(auto.primary.unwrap().id, Some(73));
+    assert_eq!(auto.secondary.unwrap().finish, PaintFinish::Chrome);
+    assert_eq!(auto.pearl, Some(Paint::from_id(74).unwrap().rgb));
+    assert_eq!(auto.dashboard, Some(Paint::from_id(62).unwrap().rgb));
+    assert_eq!(finish.bindings[&0], "");
+    assert!(!finish.bindings.contains_key(&1)); // Outside the declared flag range.
+    assert_eq!(resolve(PaintChoice::Original, Some("")).1.bindings[&1], "");
+    assert_eq!(resolve(PaintChoice::Factory(1), None).0.primary.unwrap().id, Some(0));
+    assert_eq!(resolve(PaintChoice::Factory(2), None).0.secondary.unwrap().id, Some(0));
+    assert_eq!(resolve(PaintChoice::Unlocked, None).0.row, Some(1));
+    assert_eq!(resolve(PaintChoice::Colour([1, 2, 3]), None).0.primary.unwrap().rgb, [1, 2, 3]);
+    set(row("0 0", false) + &row("112 120", false));
+    assert_eq!(resolve(PaintChoice::Original, None).0.row, Some(1));
 }

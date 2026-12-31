@@ -6,7 +6,7 @@ pub const FILE: &str = "workshop-paint.json";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PaintChoice {
-    /// Use the vehicle's first valid factory combination.
+    /// Automatically select a compatible factory combination.
     #[default]
     Original,
     /// One-based row in the source XML. Keep duplicate pairs with distinct liveries.
