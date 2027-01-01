@@ -884,6 +884,9 @@ pub fn build(
     if !lamps.glowing.is_empty() {
         ini += &format!("glowing_lamps = {}\n", serde_json::to_string(&lamps.glowing)?);
     }
+    if light_overrides.is_some_and(|l| l.halogen_fade) {
+        ini.push_str("halogen_fade = true\n");
+    }
     // Keep the name for diagnostics. Only write a single layout identifier to the INI.
     if !source_layout.is_empty() && source_layout.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         ini += &format!("source_layout = {source_layout}\n");

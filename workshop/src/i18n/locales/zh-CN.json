@@ -702,7 +702,9 @@
         "reversinglight_r": "右倒车灯",
         "always_on": "常亮（示宽灯 / 线路牌）",
         "off": "关闭（不发光）"
-      }
+      },
+      "halogenFade": "卤素灯泡渐亮渐灭",
+      "halogenFadeHelp": "使用原版卤素灯类型替代瞬亮 LED（保存/重建后生效）"
     },
     "materials": {
       "tab": "材质 (实验)",

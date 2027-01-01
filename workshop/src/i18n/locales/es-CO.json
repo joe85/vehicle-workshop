@@ -702,7 +702,9 @@
         "reversinglight_r": "Luz de reversa derecha",
         "always_on": "Siempre encendida",
         "off": "Apagada"
-      }
+      },
+      "halogenFade": "Halogen bulb fade-in / fade-out",
+      "halogenFadeHelp": "Use stock halogen light types instead of instant-on LEDs (takes effect after rebuild)"
     },
     "materials": {
       "tab": "Materials (Exp)",

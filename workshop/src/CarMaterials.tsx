@@ -114,6 +114,9 @@ export function useMaterials(name: string, busy: boolean, enabled: boolean, queu
   const [error, setError] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<MaterialOverrideEntry[]>(queued?.overrides ?? [])
   const [dirty, setDirty] = useState(!!queued)
+  const loadedKeyRef = useRef<string | null>(null)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
 
   useEffect(() => {
     if (queued) {
@@ -123,17 +126,19 @@ export function useMaterials(name: string, busy: boolean, enabled: boolean, queu
   }, [queued])
 
   const modsKey = mods ? JSON.stringify(mods) : ""
+  const loadKey = `${name}::${modsKey}`
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || loadedKeyRef.current === loadKey) return
     let dead = false
     setLoading(true)
     setError(null)
     invoke<MaterialsInspectReport>("car_materials", { name, mods: mods ?? null })
       .then((res) => {
         if (dead) return
+        loadedKeyRef.current = loadKey
         setReport(res)
-        if (!queued) {
+        if (!queued && !dirtyRef.current) {
           setOverrides(res.overrides ?? [])
           setDirty(false)
         }
@@ -145,7 +150,7 @@ export function useMaterials(name: string, busy: boolean, enabled: boolean, queu
         if (!dead) setLoading(false)
       })
     return () => { dead = true }
-  }, [name, enabled, modsKey])
+  }, [name, enabled, loadKey])
 
   const updateOverride = (part: InspectedMaterialPart, patch: Partial<MaterialOverrideEntry>) => {
     setOverrides((prev) => {

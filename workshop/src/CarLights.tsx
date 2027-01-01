@@ -12,6 +12,7 @@ export type LightOverrideEntry = {
 
 export type LightsConfig = {
   overrides: LightOverrideEntry[]
+  halogen_fade?: boolean
 }
 
 type InspectedIsland = {
@@ -36,6 +37,7 @@ type LightsInspectReport = {
   body: InspectedMesh
   islands: InspectedIsland[]
   overrides: LightOverrideEntry[]
+  halogen_fade?: boolean
 }
 
 export const LIGHT_ROLES = [
@@ -79,6 +81,7 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<LightOverrideEntry[]>(queued?.overrides ?? [])
+  const [halogenFade, setHalogenFade] = useState<boolean>(queued?.halogen_fade ?? false)
   const [dirty, setDirty] = useState(!!queued)
   const loadedKeyRef = useRef<string | null>(null)
   const dirtyRef = useRef(dirty)
@@ -87,6 +90,7 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
   useEffect(() => {
     if (queued) {
       setOverrides(queued.overrides)
+      setHalogenFade(!!queued.halogen_fade)
       setDirty(true)
     }
   }, [queued])
@@ -106,6 +110,7 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
         setReport(res)
         if (!queued && !dirtyRef.current) {
           setOverrides(res.overrides ?? [])
+          setHalogenFade(!!res.halogen_fade)
           setDirty(false)
         }
       })
@@ -131,13 +136,20 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
     setDirty(true)
   }
 
+  const toggleHalogenFade = (next: boolean) => {
+    setHalogenFade(next)
+    setDirty(true)
+  }
+
   const resetAll = () => {
     setOverrides([])
+    setHalogenFade(false)
     setDirty(true)
   }
 
   const revertSaved = () => {
     setOverrides(report?.overrides ?? [])
+    setHalogenFade(!!report?.halogen_fade)
     setDirty(false)
   }
 
@@ -146,9 +158,11 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
     loading,
     error,
     overrides,
+    halogenFade,
     dirty: !busy && dirty,
-    value: { overrides } as LightsConfig,
+    value: { overrides, ...(halogenFade ? { halogen_fade: true } : {}) } as LightsConfig,
     setOverride,
+    toggleHalogenFade,
     resetAll,
     revertSaved,
   }
@@ -588,6 +602,21 @@ export function CarLights({ lights, busy }: Props) {
     <div className="lightsView">
       <div className="tuneControls">
         <div className="tuneList">
+          <div className="tuneField">
+            <label className="tuneRow" style={{ cursor: "pointer" }}>
+              <span>
+                {t("tune.lights.halogenFade")}
+                <small style={{ display: "block", fontWeight: 400 }}>{t("tune.lights.halogenFadeHelp")}</small>
+              </span>
+              <input
+                type="checkbox"
+                checked={lights.halogenFade}
+                disabled={busy}
+                onChange={(e) => lights.toggleHalogenFade(e.target.checked)}
+                style={{ width: 16, height: 16, flex: "0 0 auto", accentColor: "var(--amber)" }}
+              />
+            </label>
+          </div>
           {selectedIsland ? (
             <>
               <div className="tuneField">

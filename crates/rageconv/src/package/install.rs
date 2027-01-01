@@ -609,6 +609,7 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 pub(super) fn stamp(src: &Path) -> Result<String> {
+    let saved_lights = rageconv::convert::light_overrides::LightOverridesFile::load(src)?;
     let saved_materials = rageconv::convert::material_overrides::MaterialOverridesFile::load(src)?;
     stamp_with(
         src,
@@ -618,6 +619,7 @@ pub(super) fn stamp(src: &Path) -> Result<String> {
         &mods::load_selection(&src.join(mods::FILE))?,
         wheels::choice(src)?,
         saved_paint(src)?,
+        saved_lights.as_ref(),
         saved_materials.as_ref(),
     )
 }
@@ -638,6 +640,7 @@ fn stamp_with(
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
+    lights: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
     materials: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
@@ -709,6 +712,10 @@ fn stamp_with(
     if paint != PaintChoice::Original {
         hash.update(paint_choice::FILE.as_bytes());
         hash.update(paint.text().as_bytes());
+    }
+    if let Some(l) = lights.filter(|l| l.halogen_fade) {
+        hash.update(b"halogen_fade");
+        hash.update([u8::from(l.halogen_fade)]);
     }
     if let Some(mats) = materials.filter(|m| !m.is_empty()) {
         hash.update(rageconv::convert::material_overrides::FILE.as_bytes());
@@ -1035,7 +1042,7 @@ fn prepare(
     let saved_materials = rageconv::convert::material_overrides::MaterialOverridesFile::load(src)
         .map_err(|e| format!("{name}: {e}"))?;
     let active_materials = materials_edit.or(saved_materials.as_ref());
-    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, active_materials)?;
+    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, active_lights, active_materials)?;
     let temp;
     let (work, cache) = match output {
         Output::Rebuild(work) => (work, None),
@@ -1059,7 +1066,7 @@ fn prepare(
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, active_materials)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, active_lights, active_materials)? != key || tuning::load(src)? != saved
         || saved_paint(src)? != prior_paint
         || Identifier::current(src)? != saved_id
         || plate::load(&src.join(plate::FILE))? != saved_plate
@@ -2136,7 +2143,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, None)?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, None, None)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -2215,7 +2222,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, None)?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, None, None)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));

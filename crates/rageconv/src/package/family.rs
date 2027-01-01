@@ -37,7 +37,7 @@ fn donors_get_the_light_types_of_the_lamps() {
 /// Gives the body `part` its own lamp levels and light types, because those of the donor suit the lamps of the donor.
 /// Returns the new rows.
 fn lamp_levels(d: &mut Doc, part: &mut [u8], name: &str, lamps: &lights::Lamps) -> Result<Vec<u64>> {
-    let lamps = lights::lighting(&lamps.glowing);
+    let lamps = lights::lighting(&lamps.glowing, lamps.halogen);
     let mut features = d.ids(part, 48);
     let found = d.rows(LAMP_LINK, 80).find(|(_, r)| features.contains(&u(r, 8))).map(|(i, r)| (i, r.to_vec()));
     let Some((link_block, mut link)) = found.filter(|_| !lamps.levels.is_empty()) else {
