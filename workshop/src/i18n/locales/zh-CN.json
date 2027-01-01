@@ -415,6 +415,19 @@
       "title": "导入库",
       "description": "解压后的源文件和预览图会与游戏文件分开存放。"
     },
+    "proxy": {
+      "title": "网络代理",
+      "description": "用于软件更新检查、VISE 更新及下载相关文件。",
+      "modes": {
+        "system": "使用系统代理",
+        "custom": "指定代理",
+        "none": "不使用代理"
+      },
+      "placeholder": "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+      "save": "保存代理",
+      "saving": "正在保存代理设置…",
+      "saved": "代理设置已保存。"
+    },
     "sharedTextures": {
       "title": "共享贴图目录",
       "description": "将 GTA 5 共享贴图文件（如从 x64e.rpf 导出的 vehshare*.ytd、vehicle_*.ytd）放入此文件夹，转换与预览时会自动作为后备贴图库读取。",

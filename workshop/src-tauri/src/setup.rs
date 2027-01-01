@@ -58,10 +58,12 @@ fn resolve(release: updates::Release, current: Option<&Version>) -> Result<Optio
 }
 
 #[tauri::command]
-pub(super) async fn check_vise_update(current: String) -> Result<Option<ViseRelease>> {
+pub(super) async fn check_vise_update(app: tauri::AppHandle, current: String) -> Result<Option<ViseRelease>> {
+    let dir = data(&app)?;
+    let proxy = updates::load_proxy(&dir);
     tauri::async_runtime::spawn_blocking(move || {
         let version = Version::parse(&current).map_err(err)?;
-        resolve(updates::latest_release(VISE_API)?, Some(&version))
+        resolve(updates::latest_release(VISE_API, &proxy)?, Some(&version))
     }).await.map_err(err)?
 }
 
@@ -417,8 +419,9 @@ pub(super) async fn install_vise(app: tauri::AppHandle, folder: PathBuf, upgrade
 
 fn download_install(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Result<()> {
     let target = check_target(dir, folder, upgrade)?;
+    let proxy = updates::load_proxy(dir);
     // Resolve again at click time. Only GitHub supplies the version, URL components and digest.
-    let release = resolve(updates::latest_release(VISE_API)?, target.0.as_ref())?
+    let release = resolve(updates::latest_release(VISE_API, &proxy)?, target.0.as_ref())?
         .ok_or("No newer stable VISE release is available. Check again.")?;
     if upgrade.is_some_and(|u| u.version != release.version || u.digest != release.digest) {
         return Err("The VISE release changed. Check for updates again.".into());
@@ -427,7 +430,7 @@ fn download_install(dir: &Path, folder: &Path, upgrade: Option<&Upgrade>) -> Res
     let zip = tmp.path().join("vise.zip");
     let url = format!("https://github.com/letilav0/VISE/releases/download/v{}/{}.zip",
         release.version, bundle(&release.version));
-    updates::download(&url, &zip, release.size, 180)?;
+    updates::download(&url, &zip, release.size, 180, &proxy)?;
     let bundle = unpack(&zip, tmp.path(), &release)?;
     if check_target(dir, folder, upgrade)? != target || super::jobs::busy()? {
         return Err("Setup changed or the queue is active. Try again after it finishes.".into());
@@ -841,7 +844,7 @@ mod tests {
     #[ignore = "requires WORKSHOP_VISE_ZIP matching the latest official release"]
     fn verifies_official_archive() {
         let t = tempfile::tempdir().unwrap();
-        let release = resolve(updates::latest_release(VISE_API).unwrap(), None).unwrap().unwrap();
+        let release = resolve(updates::latest_release(VISE_API, &updates::ProxySettings::default()).unwrap(), None).unwrap().unwrap();
         unpack(Path::new(&std::env::var_os("WORKSHOP_VISE_ZIP").unwrap()), t.path(), &release).unwrap();
     }
 
@@ -890,7 +893,7 @@ mod tests {
             .and_then(|s| s.strip_suffix("-windows-x64.zip"))
             .and_then(|s| Version::parse(s).ok()).unwrap();
         let url = format!("https://api.github.com/repos/letilav0/VISE/releases/tags/v{v}");
-        let previous = resolve(updates::latest_release(&url)?, None)?.unwrap();
+        let previous = resolve(updates::latest_release(&url, &updates::ProxySettings::default())?, None)?.unwrap();
         let tmp = tempfile::tempdir().map_err(err)?;
         let folder = tmp.path().join("Test Runner & Mods");
         fs::create_dir(&folder).map_err(err)?;
@@ -903,7 +906,7 @@ mod tests {
         fs::create_dir_all(vehicle.parent().unwrap()).map_err(err)?;
         fs::write(&plugin, b"test plugin").map_err(err)?;
         fs::write(&vehicle, b"test vehicle").map_err(err)?;
-        let latest = resolve(updates::latest_release(VISE_API)?, Some(&v))?.unwrap();
+        let latest = resolve(updates::latest_release(VISE_API, &updates::ProxySettings::default())?, Some(&v))?.unwrap();
         let request = Upgrade { current: v.to_string(), version: latest.version, digest: latest.digest };
         download_install(tmp.path(), &folder, Some(&request))?;
         assert_eq!(vise_version(&folder), Some(request.version.clone()));
