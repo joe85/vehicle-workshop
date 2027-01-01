@@ -959,6 +959,7 @@ pub fn run(folder: &Path) -> Result<()> {
             }
         }
     }
+    rageconv::textures::embedded::insert_shared_assets(&mut assets);
     for tex in rageconv::textures::draw_plain_meshes(&mut d.shaders, model, |key| assets.get(key)) {
         if let Some(name) = &tex.name {
             assets.insert(name.clone(), tex);
@@ -1499,6 +1500,7 @@ pub fn render_mods(folder: &Path) -> Result<()> {
             }
         }
     }
+    rageconv::textures::embedded::insert_shared_assets(&mut assets);
     let choice = rageconv::paint_choice::PaintChoice::load(folder)?;
     let (paint, _) = style::resolve_paint(folder, model, choice, &Drawable::default(), &assets, None)?;
     let paints = paint.pair(folder, model, &[]);

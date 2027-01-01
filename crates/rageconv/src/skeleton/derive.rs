@@ -764,11 +764,14 @@ fn cargo_markers(d: &Drawable, idx: &[(String, usize)], worlds: &[M4]) -> Vec<(&
 /// Bounds of rigid emitter triangles (float32 lo, hi), before output LOD selection, in insertion order.
 pub fn rear_emitters(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f32; 3])> {
     emitter_bounds(d, bones, true)
+        .into_iter()
+        .filter(|(_, lo, hi)| hi[1] - lo[1] < 0.6f32)
+        .collect()
 }
 
 pub(crate) fn rear_lamp_bounds(d: &Drawable, bones: &[Bone]) -> Vec<(String, [f32; 3], [f32; 3])> {
-    emitter_bounds(d, bones, false).into_iter().filter(|(name, _, hi)| {
-        hi[1] < 0. && crate::gta6::lamp_lenses::is_rear_joint(name)
+    emitter_bounds(d, bones, false).into_iter().filter(|(name, lo, hi)| {
+        hi[1] < 0. && hi[1] - lo[1] < 0.6f32 && crate::gta6::lamp_lenses::is_rear_joint(name)
     }).collect()
 }
 
@@ -829,7 +832,7 @@ fn emitter_bounds(d: &Drawable, bones: &[Bone], rear_only: bool) -> Vec<(String,
             }
         }
     }
-    boxes.into_iter().filter(|(_, lo, hi)| (!rear_only || hi[1] < 0.0) && hi[1] - lo[1] < 0.6f32).collect()
+    boxes.into_iter().filter(|(_, _, hi)| !rear_only || hi[1] < 0.0).collect()
 }
 
 /// Registry coordinates are in vehicle space, including lights parented
@@ -863,7 +866,7 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
         // A plate lamp has been moved away from its lens on purpose, and lamps away from the high beam can glow with it.
         let placed = is_placed(&name) || name.starts_with("platelight")
             && plate.is_some_and(|q| plate_lamp::at_plate(p, la::trans(&q)));
-        if let Some((_, lo, hi)) = bounds.iter().find(|(n, _, _)| n == &name && !placed) {
+        if let Some((_, lo, hi)) = bounds.iter().find(|(n, lo, hi)| n == &name && !placed && hi[1] - lo[1] < 0.6f32) {
             if (0..3).any(|k| p[k] < lo[k] as f64 - 0.05 || p[k] > hi[k] as f64 + 0.05) {
                 p = [0, 1, 2].map(|k| (lo[k] as f64 + hi[k] as f64) * 0.5);
             }
@@ -1194,6 +1197,50 @@ mod strip_tests {
             assert!(spots.iter().any(|s| gap(*s, [x, y + BULB, z]) < 0.003), "{spots:?}");
         }
         assert!(headlight_spots(&[]).is_empty());
+    }
+
+    #[test]
+    fn front_signals_spanning_past_side_markers_stay_in_lamp_points() {
+        let bone = |name: &str, t: [f32; 3]| Bone {
+            name: name.into(),
+            parent: -1,
+            rotation: NdArray::from_f32(vec![4], &[0., 0., 0., 1.]),
+            scale: NdArray::from_f32(vec![3], &[1., 1., 1.]),
+            translation: NdArray::from_f32(vec![3], &t),
+            ..Default::default()
+        };
+        let bones = vec![
+            bone("chassis", [0., 0., 0.]),
+            bone("indicator_lf", [-1.1, 6.1, 0.1]),
+            bone("drlight_lf", [-1.3, 4.2, -0.1]),
+        ];
+        // Two indicator_lf clusters more than 0.6 m apart along Y (front bumper + side marker).
+        let pos = [
+            -1.15f32, 6.10, 0.05, -1.05, 6.10, 0.05, -1.10, 6.10, 0.15,
+            -1.35, 4.20, 0.15, -1.30, 4.20, 0.15, -1.32, 4.20, 0.25,
+        ];
+        let g = Geometry {
+            shader_index: 0,
+            bone_palette: Some(vec![1]),
+            indices: NdArray::from_u16(vec![6], &[0, 1, 2, 3, 4, 5]),
+            vertices: crate::ir::VertexData {
+                positions: NdArray::from_f32(vec![6, 3], &pos),
+                blend_indices: Some(NdArray::from_u8(vec![6, 4], &[0; 24])),
+                blend_weights: Some(NdArray::from_u8(vec![6, 4], &[255, 0, 0, 0].repeat(6))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let d = Drawable {
+            skeleton: Some(crate::ir::Skeleton { bones: bones.clone(), ..Default::default() }),
+            shaders: vec![crate::ir::Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() }],
+            lods: vec![Some(crate::ir::Lod { models: vec![crate::ir::Model { geometries: vec![g], ..Default::default() }], ..Default::default() }), None, None, None],
+            ..Default::default()
+        };
+        let rig = crate::ir::Skeleton { bones, ..Default::default() };
+        let pts = lamp_points(&d, &rig).unwrap();
+        let ind = pts.iter().find(|(n, _)| n == "indicator_lf").expect("indicator_lf must not be dropped");
+        assert!((ind.1[1] - 6.1).abs() < 1e-4, "must keep front bumper position: {ind:?}");
     }
 
     #[test]

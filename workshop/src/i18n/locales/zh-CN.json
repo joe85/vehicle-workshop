@@ -415,6 +415,15 @@
       "title": "导入库",
       "description": "解压后的源文件和预览图会与游戏文件分开存放。"
     },
+    "sharedTextures": {
+      "title": "共享贴图目录",
+      "description": "将 GTA 5 共享贴图文件（如从 x64e.rpf 导出的 vehshare*.ytd、vehicle_*.ytd）放入此文件夹，转换与预览时会自动作为后备贴图库读取。",
+      "count": "已检测到 {{count}} 个 .ytd 文件",
+      "empty": "暂未放入 .ytd 文件",
+      "open": "打开共享贴图目录",
+      "opening": "正在打开共享贴图目录…",
+      "openedPrompt": "已打开共享贴图目录，请将 GTA 5 共享 .ytd 文件（如 vehshare.ytd）放入此处，然后重新构建或重新生成预览。"
+    },
     "notices": {
       "summary": "原版图片读取器 · 第三方声明"
     }
@@ -639,7 +648,49 @@
     "sections": "调校分类",
     "handling": "操控",
     "design": "外观",
-    "resetHandling": "重置操控"
+    "resetHandling": "重置操控",
+    "lights": {
+      "tab": "灯光",
+      "loading": "正在加载载具灯光模型…",
+      "unavailable": "此载具暂不支持灯光检测。",
+      "viewFront": "车头",
+      "viewRear": "车尾",
+      "viewLeft": "左侧",
+      "viewRight": "右侧",
+      "hideBody": "隐藏车身",
+      "showBody": "显示车身",
+      "hint": "左键拖拽旋转 · 滚轮缩放 · 点击高亮部件进行编辑（共 {{count}} 个发光部件）",
+      "selected": "已选中发光部件",
+      "detected": "自动识别",
+      "typeLabel": "灯光类型",
+      "intensityLabel": "发光强度",
+      "resetPart": "还原此部件",
+      "resetAll": "重置全部灯光",
+      "pickPrompt": "请在左侧 3D 模型上点击任意发光部件，即可单独指定其灯光类型与发光强度。",
+      "overrideCount": "已自定义 {{count}} 个灯光部件",
+      "roles": {
+        "auto": "自动识别（默认）",
+        "headlight_l": "左近光灯 / 大灯",
+        "headlight_r": "右近光灯 / 大灯",
+        "headlight_hi_l": "左远光灯",
+        "headlight_hi_r": "右远光灯",
+        "drlight_lf": "左日行灯",
+        "drlight_rf": "右日行灯",
+        "indicator_lf": "左前转向灯",
+        "indicator_rf": "右前转向灯",
+        "indicator_lr": "左后转向灯",
+        "indicator_rr": "右后转向灯",
+        "taillight_l": "左尾灯",
+        "taillight_r": "右尾灯",
+        "brakelight_l": "左刹车灯",
+        "brakelight_r": "右刹车灯",
+        "brakelight_m": "高位刹车灯",
+        "reversinglight_l": "左倒车灯",
+        "reversinglight_r": "右倒车灯",
+        "always_on": "常亮（示宽灯 / 线路牌）",
+        "off": "关闭（不发光）"
+      }
+    }
   },
   "mods": {
     "title": "改装",

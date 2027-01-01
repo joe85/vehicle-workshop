@@ -61,7 +61,8 @@ pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: O
     };
     super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"|"reconvert"))?;
     let mut cmd = package_command(dir, Some(&game));
-    cmd.arg(root)
+    cmd.env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
+        .arg(root)
         .arg(dir.join("imports"))
         .arg(name)
         .arg(action)

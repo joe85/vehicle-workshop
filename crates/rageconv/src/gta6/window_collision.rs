@@ -354,23 +354,36 @@ pub(super) fn empty_glass_record(record: &[u8]) -> bool {
     record[72..78] == [1, 0, 1, 0, 0, 0] && record[..48].iter().all(|&v| v == 0)
 }
 
+#[cfg(test)]
 pub(super) fn remap_glass(
     raw: &[u8],
     children: &[usize],
     geometry: impl Fn(usize, u16) -> Option<u16>,
+) -> Option<Vec<u8>> {
+    remap_glass_with(raw, children, |child, draw| geometry(child, draw).map(Some).ok_or(()))
+}
+
+pub(super) fn remap_glass_with(
+    raw: &[u8],
+    children: &[usize],
+    geometry: impl Fn(usize, u16) -> Result<Option<u16>, ()>,
 ) -> Option<Vec<u8>> {
     let source = glass_records(raw, children.len())?;
     let original_count = source.len();
     let mut records = Vec::with_capacity(source.len());
     for (old, draw, bytes) in source {
         let child = children[old];
-        let Some(target) = geometry(child, draw) else {
-            // Some exporters point dummy entries at body paint. Keep the valid
-            // panes, but never silently drop a real damage map.
-            if empty_glass_record(bytes) {
-                continue;
+        let target = match geometry(child, draw) {
+            Ok(Some(target)) => target,
+            Ok(None) => continue,
+            Err(()) => {
+                // Some exporters point dummy entries at body paint. Keep the valid
+                // panes, but never silently drop a real damage map.
+                if empty_glass_record(bytes) {
+                    continue;
+                }
+                return None;
             }
-            return None;
         };
         records.push((u16::try_from(child).ok()?, target, bytes));
     }

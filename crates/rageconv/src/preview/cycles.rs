@@ -246,7 +246,14 @@ fn surface(
             <connect from="packed g" to="rough value2"/><connect from="rough value" to="p roughness"/>"#
         )?;
     }
-    connect(w, "p BSDF", "output surface")?;
+    writeln!(
+        w,
+        r#"<geometry name="geom"/><transparent_bsdf name="cull"/><mix_closure name="sided"/>"#
+    )?;
+    connect(w, "geom backfacing", "sided fac")?;
+    connect(w, "p BSDF", "sided closure1")?;
+    connect(w, "cull BSDF", "sided closure2")?;
+    connect(w, "sided closure", "output surface")?;
     writeln!(w, "</shader>")?;
     Ok(())
 }
@@ -1268,5 +1275,15 @@ mod tests {
         let xml = shader_xml("vehicle_paint3", true, true);
         assert!(xml.contains(r#"roughness="0.52" coat_weight="0.08""#));
         assert!(shader_xml("vehicle_paint3", true, false).contains(r#"roughness="0.235""#));
+    }
+
+    #[test]
+    fn shaders_cull_backfaces_with_transparent_bsdf() {
+        let xml = shader_xml("vehicle_paint3", true, false);
+        assert!(xml.contains(r#"<geometry name="geom"/><transparent_bsdf name="cull"/><mix_closure name="sided"/>"#));
+        assert!(xml.contains(r#"from="geom backfacing" to="sided fac""#));
+        assert!(xml.contains(r#"from="p BSDF" to="sided closure1""#));
+        assert!(xml.contains(r#"from="cull BSDF" to="sided closure2""#));
+        assert!(xml.contains(r#"from="sided closure" to="output surface""#));
     }
 }

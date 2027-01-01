@@ -76,11 +76,19 @@ pub(super) fn ground(draws: &mut [Draw], mats: &[Material], kind: &str) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Cull {
+    None,
+    Front,
+    Mirror,
+}
+
 // Shared triangle coverage for the camera, mirror and ground projection.
 fn raster(
     d: &Draw,
     w: usize,
     h: usize,
+    cull: Cull,
     project: impl Fn(Point) -> Point,
     mut hit: impl FnMut(usize, f32, [Vertex; 3], Point, Point),
 ) {
@@ -90,7 +98,12 @@ fn raster(
         let u = sub(b, a);
         let v = sub(c, a);
         let det = u[0] * v[1] - u[1] * v[0];
-        if det.abs() < 0.00001 {
+        let visible = match cull {
+            Cull::None => det.abs() >= 0.00001,
+            Cull::Front => det <= -0.00001,
+            Cull::Mirror => det >= 0.00001,
+        };
+        if !visible {
             continue;
         }
         let range = |k: usize, max: usize| {
@@ -162,6 +175,7 @@ impl Floor {
                 d,
                 N,
                 N,
+                Cull::None,
                 |p| floor.project(p),
                 |i, z, _, _, _| bottom[i] = bottom[i].min(z),
             );
@@ -549,6 +563,7 @@ pub(super) fn render(
                 d,
                 W,
                 H,
+                if mirror { Cull::Mirror } else { Cull::Front },
                 |p| {
                     let [x, y, z] = screen(reflect(p));
                     [x - dx as f32 / 16., y - dy as f32 / 16., z]
@@ -706,6 +721,7 @@ pub(super) fn render_part(
                 d,
                 w,
                 h,
+                Cull::Front,
                 |p| {
                     let [x, y, z] = screen(p);
                     [x - dx as f32 / 16., y - dy as f32 / 16., z]
@@ -910,6 +926,7 @@ mod tests {
                 &d,
                 3,
                 3,
+                Cull::None,
                 |[x, y, z]| [x * 4. + 1. - dx as f32 / 16., y * 10. - dy as f32 / 16., z],
                 |i, _, _, _, _| hits[i] += 1,
             );
@@ -991,5 +1008,49 @@ mod tests {
         let floor = Floor::new(&[d], &mats);
         assert!(floor.shade([0., 0.004, 0.]) < 0.55);
         assert!(floor.shade([0.15, 0.18, 0.]) > 0.95);
+    }
+
+    #[test]
+    fn studio_culls_backfacing_triangles() {
+        let make = |faces: Vec<[usize; 3]>| {
+            let verts = [[-1., 0., 0.], [1., 0., 0.], [0., 0., 1.]]
+                .map(|p| Vertex {
+                    dirt_uv: [0.; 2],
+                    tangent: [0.; 4],
+                    light: [255; 5],
+                    visibility: 1.,
+                    p,
+                    n: [0., 1., 0.],
+                    uv: [0.; 2],
+                })
+                .to_vec();
+            Draw { verts, faces, mat: 0 }
+        };
+        let mats = [Material {
+            tire: false,
+            glass: false,
+            inner: false,
+            paint: false,
+            gloss: 0.,
+            tex: None,
+            color: [220., 40., 40.],
+            uses_livery_uv: false,
+            body_atlas: false,
+            pearl: None,
+            lit: false,
+        }];
+        // Camera at angle=0 looks from +Y toward -Y:
+        // (p1 - p0) x (p2 - p0) = [2,0,0] x [1,0,1] = [0,-2,0] (away from camera, backfacing).
+        let back = make(vec![[0, 1, 2]]);
+        // Reversed winding [0, 2, 1] has normal [0, +2, 0] (toward camera, front-facing).
+        let front = make(vec![[0, 2, 1]]);
+        let floor_back = Floor::new(&[back], &mats);
+        let floor_front = Floor::new(&[front], &mats);
+        let back_img = render_part(&[make(vec![[0, 1, 2]])], &mats, 0., 64, 64, &floor_back);
+        let front_img = render_part(&[make(vec![[0, 2, 1]])], &mats, 0., 64, 64, &floor_front);
+        let center = (32 * 64 + 32) * 3;
+        // Front-facing red triangle renders warm/red; back-facing is culled to cool grey background.
+        assert!(front_img[center] > front_img[center + 2] + 20);
+        assert!(back_img[center + 2] >= back_img[center]);
     }
 }

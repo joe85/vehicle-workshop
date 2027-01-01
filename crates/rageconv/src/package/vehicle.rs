@@ -558,6 +558,7 @@ pub fn build(
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
     customized: bool,
+    light_overrides: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -616,6 +617,9 @@ pub fn build(
     options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
     options.shells = mods::remaining_shells(source, base, selected_mods, rageconv::convert::shell::find_shells(source, base))?
         .into_iter().map(|p| p.display().to_string()).collect();
+    options.light_overrides = light_overrides
+        .filter(|l| !l.is_empty())
+        .cloned();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
@@ -641,22 +645,23 @@ pub fn build(
         options.cabin_light = cabin;
     }
     let marine = d.group.starts_with("boats_");
+    let bike = d.group == "motorbikes";
     let own_wheels = wheels::CUSTOM_WHEELS
         && !marine
-        && !matches!(d.group.as_str(), "flyers" | "motorbikes" | "military");
+        && !matches!(d.group.as_str(), "flyers" | "military");
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     // Only the conversion tells whether a car has usable wheels, so it also runs while the donor's are selected.
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies))
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies, bike))
         .flatten();
     let custom_wheels = assembly.is_some();
     let assembly = assembly.filter(|_| wheel_choice == wheels::Wheels::Own);
     if let Some(own) = &assembly {
         options.brake_inset = own.brake_inset;
     }
-    if car {
-        // The car's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
+    if car || assembly.is_some() {
+        // The vehicle's own tyres are drawn at exactly the wheel's width. Only the game's own tyre bulges past it.
         options.tyres = Some(match &assembly {
             Some(own) => rageconv::convert::wheels::TyreFit { widths: Some(own.tyre_widths), scale: wheels::width_scale() },
             None => rageconv::convert::wheels::TyreFit { widths: None, scale },
@@ -794,8 +799,8 @@ pub fn build(
             if let Some(plan) = options.popup_pods.as_ref().filter(|_| popup) {
                 rageconv::convert::model_customizations::lamp_samples(plan, &mut lamps.positions, &mut lamps.strips);
             }
-            // Custom wheels replace this fit when they are linked. Cars without a usable rim keep it.
-            if car {
+            // Custom wheels replace this fit when they are linked. Cars and motorbikes without a usable rim keep it.
+            if car || bike {
                 axles = wheels::dimensions(&report, scale);
             }
         }
