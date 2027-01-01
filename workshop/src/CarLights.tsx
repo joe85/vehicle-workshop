@@ -80,6 +80,9 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
   const [error, setError] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<LightOverrideEntry[]>(queued?.overrides ?? [])
   const [dirty, setDirty] = useState(!!queued)
+  const loadedKeyRef = useRef<string | null>(null)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
 
   useEffect(() => {
     if (queued) {
@@ -89,17 +92,19 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
   }, [queued])
 
   const modsKey = mods ? JSON.stringify(mods) : ""
+  const loadKey = `${name}::${modsKey}`
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || loadedKeyRef.current === loadKey) return
     let dead = false
     setLoading(true)
     setError(null)
     invoke<LightsInspectReport>("car_lights", { name, mods: mods ?? null })
       .then((res) => {
         if (dead) return
+        loadedKeyRef.current = loadKey
         setReport(res)
-        if (!queued) {
+        if (!queued && !dirtyRef.current) {
           setOverrides(res.overrides ?? [])
           setDirty(false)
         }
@@ -111,7 +116,7 @@ export function useLights(name: string, busy: boolean, enabled: boolean, queued?
         if (!dead) setLoading(false)
       })
     return () => { dead = true }
-  }, [name, enabled, modsKey])
+  }, [name, enabled, loadKey])
 
   const setOverride = (island: InspectedIsland, role: string | undefined, intensity: number | undefined) => {
     setOverrides((prev) => {
