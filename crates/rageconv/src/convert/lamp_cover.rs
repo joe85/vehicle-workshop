@@ -120,7 +120,7 @@ fn seen(lamps: &[LampFace], covers: &[Cover], pictures: &mut Pictures) -> HashMa
     let squares = Squares::new(visible().map(|l| l.1), drawn, |c| &c.corners, 0.);
     let mut light: HashMap<usize, [f32; 2]> = HashMap::new();
     for (bone, [x, y, z], surface) in visible() {
-        let through = squares.at([x, y, z]).iter().try_fold(1., |light, cover| {
+        let through = squares.at([x, y, z]).try_fold(1., |light, cover| {
             let Some(places) = places_on(&cover.corners, x, z) else { return Some(light) };
             let depth: f32 = places.iter().zip(&cover.corners).map(|(s, p)| s * p[1]).sum();
             // The lamp itself, or something behind it.
@@ -160,7 +160,7 @@ mod tests {
             width: 1,
             height: 1,
             dxgi_format: RGBA8_UNORM,
-            mips: vec![vec![0, 0, 0, opacity]],
+            mips: vec![vec![0, 0, 0, opacity]].into(),
             ..Default::default()
         }
     }

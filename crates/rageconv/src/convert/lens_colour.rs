@@ -86,12 +86,12 @@ impl Pictures<'_> {
             return self.at(own, lamp.uv([1. / 3.; 3])).map(|x| x.0);
         }
         let place @ [x, y, z] = middle(&lamp.corners);
-        let behind = |face: &&Face| {
+        let behind = |face: &Face| {
             let shares = places_on(&face.corners, x, z)?;
             let depth: f32 = shares.iter().zip(&face.corners).map(|(s, p)| s * p[1]).sum();
             (depth > y + SAME_PLACE).then_some((depth, face.shader, face.uv(shares)))
         };
-        let mut layers: Vec<_> = others.at(place).iter().filter_map(behind).collect();
+        let mut layers: Vec<_> = others.at(place).filter_map(behind).collect();
         layers.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (mut colour, mut light) = ([0.; 3], 1.);
         for (_, shader, uv) in layers {

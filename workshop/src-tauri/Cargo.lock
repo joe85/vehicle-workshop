@@ -3791,7 +3791,7 @@ dependencies = [
 
 [[package]]
 name = "vehicle-workshop"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "cc",

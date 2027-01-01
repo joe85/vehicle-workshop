@@ -28,18 +28,26 @@ fn workshop_pages_match_stored_levels() {
     args.out = temp.path().display().to_string();
 
     let bodies = BodySources::new(&args.sources);
-    let mut levels = pipeline::workshop_levels(&args, vec![], bodies).unwrap();
+    let (mapping, mut levels) = pipeline::workshop_levels(&args, vec![], bodies).unwrap();
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     assert_eq!(pipeline::convert_command(&args).unwrap(), 0);
-    for suffix in pipeline::LEVEL_ORDER {
-        let stem = temp.path().join(format!("{name}{suffix}"));
+    for suffix in mapping.physical() {
+        // The CLI always writes the high pass as _hi. Workshop can store
+        // that same pass under the base name, changing strings in CPU pages.
+        let shared = suffix.is_empty() && mapping.slots()[0].is_empty();
+        let logical = if shared { "_hi" } else { suffix };
+        let stem = temp.path().join(format!("{name}{logical}"));
         let bytes = fs::read(stem.with_extension("#ft")).unwrap();
         let stored = Rsc8::parse(&bytes).unwrap();
         let mut level = levels.remove(suffix).unwrap();
-        assert!(
-            level.cpu == stored.virtual_(),
-            "CPU mismatch on {name}{suffix}"
-        );
+        assert_eq!(level.report["resource_name"], format!("{name}{suffix}"));
+        if shared {
+            for field in [format!("{name}\0"), format!("{name}.#ft\0")] {
+                assert!(memchr::memmem::find(&level.cpu, field.as_bytes()).is_some());
+            }
+        } else {
+            assert!(level.cpu == stored.virtual_(), "CPU mismatch on {name}{suffix}");
+        }
         assert!(
             level.gpu == stored.physical(),
             "GPU mismatch on {name}{suffix}"
@@ -47,6 +55,25 @@ fn workshop_pages_match_stored_levels() {
 
         let bytes = fs::read(stem.with_extension("report.json")).unwrap();
         let mut report: Value = serde_json::from_slice(&bytes).unwrap();
+        if shared {
+            assert_eq!(report["resource_name"], format!("{name}_hi"));
+            report["resource_name"] = name.clone().into();
+            // The fragment and drawable strings each lose one "_hi".
+            let cpu = &mut report["validation"]["coverage"]["V"];
+            cpu["claimed"] = (cpu["claimed"].as_u64().unwrap() - 2 * "_hi".len() as u64).into();
+            for r in [&mut report, &mut level.report] {
+                r["validation"]["coverage"]["V"].as_object_mut().unwrap().remove("fraction");
+            }
+            for item in report["report"].as_array_mut().unwrap() {
+                if item["subsystem"] == "metadata" {
+                    let msg = item["message"].as_str().unwrap();
+                    item["message"] = msg.replace(
+                        &format!("resource named {name}_hi "),
+                        &format!("resource named {name} "),
+                    ).into();
+                }
+            }
+        }
         // Only the CLI records file sizes and timings in a summary. The
         // wrapper metadata also differs, but the entire graph audit must agree.
         report.as_object_mut().unwrap().remove("summary");

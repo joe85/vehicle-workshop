@@ -46,7 +46,7 @@ pub(super) fn audio_available(dir: &Path) -> bool {
 pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: Option<&super::TuneSettings>) -> Result<Command> {
     let game = super::references::game(dir).ok_or("Choose the GTA VI game folder in Settings.")?;
     let vi = dir.join("references/1.0.2.1");
-    let donor = if !matches!(action, "prepare" | "rebuild" | "install") {
+    let donor = if !matches!(action, "prepare" | "reconvert" | "rebuild" | "install") {
         None
     } else if let Some(edit) = tune {
         edit.donor.clone()
@@ -59,22 +59,33 @@ pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: O
             .and_then(|p| serde_json::from_slice::<super::TuneSettings>(&fs::read(p).ok()?).ok())
             .and_then(|saved| saved.donor)
     };
-    super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"))?;
-    let mut cmd = Command::new(binary());
-    cmd.env_remove("RAGECONV_AUDIO_ARCHIVE");
-    if audio_available(dir) {
-        cmd.env("RAGECONV_AUDIO_ARCHIVE", game.join("audio.rpf"));
-    }
-    cmd.current_dir(project())
-        .env("RAGECONV_ROOT", project())
-        .env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
-        .arg("workshop")
+    super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"|"reconvert"))?;
+    let mut cmd = package_command(dir, Some(&game));
+    cmd.env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
         .arg(root)
         .arg(dir.join("imports"))
         .arg(name)
         .arg(action)
         .arg(vi);
     Ok(cmd)
+}
+
+/// The converter compares saved packages with these settings, so every command that reads or builds one needs them.
+fn package_command(dir: &Path, game: Option<&Path>) -> Command {
+    let mut cmd = Command::new(binary());
+    cmd.env_remove("RAGECONV_AUDIO_ARCHIVE");
+    if let Some(game) = game.filter(|_| audio_available(dir)) {
+        cmd.env("RAGECONV_AUDIO_ARCHIVE", game.join("audio.rpf"));
+    }
+    cmd.current_dir(project()).env("RAGECONV_ROOT", project()).arg("workshop");
+    cmd
+}
+
+/// Lists what a vehicle can do in the game, from the package that is installed or would be installed next.
+pub(super) fn features(root: &Path, dir: &Path, name: &str) -> Command {
+    let mut cmd = package_command(dir, super::references::game(dir).as_deref());
+    cmd.arg("features").arg(root).arg(dir.join("imports")).arg(name);
+    cmd
 }
 
 pub(super) fn source(library: &Path, name: &str) -> Result<PathBuf> {

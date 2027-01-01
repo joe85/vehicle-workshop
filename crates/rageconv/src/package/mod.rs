@@ -15,6 +15,9 @@ mod vehicle_scripts;
 use vehicle_scripts::popups;
 use vehicle_scripts::hydraulics as hydraulics_script;
 mod install;
+#[path = "../../../../shared/rebuild.rs"]
+mod rebuild;
+mod features;
 pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
@@ -38,6 +41,7 @@ mod family;
 mod family_graph;
 use document::*;
 use rageconv::hashes::{joaat as j, name_hash as h};
+use rageconv::lod::LodMap;
 use rageconv::paint_choice::{self, PaintChoice};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -49,7 +53,7 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MASTER: &str = "lights_and_vehicleinfo.zmt";
 const REPORT: &str = "rvr-generated.txt";
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 struct Layout {
     #[serde(skip)]
     manual_only: bool,
@@ -64,7 +68,33 @@ struct Layout {
     structs: Vec<Schema>,
 }
 fn layouts() -> BTreeMap<String, Layout> {
-    serde_json::from_str(include_str!("registry.json")).unwrap()
+    let mut all: BTreeMap<String, Layout> = serde_json::from_str(include_str!("registry.json")).unwrap();
+    // These entries share the Double's class registry, schema and relocation
+    // graph. Each vehicle owns a different slice of every block in that file.
+    #[derive(serde::Deserialize)]
+    struct Motorcycle {
+        root: usize,
+        used: usize,
+        key: usize,
+        offsets: [usize; 13],
+        parts: usize,
+    }
+    let bikes: BTreeMap<String, Motorcycle> =
+        serde_json::from_str(include_str!("motorbikes.json")).unwrap();
+    for (name, bike) in bikes {
+        let mut d = all["double"].clone();
+        d.root = bike.root;
+        d.used = bike.used;
+        d.key = bike.key;
+        d.identity = format!("native/metadata/hash_{:016x}.zmt", h(&format!("{name}/vehicleinfostr")));
+        assert_eq!(d.blocks.len(), bike.offsets.len());
+        for (block, offset) in d.blocks.iter_mut().zip(bike.offsets) {
+            block.1 = offset;
+        }
+        d.blocks[10].2 = bike.parts;
+        assert!(all.insert(name, d).is_none());
+    }
+    all
 }
 fn digest(b: &[u8]) -> String {
     Sha256::digest(b)
@@ -109,6 +139,12 @@ pub fn run(args: &[String]) -> Result<()> {
             if let Some(warning) = arrivals::sync(Path::new(root), Path::new(archive), vehicle)? {
                 println!("{warning}");
             }
+            return Ok(());
+        }
+    }
+    if let [action, root, library, name] = args {
+        if action == "features" {
+            println!("{}", json!(features::find(Path::new(root), Path::new(library), name, &donors::all())?));
             return Ok(());
         }
     }
@@ -181,6 +217,23 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let vi = Path::new(vi);
     let layouts = donors::all();
+    if action == "reconvert" {
+        let [folder] = extra else { return Err("Expected a rebuild folder".into()) };
+        let checked = install::reconvert(Path::new(root), Path::new(lib), name, vi, &layouts, folder)?;
+        println!("batch:{checked}");
+        return Ok(());
+    }
+    if action == "rebuild-batch" {
+        if !extra.is_empty() {
+            return Err("Unexpected customization for this operation".into());
+        }
+        // A large fleet doesn't fit on a Windows command line.
+        let vehicles: Vec<rebuild::Rebuilt> = serde_json::from_slice(&fs::read(name)?)?;
+        let batch = install::rebuild_batch(Path::new(root), Path::new(lib), &vehicles, vi, &layouts)?;
+        println!("batch:{}", serde_json::to_string(&batch)?);
+        return Ok(());
+    }
+    let mut force = false;
     let mut identifier = None;
     let mut paint = None;
     let mut plate = None;
@@ -194,6 +247,7 @@ pub fn run(args: &[String]) -> Result<()> {
             return Err("Unexpected customization for this operation".into());
         }
         match flag.as_str() {
+            "--force" if action == "prepare" && !force => force = true,
             "--tune" if tune.is_none() => {
                 let values: handling::tuning::Settings = serde_json::from_str(args.next().ok_or("Missing tune")?)?;
                 handling::tuning::validate(&values.values)?;
@@ -229,7 +283,7 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint, light_overrides.as_ref())
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint, light_overrides.as_ref(), force)
 }
 #[cfg(test)]
 mod tests {
@@ -302,7 +356,22 @@ mod tests {
             let own = vehicle::identity(&vi, l, t, name)?;
             let changed = (0..stock.len()).filter(|&i| stock[i] != own[i]);
             assert_eq!(stock.len(), own.len(), "{t}");
-            assert!(changed.into_iter().all(|i| (l.key..l.key + 8).contains(&i)), "{t}");
+            if matches!(t.as_str(), "sanchez" | "ragno" | "avarus" | "enduro") {
+                let before = Doc::new(stock.clone(), l.root, l.used)?;
+                let after = Doc::new(own.clone(), l.root, l.used)?;
+                let list = |d: &Doc| d.array(&d.blocks[l.root].1, 40, 8).to_vec();
+                let mut expected = list(&before);
+                let second = expected.chunks_exact(8).position(|ptr| {
+                    let (i, at) = loc(q(ptr, 0));
+                    let (tag, bytes) = &before.blocks[i];
+                    *tag == 0xf14244fd && q(bytes, at + 8) != h(t)
+                }).unwrap();
+                expected.drain(second * 8..second * 8 + 8);
+                assert_eq!(list(&after), expected);
+                assert_eq!(q(&own, l.key), h(name));
+            } else {
+                assert!(changed.into_iter().all(|i| (l.key..l.key + 8).contains(&i)), "{t}");
+            }
             assert!(published(&Doc::new(own, l.root, l.used)?, l.root).is_empty(), "{t}");
         }
         let layout = &layouts()["banshee"];

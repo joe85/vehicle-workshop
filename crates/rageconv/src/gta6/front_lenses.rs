@@ -4,6 +4,7 @@
 //! GTA V has one material for windows and lamp covers, and authors often leave the opacity in the vertex colour of a
 //! cover at 0. GTA VI doesn't draw such glass. Its own cars have lamp glass there, always at full opacity and with a
 //! clear picture. The picture of a window would tint the lamp.
+use super::face_grid::FaceGrid;
 use super::lamp_lenses::{clear_lens, dominant, lens_material, overlap, own_picture, rows3_f32, split_off, tris};
 use super::lens_glass::{is_pane, is_plain, is_window, LensGlass};
 use super::recovery;
@@ -110,7 +111,11 @@ impl<'a> FrontLenses<'a> {
                 if !piece.iter().all(ahead) {
                     continue;
                 }
-                let behind: Vec<_> = lamps.iter().filter(|l| overlap(l, piece.iter(), DEPTH) >= COVERED).flatten().collect();
+                let grid = FaceGrid::new(&piece);
+                let behind: Vec<_> = lamps.iter()
+                    .filter(|lamp| overlap(lamp, |p| grid.near(&piece, p, 0.), DEPTH) >= COVERED)
+                    .flatten()
+                    .collect();
                 if !behind.is_empty() {
                     result.covers.push(bounds(piece.iter().chain(behind).flatten().map(|p| p.map(|x| x as f32))));
                 }
@@ -358,6 +363,38 @@ mod tests {
     use crate::ir::{Lod, Model, Skeleton, VertexData};
     use crate::value::Dict;
 
+    #[test]
+    fn grid_matches_full_scan_at_edges_and_across_cells() {
+        let triangle = |x: f64, y: f64, z: f64| [[x, y, z], [x + 1., y, z], [x, y, z + 1.]];
+        let mut glass: Vec<_> = (0..63).map(|i| {
+            let y = if i % 3 == 0 { 0.5 } else { -0.25 };
+            triangle((i % 8) as f64, y, (i / 8) as f64)
+        }).collect();
+        // A single triangle spans the whole grid. Its depth is exactly at the limit.
+        glass.push([[0., 0.4, 0.], [8., 0.4, 0.], [8., 0.4, 8.]]);
+        let grid = FaceGrid::new(&glass);
+        assert!(grid.near(&glass, [4., 0., 4.], 0.).count() < glass.len());
+        assert!(grid.near(&glass, [4., 0., 9.], 0.).next().is_none());
+        for x in -1..=9 {
+            for z in -1..=9 {
+                // Place the centre sample on integral coordinates, including the outer edges.
+                let lamp = [triangle(x as f64 - 1. / 3., 0., z as f64 - 1. / 3.)];
+                let full = overlap(&lamp, |_| glass.iter(), DEPTH);
+                assert_eq!(overlap(&lamp, |p| grid.near(&glass, p, 0.), DEPTH), full, "at {x}, {z}");
+            }
+        }
+    }
+
+    #[test]
+    fn glass_seen_edge_on_has_no_coverage() {
+        let lamp = [[[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]]];
+        let edge = [[0., 0., 0.], [0., 0.1, 0.], [0., 0., 1.]];
+        for glass in [&[][..], &[edge, edge][..]] {
+            let grid = FaceGrid::new(glass);
+            assert_eq!(overlap(&lamp, |p| grid.near(glass, p, 0.), DEPTH), 0.);
+        }
+    }
+
     const BONES: [&str; 5] = ["chassis", "windscreen", "headlight_l", "window_lf", "misc_a"];
 
     /// Rectangles that face the front of the car: bone, left, right, bottom, top, distance to the front, opacity.
@@ -390,7 +427,7 @@ mod tests {
     }
 
     fn picture(pixels: [[u8; 4]; 2]) -> Texture {
-        Texture { width: 2, height: 1, dxgi_format: 28, mips: vec![pixels.concat()], ..Default::default() }
+        Texture { width: 2, height: 1, dxgi_format: 28, mips: vec![pixels.concat()].into(), ..Default::default() }
     }
 
     fn glass(registry: &ShaderRegistry, picture: Option<&str>) -> Result<Shader, String> {

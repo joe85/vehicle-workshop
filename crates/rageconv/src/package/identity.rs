@@ -30,14 +30,20 @@ fn inspect(doc: &Doc, layout: &Layout, name: &str) -> Result<Vec<(usize, u64)>> 
     Ok(others)
 }
 
-pub fn check(doc: &Doc, layout: &Layout, name: &str) -> Result<()> {
+pub fn finish(doc: &mut Doc, layout: &Layout, vi: &Path, donor: &str, name: &str) -> Result<()> {
+    // Some motorcycle files also publish a linked stock variant. The
+    // import only owns its primary record, even across repeated conversions.
+    if layout.group == "motorbikes" && !inspect(doc, layout, name)?.is_empty() {
+        let master = Doc::stock(fs::read(vi.join(MASTER))?)?;
+        isolate(doc, layout, &master, donor, name)?;
+    }
     for (_, owner) in inspect(doc, layout, name)? {
         println!("workshop:{name} also publishes stock identity {owner:016x}");
     }
     Ok(())
 }
 
-// Diagnostic only. Keep the allocated block and all offsets unchanged.
+// Keep the allocated block and all offsets unchanged.
 // Remove a single root reference only when the stock document ties the
 // secondary key to the donor and has no matching link for the import.
 fn isolate(doc: &mut Doc, layout: &Layout, master: &Doc, donor: &str, name: &str) -> Result<()> {
@@ -67,7 +73,9 @@ fn isolate(doc: &mut Doc, layout: &Layout, master: &Doc, donor: &str, name: &str
     }
     vector.copy_within(8 * (index + 1).., 8 * index);
     vector[8 * (n as usize - 1)..].fill(0);
-    doc.flush();
+    // The two edits have fixed size. A full flush would also round private
+    // resources to a 64 KiB page and rewrite the page count.
+    doc.write_fixed_blocks(&[layout.root, block])?;
     Ok(())
 }
 

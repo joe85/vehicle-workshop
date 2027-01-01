@@ -154,6 +154,16 @@ li{padding:3px;overflow-wrap:anywhere}
 .fileHeader:before{top:20px}
 .details code{font:15px "Segoe UI",sans-serif;color:#ccc;margin:12px 0 10px 18px}
 .details ul{margin:0 0 10px 18px;color:#eee;font-size:15px}
+.overviewColumns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:24px;border-top:1px solid #35353a;padding-top:17px}
+.overviewColumns>section:first-child{padding-right:28px}
+.overviewColumns .fileHeader{margin-top:0;border-top:0;padding-top:0}
+.overviewColumns .fileHeader:before{top:3px}
+.overviewColumns .missing{margin:6px 0 19px 18px}
+.features{border-left:1px solid #35353a;padding-left:28px}
+.details .features ul{columns:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(200px,calc(50% - 10px))),1fr));gap:12px 20px;margin-top:16px;padding:0;list-style:none}
+.features li{display:flex;align-items:center;gap:16px;padding:0;font-size:16px}
+.features li span{display:grid;place-items:center;flex:none;width:56px;height:36px;color:var(--amber);background:#ffb3420f;border:1px solid #6b5231;border-radius:8px}
+.features svg{width:25px;height:25px}
 .vehicleTitle .action{margin-left:auto;padding:8px 22px;font-size:15px;font-weight:650}
 .vehicleTitle .install{background:var(--amber);color:#191409}
 .vehicleTitle .install:hover{background:#ffc76c}
@@ -173,9 +183,19 @@ li{padding:3px;overflow-wrap:anywhere}
 .rebuildDialog{width:min(510px,90vw)}
 .rebuildDialog h2{margin:0;font-size:24px;overflow-wrap:anywhere}
 .rebuildDialog p{line-height:1.5}
+.rebuildActions{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}
+.rebuildActions label{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600}
+.rebuildActions select{font:inherit;font-variant-numeric:tabular-nums;color:inherit;background:#121214;border:1px solid #505053;border-radius:7px;padding:7px 10px;min-width:68px;cursor:pointer}
+.rebuildActions select:focus-visible{outline:2px solid var(--amber)}
+.rebuildActions select:disabled{opacity:.6;cursor:wait}
+.rebuildActions+small{display:block;line-height:1.5;margin-top:9px}
 .batchDialog{width:min(580px,90vw)}
 .batchDialog progress{width:100%;accent-color:var(--amber)}
 .batchDialog ul{columns:1;max-height:22vh;overflow:auto;overflow-wrap:anywhere;user-select:text;line-height:1.6;padding-left:22px}
+.batchDialog .rebuildWorkers{padding:0;list-style:none;max-height:40vh}
+.rebuildWorkers li{padding:6px 0;color:#bbbabe}
+.rebuildWorkers li+li{border-top:1px solid var(--border)}
+.rebuildWorkers strong{color:#f6f6f7}
 .batchDialog summary,.batchDialog [role=alert]{color:var(--amber)}
 .batchDialog summary{cursor:pointer}
 .saveWarning{width:min(490px,90vw);color:#f6f6f7}
@@ -206,7 +226,7 @@ body.motion{
   .details[open]{animation:fadeIn .22s ease-out}
   .details[open]::backdrop{animation:fadeIn .25s ease-out}
   .details[open] .vehicleTitle,.details[open] article>p,.details[open] .fileHeader,
-  .details[open] article>code,.details[open] article>ul{animation:rise .32s .06s cubic-bezier(.2,.78,.22,1) backwards}
+  .details[open] article>code,.details[open] article>ul,.details[open] .features ul{animation:rise .32s .06s cubic-bezier(.2,.78,.22,1) backwards}
   .details[open] .fileHeader,.details[open] article>code,.details[open] article>ul{animation-delay:.16s}
   .details[open] .stage{animation:fadeIn .22s .15s backwards}
   .angles button{animation:angleIn .29s cubic-bezier(.2,.78,.22,1) backwards}

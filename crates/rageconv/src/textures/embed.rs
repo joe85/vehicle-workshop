@@ -503,7 +503,7 @@ pub fn embed_textures(graph: &mut Graph, textures: &[ir::Texture], only_referenc
                         }
                     }
                 }
-                t.mips = vec![dst];
+                t.mips = vec![dst].into();
                 t.width = nw as i64;
                 t.height = nh as i64;
                 t.mip_count = 1;

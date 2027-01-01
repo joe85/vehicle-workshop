@@ -167,7 +167,7 @@ pub(crate) fn flat(pixel: [u8; 4]) -> Texture {
         dxgi_format: RGBA8_UNORM,
         depth: 1,
         dimension: 2,
-        mips: vec![pixel.repeat((FLAT * FLAT) as usize)],
+        mips: vec![pixel.repeat((FLAT * FLAT) as usize)].into(),
         extras: Dict::new(),
         ..Default::default()
     }
@@ -249,7 +249,7 @@ mod tests {
             height: 1,
             mip_count: 1,
             dxgi_format: RGBA8_UNORM,
-            mips: vec![pixels.concat()],
+            mips: vec![pixels.concat()].into(),
             ..Default::default()
         }
     }
@@ -309,7 +309,7 @@ mod tests {
         for [a, b] in [[200, 40], [40, 200], [44, 42], [3, 0], [255, 255], [255, 0], [0, 255]] {
             let block = [&[a, b], &picks[..6], &[0xe0, 0x07, 0x1f, 0x00, 0x1b, 0, 0, 0]].concat();
             let large = Texture { width: 4, height: 4, dxgi_format: BC3_UNORM, ..picture("large", &[]) };
-            let large = Texture { mips: vec![block], ..large };
+            let large = Texture { mips: vec![block].into(), ..large };
             let copy = layer(&large)?;
             let copy = copy.as_ref().unwrap_or(&large);
             assert_eq!(copy.dxgi_format, BC3_UNORM);
@@ -322,7 +322,7 @@ mod tests {
             }
         }
         let bc2 = Texture { width: 4, height: 4, dxgi_format: BC2_UNORM, ..picture("bc2", &[]) };
-        let bc2 = Texture { mips: vec![[0xf0, 0x81, 0, 0, 0, 0, 0, 0].repeat(2)], ..bc2 };
+        let bc2 = Texture { mips: vec![[0xf0, 0x81, 0, 0, 0, 0, 0, 0].repeat(2)].into(), ..bc2 };
         let copy = layer(&bc2)?.ok_or("no copy")?;
         assert_eq!((copy.dxgi_format, &copy.mips[0][..3]), (BC2_UNORM, [0xf0, 0xa5, 0].as_slice()));
         // Holes and solid parts look the same in both games.

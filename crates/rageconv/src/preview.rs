@@ -255,7 +255,7 @@ fn shared_window_diffuse_respects_local_pictures_and_special_passes() {
     use rageconv::value::{Dict, Value};
     let empty = HashMap::new();
     let local = HashMap::from([("vehicle_generic_glasswindows2".into(), Texture {
-        width: 1, height: 1, dxgi_format: 28, mips: vec![vec![50, 60, 70, 80]], ..Default::default()
+        width: 1, height: 1, dxgi_format: 28, mips: vec![vec![50, 60, 70, 80]].into(), ..Default::default()
     })]);
     let sample = |key: &str, slot: &str, assets: &HashMap<_, _>, extra: Option<&HashMap<_, _>>| {
         let mut fields = Dict::new();
@@ -336,7 +336,7 @@ fn kit_artwork_uses_the_empty_paint4_layer_only_when_selected() {
     let mut d = Drawable::default();
     let tex = Texture {
         width: 4, height: 4, dxgi_format: 28,
-        mips: vec![[0, 200, 230, 255].repeat(16)],
+        mips: vec![[0, 200, 230, 255].repeat(16)].into(),
         ..Default::default()
     };
     let assets = HashMap::from([(KIT_TEXTURE.to_string(), tex)]);
@@ -379,7 +379,7 @@ fn paint3_uses_secondary_uvs_only_when_the_overlay_is_selected() {
             width: 64,
             height: 64,
             dxgi_format: 28,
-            mips: vec![pixels.repeat(64 * 64 / 2)],
+            mips: vec![pixels.repeat(64 * 64 / 2)].into(),
             ..Default::default()
         };
         let mut assets = HashMap::from([(second.to_lowercase(), tex)]);
@@ -540,7 +540,7 @@ fn preview_removes_only_exact_reverse_linings_on_paint_and_windows() {
     ];
     let tex = |a: u8, b: u8, alpha| Texture {
         width: 2, height: 1, dxgi_format: 28,
-        mips: vec![vec![a, a, a, alpha, b, b, b, alpha]], ..Default::default()
+        mips: vec![vec![a, a, a, alpha, b, b, b, alpha]].into(), ..Default::default()
     };
     let assets = HashMap::from([
         ("flat".into(), tex(8, 8, 255)), ("pattern".into(), tex(8, 192, 255)),

@@ -55,8 +55,14 @@ pub fn raise_glass_off_panels(frag: &mut Fragment) -> usize {
     let drawable = &mut frag.drawable;
     let mut raised = 0;
     for level in drawable.lods.iter_mut().flatten() {
-        let solid = level.models.iter().flat_map(|m| &m.geometries).filter(|g| is_solid(&drawable.shaders, g));
-        let solid: HashSet<_> = solid.flat_map(|g| faces_of(g).iter().map(corners).collect::<Vec<_>>()).collect();
+        let all = || level.models.iter().flat_map(|m| &m.geometries);
+        let glass = all().filter(|g| is_glass(&drawable.shaders, g)).flat_map(faces_of);
+        let glass: HashSet<_> = glass.map(|f| corners(&f)).collect();
+        if glass.is_empty() {
+            continue;
+        }
+        let solid = all().filter(|g| is_solid(&drawable.shaders, g)).flat_map(faces_of).map(|f| corners(&f));
+        let solid: HashSet<_> = solid.filter(|c| glass.contains(c)).collect();
         for g in level.models.iter_mut().flat_map(|m| &mut m.geometries) {
             if is_glass(&drawable.shaders, g) {
                 raised += raise(g, |f| solid.contains(&corners(f)), |_| GLASS_CLEARANCE);
@@ -81,7 +87,7 @@ pub fn part_lamps_from_glass(frag: &mut Fragment) -> usize {
         let glass = Squares::new(places, &glass, |f| f, 2. * SAME_PLACE);
         for g in level.models.iter_mut().flat_map(|m| &mut m.geometries) {
             if is_lamp(&drawable.shaders, g) {
-                let covered = |f: &[Point; 3]| glass.at(middle(f)).iter().any(|pane| lies_on(middle(f), pane));
+                let covered = |f: &[Point; 3]| glass.at(middle(f)).any(|pane| lies_on(middle(f), pane));
                 moved += raise(g, covered, |p| if p[1] < 0. { -LAMP_CLEARANCE } else { LAMP_CLEARANCE });
             }
         }

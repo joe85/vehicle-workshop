@@ -451,6 +451,22 @@ fn prepare_mod_geometry(
     if let Some(&mapped) = shader_remap.get(geo.shader_index as usize) {
         geo.shader_index = mapped;
     }
+    let has_skin = skinned
+        && geo.bone_palette.as_ref().is_some_and(|p| !p.is_empty())
+        && geo.vertices.blend_indices.is_some()
+        && geo.vertices.blend_weights.is_some();
+    if has_skin {
+        for b in geo.bone_palette.iter_mut().flatten() {
+            *b = resolve_mod_bone(*b, mod_bones, base_bones, fallback_bone_idx);
+        }
+    }
+    place_geometry(&mut geo, xform, (!has_skin).then_some(fallback_bone_idx));
+    geo
+}
+
+/// Place a part in drawable space. Rigid parts need a vertex binding once
+/// their model-local coordinates have been baked into the vertices.
+pub(crate) fn place_geometry(geo: &mut Geometry, xform: &[[f64; 4]; 4], rigid: Option<i64>) {
     if !is_identity4(xform) {
         geo.vertices.positions = transform_points(&geo.vertices.positions, xform);
         if let Some(normals) = &geo.vertices.normals {
@@ -465,30 +481,15 @@ fn prepare_mod_geometry(
         geo.aabb_min = None;
         geo.aabb_max = None;
     }
-    if skinned
-        && geo.bone_palette.as_ref().is_some_and(|p| !p.is_empty())
-        && geo.vertices.blend_indices.is_some()
-        && geo.vertices.blend_weights.is_some()
-    {
-        if let Some(palette) = &mut geo.bone_palette {
-            for b in palette.iter_mut() {
-                *b = resolve_mod_bone(*b, mod_bones, base_bones, fallback_bone_idx);
-            }
-        }
-    } else {
+    if let Some(joint) = rigid {
         let n = geo.vertices.count();
-        geo.bone_palette = Some(vec![fallback_bone_idx]);
+        geo.bone_palette = Some(vec![joint]);
         geo.vertices.blend_indices = Some(NdArray::from_u8(vec![n, 4], &vec![0u8; n * 4]));
-        let mut weights = Vec::with_capacity(n * 4);
-        for _ in 0..n {
-            weights.extend_from_slice(&[255, 0, 0, 0]);
-        }
-        geo.vertices.blend_weights = Some(NdArray::from_u8(vec![n, 4], &weights));
+        geo.vertices.blend_weights = Some(NdArray::from_u8(vec![n, 4], &[255, 0, 0, 0].repeat(n)));
     }
-    geo
 }
 
-fn level_mod_path(base_yft: &str, mod_yft: &Path) -> PathBuf {
+pub(super) fn level_mod_path(base_yft: &str, mod_yft: &Path) -> PathBuf {
     if super::pipeline::level_suffix(base_yft) == "_hi" {
         if let Some(stem) = mod_yft.file_stem().and_then(|s| s.to_str()) {
             if !stem.to_ascii_lowercase().ends_with("_hi") {

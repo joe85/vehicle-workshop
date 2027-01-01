@@ -650,7 +650,6 @@ pub(super) fn islands(faces: &[Face]) -> Vec<Vec<Face>> {
 
 /// The positions in `faces` of the triangles of each connected piece.
 pub(crate) fn island_indices(faces: &[Face]) -> Vec<Vec<usize>> {
-    use std::collections::BTreeMap;
     fn find(parent: &mut [usize], mut i: usize) -> usize {
         while parent[i] != i {
             parent[i] = parent[parent[i]];
@@ -659,7 +658,7 @@ pub(crate) fn island_indices(faces: &[Face]) -> Vec<Vec<usize>> {
         i
     }
     let mut parent: Vec<_> = (0..faces.len()).collect();
-    let mut vertices = BTreeMap::new();
+    let mut vertices = std::collections::HashMap::with_capacity(faces.len());
     for (i, face) in faces.iter().enumerate() {
         for p in face {
             let key = p.map(|x| (x * 1000.).round() as i32);
@@ -669,11 +668,18 @@ pub(crate) fn island_indices(faces: &[Face]) -> Vec<Vec<usize>> {
             parent[a.max(b)] = a.min(b);
         }
     }
-    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    // The root of a piece is its first triangle, so the pieces are in the order of those.
+    let mut groups: Vec<Vec<usize>> = vec![];
+    let mut group = vec![0; faces.len()];
     for i in 0..faces.len() {
-        groups.entry(find(&mut parent, i)).or_default().push(i);
+        let root = find(&mut parent, i);
+        if root == i {
+            group[i] = groups.len();
+            groups.push(vec![]);
+        }
+        groups[group[root]].push(i);
     }
-    groups.into_values().collect()
+    groups
 }
 
 // A convex footprint and two caps produce a watertight type-4 collider.
@@ -1280,6 +1286,14 @@ fn expand(b: &mut Bound, include: impl Fn(usize, &Bound) -> bool) -> Option<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pieces_keep_the_order_of_their_first_triangle() {
+        let at = |x: f32| [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]];
+        // The last triangle joins the first and third.
+        let faces = [at(0.), at(10.), at(20.), at(10.), [[0., 0., 0.], [20., 0., 0.], [5., 5., 5.]]];
+        assert_eq!(super::island_indices(&faces), [vec![0, 2, 4], vec![1, 3]]);
+    }
 
     #[test]
     fn crossed_discs_follow_their_own_pivots_and_expand_ground_bounds() {

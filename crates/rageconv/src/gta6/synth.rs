@@ -2054,8 +2054,17 @@ impl<'r> Gta6Synthesizer<'r> {
             .and_then(Value::as_bytes)
             .map(|data| self.add(blob(data.to_vec(), "VehicleGlass", 16, Part::Cpu, vec![])));
         let mut bone_bounds = None;
-        if let Some(Value::List(rows)) = frag.extras.get("panel_bounds").filter(|_| physical) {
-            if !rows.is_empty() {
+        if physical {
+            let rows = match frag.extras.get("panel_bounds") {
+                Some(Value::List(rows)) => rows.as_slice(),
+                _ => &[],
+            };
+            let rim = frag.extras.get("steering_rim");
+            let rider = match frag.extras.get("rider_bounds") {
+                Some(Value::List(rows)) => rows.as_slice(),
+                _ => &[],
+            };
+            if !rows.is_empty() || rim.is_some() || !rider.is_empty() {
                 let mut entries = Vec::new();
                 let mut links = Vec::new();
                 for (i,row) in rows.iter().enumerate() {
@@ -2065,10 +2074,26 @@ impl<'r> Gta6Synthesizer<'r> {
                     links.push((entries.len()+0x20, r(id)));
                     entries.extend(entry);
                 }
+                if let Some(rim) = rim {
+                    for (entry, shape) in super::damage::steering(rim)? {
+                        let id = self.add(blob(shape, "SteeringBound", 16, Part::Cpu, vec![]));
+                        links.push((entries.len()+0x20, r(id)));
+                        entries.extend(entry);
+                    }
+                }
+                for row in rider {
+                    let data = row.as_bytes().filter(|b| matches!(b.len(), 208 | 320))
+                        .ok_or("invalid motorcycle rider bound")?;
+                    let (entry, shape) = data.split_at(64);
+                    let id = self.add(blob(shape.to_vec(), "RiderBound", 16, Part::Cpu, vec![]));
+                    links.push((entries.len()+0x20, r(id)));
+                    entries.extend_from_slice(entry);
+                }
+                let count = links.len() as u32;
                 let array = self.add(blob(entries, "BoneBounds", 16, Part::Cpu, links));
                 let mut header = vec![0; 24];
                 header[12] = 16;
-                header[16..20].copy_from_slice(&(rows.len() as u32).to_le_bytes());
+                header[16..20].copy_from_slice(&count.to_le_bytes());
                 bone_bounds = Some(self.add(blob(header, "BoneBoundList", 16, Part::Cpu, vec![(0,r(array))])));
             }
         }

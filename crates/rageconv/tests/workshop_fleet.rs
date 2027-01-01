@@ -15,9 +15,46 @@ use std::{
 
 mod fleet_materials;
 
+// Follow the fragment's actual relocations. Every detail level must carry
+// the same grip, including the A80 base with just three steering vertices.
+fn grip_cylinder(bytes: &[u8]) -> [f32; 3] {
+    let cpu = &bytes[16..];
+    let word = |at: usize| u32::from_le_bytes(cpu[at..at + 4].try_into().unwrap());
+    let ptr = |at| word(at).checked_sub(0x50000000).unwrap() as usize;
+    let f = |at| f32::from_bits(word(at));
+    let header = ptr(0x38);
+    let base = ptr(header);
+    let wheel: Vec<_> = (0..word(header + 16) as usize)
+        .map(|i| base + i * 64)
+        .filter(|&at| word(at + 56) == 0x4efa9c74)
+        .collect();
+    assert_eq!(wheel.len(), 13, "missing steering wheel bounds");
+    let entry = wheel[12];
+    let mut keys = std::collections::BTreeSet::new();
+    for &at in &wheel[..12] {
+        let cap = ptr(at + 32);
+        assert!(keys.insert(word(cap + 24)));
+        assert_eq!(word(cap + 16) & 255, 1);
+        assert_eq!(f(at + 20), f(entry + 20));
+        assert_eq!(f(cap + 44), f(cap + 32));
+        assert!(f(cap + 36) > f(cap + 32));
+    }
+    let shape = ptr(entry + 32);
+    assert_eq!(word(shape + 24), 0x99773e46);
+    assert_eq!(word(shape + 16) & 255, 9);
+    assert_eq!(f(shape + 32), f(shape + 40));
+    for axis in [0, 4, 8] {
+        assert_eq!(f(shape + 32 + axis), -f(shape + 48 + axis));
+    }
+    [f(entry + 20), f(shape + 32), f(shape + 36)]
+}
+
 // Inspect the loose file that VISE reads, independently of the conversion report.
 // An existing _mid file with just one drawable still leaves a gap in-game.
-fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
+fn check_body(bytes: &[u8], middle: bool, check_skids: bool, steering: Option<[usize; 4]>) -> Option<usize> {
+    use rageconv::geometry::vertexblock;
+    use rageconv::skeleton::vi_skeleton as vi;
+
     assert_eq!(&bytes[..4], b"RSC8");
     let cpu = &bytes[16..];
     let word = |at: usize| u16::from_le_bytes(cpu[at..at + 2].try_into().unwrap()) as usize;
@@ -28,6 +65,20 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
         (address - 0x50000000) as usize
     };
     let drawable = ptr(0x18);
+    let wheel = steering.map(|_| {
+        let rig = vi::read_vi_skeleton(cpu, ptr(drawable + 0x18)).unwrap();
+        let i = vi::lookup_tag_map(&rig.tag_map, 0x4f3d).unwrap() as usize;
+        let b = &rig.bones[i];
+        assert_eq!(b.name, "steeringwheel");
+        assert_eq!(b.name_hash, 0x4efa9c74);
+        assert_eq!(rig.bones[b.parent as usize].name, "steeringcolumn");
+        let world = vi::bind_worlds(&rig.bones).unwrap()[i];
+        let product = rageconv::skeleton::la::matmul4(&world, &b.inverse_bind.unwrap());
+        for (a, b) in product.iter().flatten().zip(rageconv::skeleton::la::EYE4.iter().flatten()) {
+            assert!((a - b).abs() < 1e-4, "steering bind mismatch");
+        }
+        i
+    });
     let shell = check_skids.then(|| {
         let skeleton = ptr(drawable + 0x18);
         let bones = ptr(skeleton + 0x28);
@@ -46,7 +97,7 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
     for slot in 0..4 {
         if middle {
             assert_eq!(f32::from_bits(dword(drawable + 0x70 + slot * 4)), [30.0, 9998.0, 9998.0, 9998.0][slot]);
-        } else if dword(drawable + 0x50 + slot * 8) == 0 {
+        } else if steering.is_none() && dword(drawable + 0x50 + slot * 8) == 0 {
             continue;
         }
         assert_ne!(dword(drawable + 0x80 + slot * 4) & 0xff, 0);
@@ -61,6 +112,7 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
         }
         let mut rails = [0; 2];
         let mut supports = [0; 2];
+        let mut steering_vertices = 0;
         for i in 0..count {
             let model = ptr(ptr(lod) + i * 8);
             let geometries = word(model + 0x10);
@@ -77,6 +129,33 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
                     assert_eq!(block.head & (1 << 16), 0);
                     assert_eq!(block.per_meshlet.as_deref().unwrap(), vec![joint; block.count()],
                         "rigid joint mismatch at LOD {slot}, model {i}, draw {j}");
+                }
+                if let Some(wheel) = wheel {
+                    let mask = ptr(model + 0x28) + j * 0x90;
+                    let listed = cpu[mask + wheel / 8] & (1 << (wheel % 8)) != 0;
+                    let vb = ptr(geometry + 8);
+                    let decl = ptr(vb + 0x40);
+                    let at = (dword(vb + 24) - 0x60000000) as usize;
+                    let vertices = vertexblock::parse(
+                        &gpu[at..at + dword(vb + 8) as usize * 4], Some(&cpu[decl..decl + 0x140]),
+                    ).unwrap();
+                    let mut count = 0;
+                    if vertices.slots.contains(8) {
+                        let (ids, width) = vertexblock::decode_indices(&vertices, 8).unwrap();
+                        for (k, &joint) in ids.iter().enumerate() {
+                            if joint as usize != wheel {
+                                continue;
+                            }
+                            let weight = if width == 1 { 255 } else { vertices.slots.get(6).unwrap().2[k] };
+                            if weight == 0 {
+                                continue;
+                            }
+                            assert_eq!(weight, 255, "partial steering weight at LOD {slot}, draw {j}");
+                            count += 1;
+                        }
+                    }
+                    assert_eq!(listed, count > 0, "steering mask at LOD {slot}, draw {j}");
+                    steering_vertices += count;
                 }
                 // The fixed-skid fixture has two rails at z=-1.55, outside the cabin.
                 // Check indexed triangles and their joints in every emitted range.
@@ -112,10 +191,14 @@ fn check_body(bytes: &[u8], middle: bool, check_skids: bool) {
             assert!(rails.iter().all(|&n| n >= 950), "incomplete skid rails at LOD {slot}: {rails:?}");
             assert!(supports.iter().all(|&n| n >= 1000), "incomplete supports at LOD {slot}: {supports:?}");
         }
+        if let Some(expected) = steering {
+            assert_eq!(steering_vertices, expected[slot], "steering vertices at LOD {slot}");
+        }
     }
     if let Some(table) = table {
         assert_eq!(word(table + 0x28), first);
     }
+    wheel
 }
 
 fn prepare(exe: &Path, work: &Path, model: &str, refs: &Path) -> Option<PathBuf> {
@@ -302,10 +385,48 @@ fn rebuild_vehicle_fixtures() {
                 "retain native wheels for the missing wheel diffuse"
             );
         }
-        for suffix in ["_hi", "_mid", ""] {
+        // Positive-weight counts from the original high and reduced YFTs.
+        // The first mid slot uses high detail, its fallback slots use the base.
+        let counts = match model {
+            "a80" => Some((4446, 3)),
+            "c8c" => Some((8958, 8958)),
+            "16challenger" => Some((5293, 5269)),
+            "204sjdmsportscar" => Some((3949, 3949)),
+            "viper" => Some((6823, 220)),
+            _ => None,
+        };
+        let mut wheel = None;
+        let mut grip = None;
+        let manifest = fs::read_to_string(pkg.join("rvr-package.ini")).unwrap();
+        let lods = rageconv::lod::LodMap::body(&manifest).unwrap();
+        let finest = lods.slots()[0];
+        for suffix in std::iter::once(finest).chain(lods.physical().filter(|&s| s != finest)) {
             let stem = format!("{name}{suffix}");
             let body = fs::read(pkg.join(format!("addon/{stem}.zft"))).unwrap();
-            check_body(&body, suffix == "_mid", model == "bell47");
+            let expected = counts.map(|(high, base)| match suffix {
+                s if s == finest => [high; 4],
+                "_mid" => [high, base, base, base],
+                _ => [base; 4],
+            });
+            let current = check_body(&body, suffix == "_mid", model == "bell47", expected);
+            if suffix == finest {
+                wheel = current;
+            }
+            assert_eq!(current, wheel, "steering joint index changed in {stem}");
+            // Depth, radius and half-width measured from the three source rims.
+            let expected_grip = match model {
+                "16challenger" => Some([-0.114, 0.202, 0.018]),
+                "a80" => Some([-0.022, 0.182, 0.015]),
+                "c8c" => Some([0.000, 0.171, 0.019]),
+                _ => None,
+            };
+            if let Some(expected) = expected_grip {
+                let cylinder = grip_cylinder(&body);
+                assert_eq!(cylinder, *grip.get_or_insert(cylinder), "grip changed in {stem}");
+                for (actual, target) in cylinder.into_iter().zip(expected) {
+                    assert!((actual - target).abs() < 0.002, "grip outside source rim in {stem}");
+                }
+            }
             let rows = audit[&stem]["materials"].as_array().unwrap();
             if let Some(expected) = &defaults {
                 // The source list includes only default materials with a
@@ -403,7 +524,8 @@ fn rebuild_vehicle_fixtures() {
             if model == "bell47" {
                 let glass = rows.iter().find(|r| r["source"] == "vehicle_vehglass").unwrap();
                 assert_eq!(glass["target"], "standard_vehicle_glass");
-                assert_eq!(glass["diffuse"], "generic_glass");
+                // The glass converter binds the opacity-adjusted copy.
+                assert_eq!(glass["diffuse"], "generic_glass_rvc_glass");
                 assert!(glass["partial_alpha"].as_u64().unwrap() > 0);
                 assert!(rows.iter().any(|r| r["diffuse"] == "Dashboard_Interior_Base_Color"));
                 let paints: std::collections::HashSet<_> = rows.iter()

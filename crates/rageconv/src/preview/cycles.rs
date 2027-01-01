@@ -1173,7 +1173,7 @@ mod tests {
             ..Default::default()
         };
         let tint = Texture { width: 4, height: 4, dxgi_format: 28,
-            mips: vec![[224, 32, 24, 255].repeat(16)], ..Default::default() };
+            mips: vec![[224, 32, 24, 255].repeat(16)].into(), ..Default::default() };
         let assets = HashMap::from([("chrome".into(), tint)]);
         let m = material(&shader, &assets, &Default::default(), false, None, None);
         assert_eq!(m.color, [255., 228., 228.]);
@@ -1222,7 +1222,7 @@ mod tests {
         };
         let texture = Texture {
             width: 4, height: 4, dxgi_format: 28,
-            mips: vec![[90, 204, 90, 255].repeat(16)],
+            mips: vec![[90, 204, 90, 255].repeat(16)].into(),
             ..Default::default()
         };
         let mut assets = HashMap::from([("#31".into(), texture.clone())]);

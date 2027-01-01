@@ -7,6 +7,8 @@ pub mod gta5;
 pub mod gta6;
 pub mod hashes;
 pub mod ir;
+#[path = "../../../shared/lod.rs"]
+pub mod lod;
 pub mod materials;
 pub mod npcompat;
 pub mod paths;

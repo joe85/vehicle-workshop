@@ -2,6 +2,7 @@
 pub mod allocator;
 pub mod bvh;
 mod damage;
+mod face_grid;
 mod front_lenses;
 pub mod from_v;
 pub mod graph;

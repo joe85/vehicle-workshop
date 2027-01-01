@@ -38,6 +38,30 @@ pub struct Doc {
     schemas: Vec<Schema>,
     known: HashSet<u32>,
 }
+impl Layout {
+    /// Only the ordered resource triplet is remapped. Other occurrences of
+    /// "name" identify the vehicle itself and must keep its original hash.
+    pub(super) fn body_lods(&mut self, lods: LodMap) -> Result<()> {
+        if lods == LodMap::DISTINCT {
+            return Ok(());
+        }
+        let mut found = false;
+        for (_, _, size, fix) in &mut self.blocks {
+            if *size == 24 && fix.len() == 3 && fix.iter().zip(["name_hi", "name_mid", "name"])
+                .enumerate().all(|(i, ((at, op), expected))| *at == i * 8 && op == expected) {
+                for ((_, op), suffix) in fix.iter_mut().zip(lods.slots()) {
+                    *op = format!("name{suffix}");
+                }
+                found = true;
+            }
+        }
+        if !found {
+            return Err("Missing vehicle LOD registry block".into());
+        }
+        Ok(())
+    }
+}
+
 impl Doc {
     pub fn stock(data: Vec<u8>) -> Result<Self> {
         if digest(&data) != "717a52e0b179bbf69d17e1f9d8a330000bc6868a20069e616e0f0629a556d83b" {
@@ -264,6 +288,25 @@ impl Doc {
         self.root(&d.refs.map(|i| (base + i) as u64));
         Ok(())
     }
+    // For edits of existing private records where even page padding must
+    // remain unchanged. The table and block sizes are those read by new().
+    pub(super) fn write_fixed_blocks(&mut self, indices: &[usize]) -> Result<()> {
+        let table = (q(&self.data, 56) - BASE) as usize;
+        for &i in indices {
+            if i == 0 || i > u16at(&self.data, 76) {
+                return Err("Unknown private block".into());
+            }
+            let row = table + 16 * (i - 1);
+            let (tag, bytes) = &self.blocks[i];
+            if *tag != u(&self.data, row) || bytes.len() != u(&self.data, row + 4) as usize {
+                return Err("Resized private block".into());
+            }
+            let at = (q(&self.data, row + 8) - BASE) as usize;
+            self.data[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+
     // Relocate only resized blocks. The root and block numbers remain stable.
     pub fn flush(&mut self) {
         // Release the registration scratch space before growing the serialized image.

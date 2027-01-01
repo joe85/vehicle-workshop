@@ -10,6 +10,9 @@ pub(super) mod vehicle_limit;
 
 pub(super) type Fleet = BTreeMap<String, String>;
 const INSTALLED: &str = "rvr-installed.txt";
+/// Uninstalled packages, inside of the mods folder.
+const PARKED: &str = ".workshop/vehicles";
+const REIMPORT: &str = "Re-import the original vehicle archive before rebuilding.";
 
 // A parked package keeps its old directory creation time on reinstall. Publish
 // a fresh Unix millisecond timestamp with the package, preserving it on rebuild.
@@ -62,11 +65,19 @@ pub(super) fn plain(p: &Path) -> Result<()> {
     Ok(())
 }
 pub(super) fn dir(p: &Path) -> Result<()> {
-    if !p.try_exists()? {
-        fs::create_dir(p)?
+    // Concurrent vehicle conversions may create the shared prepared folder together.
+    if let Err(e) = fs::create_dir(p) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists || !p.is_dir() {
+            return Err(e.into());
+        }
     }
     plain(p)
 }
+fn model_files(name: &str, lods: LodMap) -> Vec<String> {
+    lods.physical().map(|s| format!("{name}{s}.zft"))
+        .chain(std::iter::once(format!("{name}_vehicleinfostr.zmt"))).collect()
+}
+
 fn template(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<String> {
     plain(path)?;
     let raw = fs::read_to_string(path.join("rvr-package.ini"))?;
@@ -88,8 +99,7 @@ fn template(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         return Err(format!("Invalid Workshop package {name}").into());
     }
     plain(&path.join("addon"))?;
-    for suf in [".zft", "_hi.zft", "_mid.zft", "_vehicleinfostr.zmt"] {
-        let f = format!("{name}{suf}");
+    for f in model_files(name, LodMap::body(&raw)?) {
         if !path.join("addon").join(&f).is_file() || get(&f).len() != 64 {
             return Err(format!("Incomplete package {name}").into());
         }
@@ -100,12 +110,7 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
     let t = template(path, name, layouts)?;
     let raw = fs::read_to_string(path.join("rvr-package.ini"))?;
     let convertible = has_convertible_roof(&raw);
-    let mut expected = vec![
-        format!("{name}.zft"),
-        format!("{name}_hi.zft"),
-        format!("{name}_mid.zft"),
-        format!("{name}_vehicleinfostr.zmt"),
-    ];
+    let mut expected = model_files(name, LodMap::body(&raw)?);
     if path.join(GROUND).is_file() {
         expected.push(format!("{name}_handlinginfo.zmt"));
     }
@@ -154,6 +159,63 @@ fn verify_roof_dictionary(data: &[u8], dict: &str) -> Result<()> {
         return Err(format!("Expected an animation compiled for {dict}.zcd").into());
     }
     Ok(())
+}
+/// Whether a manifest line sets `key` to `value`.
+pub(super) fn option(ini: &str, key: &str, value: &str) -> bool {
+    ini.lines()
+        .filter_map(|l| l.split_once('='))
+        .any(|(k, v)| k.trim() == key && v.trim() == value)
+}
+/// Moving parts that registration connects to a controller in the game.
+pub(super) struct Controllers {
+    fixed: bool,
+    pub convertible: bool,
+    popup: bool,
+    door: bool,
+    pub hydraulics: bool,
+}
+impl Controllers {
+    /// `None` for vehicles that do not register as a car. Their controllers are never connected.
+    pub fn read(ini: &str, template: &str, layout: &Layout) -> Result<Option<Self>> {
+        if !(layout.group.starts_with("cars_")
+            || (option(ini, "manual_car", "true") && donors::CARS.contains_key(template)))
+        {
+            return Ok(None);
+        }
+        let own = Self {
+            fixed: option(ini, "roof", "fixed"),
+            convertible: has_convertible_roof(ini),
+            popup: popups::enabled(ini),
+            door: popups::door(ini),
+            hydraulics: option(ini, "hydraulics", "true"),
+        };
+        if own.popup && (!(own.fixed || option(ini, "roof", "open")) || own.convertible) {
+            return Err("Pop-up headlights need an unused roof controller".into());
+        }
+        if own.popup && own.door {
+            return Err("Conflicting headlight controllers".into());
+        }
+        Ok(Some(own))
+    }
+    /// The headlights use either the roof controller or a door.
+    pub fn popup_headlights(&self) -> bool {
+        self.popup || self.door
+    }
+}
+/// The handling file that a package adds to the shared catalog. A profile equal to its donor's adds nothing.
+pub(super) fn handling_profile(package: &Path, file: &str) -> Result<Option<(String, Value)>> {
+    let path = package.join(file);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path)?;
+    let sha = digest(&bytes);
+    if file == FLIGHT
+        && fs::read_to_string(package.join("rvr-native-handling.txt")).is_ok_and(|x| x.trim() == sha)
+    {
+        return Ok(None);
+    }
+    Ok(Some((sha, serde_json::from_slice(&bytes)?)))
 }
 fn has_convertible_roof(ini: &str) -> bool {
     ini.lines()
@@ -252,17 +314,9 @@ fn generate(
             (GROUND, "ground", &mut ground),
             (FLIGHT, "profiles", &mut flights),
         ] {
-            if p.join(file).is_file() {
-                let bytes = fs::read(p.join(file))?;
-                let sha = digest(&bytes);
-                if file == FLIGHT
-                    && fs::read_to_string(p.join("rvr-native-handling.txt"))
-                        .is_ok_and(|x| x.trim() == sha)
-                {
-                    continue;
-                }
+            if let Some((sha, profile)) = handling_profile(p, file)? {
                 hashes[key][n] = json!(sha);
-                values.insert(n.clone(), serde_json::from_slice(&bytes)?);
+                values.insert(n.clone(), profile);
             }
         }
         // Only rebuilt packages opt into rekeying their configuration and
@@ -272,11 +326,7 @@ fn generate(
             .find_map(|line| line.strip_prefix("window_tracks = ")) {
             tracks.insert(n.clone(), serde_json::from_str(value)?);
         }
-        let option = |key: &str, value: &str| {
-            ini.lines()
-                .filter_map(|l| l.split_once('='))
-                .any(|(k, v)| k.trim() == key && v.trim() == value)
-        };
+        let option = |key: &str, value: &str| option(&ini, key, value);
         let private_family = option("family_handling", "private");
         if private_family {
             let ai = fs::read(p.join(format!("addon/{n}_handlinginfo.zmt")))?;
@@ -294,12 +344,14 @@ fn generate(
             return Err(format!("Unexpected flight handling family for {n}").into());
         }
         let lamps = lights::Lamps::from_manifest(&ini)?;
+        let mut layout = layouts[t].clone();
+        layout.body_lods(LodMap::body(&ini)?)?;
         register(
             &mut d,
             vi,
             n,
             t,
-            &layouts[t],
+            &layout,
             ground.contains_key(n) || flights.contains_key(n),
             private_family || flight_family,
             &lamps,
@@ -312,8 +364,8 @@ fn generate(
             report["records"][n]["family_handling"] = json!("flight");
         }
         // Mirrored entries require their paired layout and animation overrides.
-        let car = layouts[t].group.starts_with("cars_")
-            || (option("manual_car", "true") && donors::CARS.contains_key(t));
+        let controllers = Controllers::read(&ini, t, &layouts[t])?;
+        let car = controllers.is_some();
         let mut custom_layout = false;
         if option("aircraft_entries", "right_left") {
             let key = transport::register_layout(&mut d, n, t)?;
@@ -339,29 +391,20 @@ fn generate(
                 report["records"][n]["source_layout"] = json!({"name": layout, "applied": key});
             }
         }
-        if car {
+        if let Some(controllers) = controllers {
             report["records"][n]["clean_spawn"] = json!(true);
             clean_models.push(n.as_str());
-            let fixed = option("roof", "fixed");
-            let convertible = has_convertible_roof(&ini);
-            let popup = popups::enabled(&ini);
-            if popup && (!(fixed || option("roof", "open")) || convertible) {
-                return Err("Pop-up headlights need an unused roof controller".into());
-            }
+            let Controllers { fixed, convertible, popup, door, hydraulics } = controllers;
             d.set_car_flags(n, fixed || convertible)?;
             if convertible || popup {
                 let dictionary = format!("va_{n}");
                 d.set_convertible(n, &dictionary)?;
             }
-            let door = popups::door(&ini);
-            if popup && door {
-                return Err("Conflicting headlight controllers".into());
-            }
             if popup || door {
                 report["records"][n]["popup_headlights"] = json!(true);
                 popup_models.push((n.as_str(), door));
             }
-            if option("hydraulics", "true") {
+            if hydraulics {
                 report["records"][n]["hydraulics"] = json!(true);
                 hydraulics_models.push(n.as_str());
             }
@@ -521,6 +564,17 @@ fn built_with(package: &Path) -> Result<Option<Version>> {
         .and_then(|(_, value)| Version::parse(value.trim()).ok()))
 }
 
+// A development build may have the same version as one that still emitted
+// bare motorcycle rigs. Only invalidate these when source files are available.
+pub(super) const RIDER: &str = "rider_bounds_version = 1";
+
+fn current_rider(path: &Path) -> bool {
+    fs::read_to_string(path.join("rvr-package.ini")).is_ok_and(|ini| {
+        !ini.lines().any(|line| line.trim() == "class = motorbikes")
+            || ini.lines().any(|line| line.trim() == RIDER)
+    })
+}
+
 fn has_source(src: &Path, base: &str) -> bool {
     src.join(format!("{base}.ytd")).is_file()
         && ["", "_hi", "_mid"]
@@ -546,7 +600,7 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
     if newer || !has_source(src, base) {
         return Ok(true);
     }
-    if previous.as_ref() != Some(&current) {
+    if previous.as_ref() != Some(&current) || !current_rider(old) {
         return Ok(false);
     }
     plain(src)?;
@@ -554,7 +608,7 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
     Ok(fs::read_to_string(old.join("rvr-source.txt")).is_ok_and(|s| s == key))
 }
 
-fn stamp(src: &Path) -> Result<String> {
+pub(super) fn stamp(src: &Path) -> Result<String> {
     stamp_with(
         src,
         &tuning::load(src)?,
@@ -626,6 +680,7 @@ fn stamp_with(
         hash.update(b"native-engine-v2");
     }
     hash.update(b"native-windows-2");
+    hash.update(b"shared-lods-2");
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -824,13 +879,108 @@ fn stage_lights(
     Ok(())
 }
 
+/// Conversion that is ready to install, inside of a vehicle's cache folder.
+const READY: &str = "rust-ready";
+
+/// The template of a conversion that still matches its source and this Workshop.
+fn prepared(ready: &Path, key: &str, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<Option<String>> {
+    let current = fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
+        && built_with(ready).ok().flatten() == Some(workshop_version()?)
+        && current_rider(ready);
+    Ok(if current { verified(ready, name, layouts).ok() } else { None })
+}
+
+/// Whether the user changed anything about the imported car.
+fn customized(
+    src: &Path,
+    tune: &Settings,
+    design: Option<&plate::Plate>,
+    id: &Identifier,
+    selected_mods: &mods::Selection,
+    wheel_choice: wheels::Wheels,
+    paint: PaintChoice,
+) -> bool {
+    !tune.is_empty()
+        || design.is_some()
+        || *id != Identifier::original(src)
+        || !selected_mods.is_empty()
+        || wheel_choice != wheels::Wheels::Own
+        || src.join(wheels::ADDON).is_file()
+        || paint != PaintChoice::Original
+}
+
+/// The same for the settings saved beside the import. They are only ever published together with a package.
+pub(super) fn saved_customization(src: &Path) -> Result<bool> {
+    Ok(customized(
+        src,
+        &tuning::load(src)?,
+        plate::load(&src.join(plate::FILE))?.as_ref(),
+        &Identifier::current(src)?,
+        &mods::load_selection(&src.join(mods::FILE))?,
+        wheels::choice(src)?,
+        saved_paint(src)?,
+    ))
+}
+
+fn imported_base(name: &str) -> Result<&str> {
+    let base = name
+        .strip_suffix("_gta5")
+        .ok_or("Expected imported model name")?;
+    if base.is_empty()
+        || base.len() > 128
+        || !base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Err("Invalid vehicle name".into());
+    }
+    Ok(base)
+}
+
+/// The package a vehicle uses in the game, or the one that installing it would publish without another conversion.
+/// Returns its folder and template.
+pub(super) fn current_package(
+    root: &Path,
+    library: &Path,
+    name: &str,
+    layouts: &BTreeMap<String, Layout>,
+) -> Result<Option<(PathBuf, String)>> {
+    let base = imported_base(name)?;
+    let src = library.join(base);
+    let active = root.join(name);
+    let saved = root.parent().and_then(Path::parent).ok_or("Missing mods folder")?.join(PARKED).join(name);
+    let parked = saved.try_exists()?;
+    if active.try_exists()? {
+        if parked {
+            return Err("Vehicle is both installed and parked".into());
+        }
+        let template = verified(&active, name, layouts)?;
+        return Ok(Some((active, template)));
+    }
+    if parked && reuse_package(&saved, &src, base, false)? {
+        let template = verified(&saved, name, layouts)?;
+        return Ok(Some((saved, template)));
+    }
+    let ready = library.parent().ok_or("Invalid library")?.join("prepared").join(name).join(READY);
+    if !has_source(&src, base) || !ready.try_exists()? {
+        return Ok(None);
+    }
+    plain(&src)?;
+    Ok(prepared(&ready, &stamp(&src)?, name, layouts)?.map(|template| (ready, template)))
+}
+
+enum Output<'a> {
+    Cache { path: &'a Path, force: bool },
+    // An empty per-worker directory already owned by the desktop on the game drive.
+    Rebuild(&'a Path),
+}
+
 fn prepare(
     vi: &Path,
     src: &Path,
     name: &str,
-    cache: &Path,
+    output: Output<'_>,
     layouts: &BTreeMap<String, Layout>,
-    force: bool,
     edits: Option<&Settings>,
     design: Option<&plate::Change>,
     identifier: Option<&Identifier>,
@@ -856,16 +1006,21 @@ fn prepare(
         .map_err(|e| format!("{name}: {e}"))?;
     let active_lights = lights_edit.or(saved_lights.as_ref());
     let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
-    let ready = cache.join("rust-ready");
-    if !force
-        && fs::read_to_string(ready.join("rvr-source.txt")).is_ok_and(|s| s == key)
-        && built_with(&ready).ok().flatten() == Some(workshop_version()?)
-        && verified(&ready, name, layouts).is_ok()
-    {
-        return Ok(ready);
-    }
-    let temp = tempfile::tempdir_in(cache)?;
-    let folder = vehicle::build(vi, src, name, temp.path(), layouts, tune, active, selected_mods, active_wheels, colours, active_lights)?;
+    let temp;
+    let (work, cache) = match output {
+        Output::Rebuild(work) => (work, None),
+        Output::Cache { path, force } => {
+            let ready = path.join(READY);
+            if !force && prepared(&ready, &key, name, layouts)?.is_some() {
+                return Ok(ready);
+            }
+            temp = tempfile::tempdir_in(path)?;
+            (temp.path(), Some(ready))
+        }
+    };
+    let customized = customized(src, tune, active, id, selected_mods, active_wheels, colours)
+        || active_lights.is_some_and(|l| !l.is_empty());
+    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized, active_lights)?;
     if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
         fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
     }
@@ -882,11 +1037,15 @@ fn prepare(
         return Err("Source changed during conversion".into());
     }
     fs::write(folder.join("rvr-source.txt"), key)?;
+    let Some(ready) = cache else {
+        // The rebuild worker verifies the new and installed packages together.
+        return Ok(folder);
+    };
     verified(&folder, name, layouts)?;
     let mut moves = vec![];
     if ready.exists() {
         plain(&ready)?;
-        moves.push((ready.clone(), temp.path().join("old")))
+        moves.push((ready.clone(), work.join("old")))
     }
     moves.push((folder, ready.clone()));
     publish(&moves)?;
@@ -911,6 +1070,46 @@ fn preserve_wheel_selection(old: &Path, staged: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Checks the VISE folders and holds the installation lock until the returned file is dropped.
+fn lock_mods(root: &Path) -> Result<(&Path, &Path, PathBuf, fs::File)> {
+    let store = rebuild::store(root)?;
+    let stream = root.parent().ok_or("Missing stream folder")?;
+    let mods = stream.parent().ok_or("Missing mods folder")?;
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(store.join("updating.lock"))?;
+    handle
+        .try_lock()
+        .map_err(|_| "Another Workshop installation is running")?;
+    Ok((stream, mods, store, handle))
+}
+
+/// Copies a converted package to the game's drive. `old` is the package it replaces.
+fn stage_package(ready: &Path, old: Option<&Path>, active: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst.join("addon"))?;
+    for dir in ["", "addon"] {
+        for f in fs::read_dir(ready.join(dir))? {
+            let path = f?.path();
+            if !path.is_file() {
+                continue;
+            }
+            plain(&path)?;
+            let file = path.file_name().unwrap();
+            if active.join(dir).join(file).to_string_lossy().len() > 250 {
+                return Err("VISE path too long".into());
+            }
+            fs::copy(&path, dst.join(dir).join(file))?;
+        }
+    }
+    if let Some(old) = old.filter(|_| wheels::CUSTOM_WHEELS) {
+        preserve_wheel_selection(old, dst)?;
+    }
+    Ok(())
+}
+
 pub fn change(
     root: &Path,
     library: &Path,
@@ -925,18 +1124,9 @@ pub fn change(
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
     lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
+    force: bool,
 ) -> Result<()> {
-    let base = name
-        .strip_suffix("_gta5")
-        .ok_or("Expected imported model name")?;
-    if base.is_empty()
-        || base.len() > 128
-        || !base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-    {
-        return Err("Invalid vehicle name".into());
-    }
+    let base = imported_base(name)?;
     let src = library.join(base);
     let app = library.parent().ok_or("Invalid library")?;
     if action == "tuning" {
@@ -957,9 +1147,18 @@ pub fn change(
                 }
             });
         }
+        if force {
+            let active = root.join(name);
+            if active.try_exists()? {
+                reuse_package(&active, &src, base, true)?;
+            }
+            if !has_source(&src, base) {
+                return Err(REIMPORT.into());
+            }
+        }
         dir(&cache)?;
         let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some() || lights_edit.is_some();
-        prepare(vi, &src, name, &cache, layouts, changed, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
+        prepare(vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -1000,7 +1199,7 @@ pub fn change(
         && !root
             .parent()
             .and_then(Path::parent)
-            .is_some_and(|p| p.join(".workshop/vehicles").join(name).exists())
+            .is_some_and(|p| p.join(PARKED).join(name).exists())
     {
         plain(library)?;
         plain(&src)?;
@@ -1015,31 +1214,9 @@ pub fn change(
         }
         return publish(&moves);
     }
-    let stream = root.parent().ok_or("Missing stream folder")?;
-    let mods = stream.parent().ok_or("Missing mods folder")?;
-    if root.file_name().unwrap() != "vehicles"
-        || stream.file_name().unwrap() != "stream"
-        || mods.file_name().unwrap() != "mods"
-    {
-        return Err("Choose the VISE mods/stream/vehicles directory".into());
-    }
-    plain(mods)?;
-    plain(stream)?;
-    plain(root)?;
-    let store = mods.join(".workshop");
-    dir(&store)?;
+    let (stream, mods, store, _lock) = lock_mods(root)?;
     let parked = store.join("vehicles");
     dir(&parked)?;
-    let lock = store.join("updating.lock");
-    let handle = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock)?;
-    handle
-        .try_lock()
-        .map_err(|_| "Another Workshop installation is running")?;
     let active = root.join(name);
     let saved = parked.join(name);
     let generated = stream.join("rvr_generated");
@@ -1091,7 +1268,7 @@ pub fn change(
             saved
         } else {
             if !has_source(&src, base) {
-                return Err("Re-import the original vehicle archive before rebuilding.".into());
+                return Err(REIMPORT.into());
             }
             if replacing {
                 verified(old, name, layouts)?;
@@ -1099,7 +1276,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, &cache, layouts, rebuild, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
+            let ready = prepare(vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -1122,24 +1299,7 @@ pub fn change(
                 stage_lights(&src, trash.path(), lights, &mut moves)?;
             }
             let dst = stage.join("vehicle");
-            fs::create_dir_all(dst.join("addon"))?;
-            for dir in ["", "addon"] {
-                for f in fs::read_dir(ready.join(dir))? {
-                    let path = f?.path();
-                    if !path.is_file() {
-                        continue;
-                    }
-                    plain(&path)?;
-                    let file = path.file_name().unwrap();
-                    if active.join(dir).join(file).to_string_lossy().len() > 250 {
-                        return Err("VISE path too long".into());
-                    }
-                    fs::copy(&path, dst.join(dir).join(file))?;
-                }
-            }
-            if wheels::CUSTOM_WHEELS && replacing {
-                preserve_wheel_selection(old, &dst)?;
-            }
+            stage_package(&ready, replacing.then_some(old.as_path()), &active, &dst)?;
             dst
         };
         models.insert(name.into(), verified(&incoming, name, layouts)?);
@@ -1162,6 +1322,256 @@ pub fn change(
         println!("workshop:The rims menu was not updated: {e}");
     }
     Ok(())
+}
+
+#[derive(Default, Debug, serde::Serialize)]
+pub struct Batch {
+    installed: Vec<String>,
+    failed: Vec<(String, String)>,
+    /// Why the remaining vehicles were not tried.
+    stopped: Option<String>,
+}
+
+enum Problem {
+    /// No vehicle can be installed until this is fixed.
+    Fleet(String),
+    /// At least one of the vehicles in this attempt caused it, or they don't all fit on the drive.
+    Vehicles(String),
+}
+
+/// Installs all the vehicles in one attempt. If that fails, tries smaller groups
+/// so that one bad vehicle doesn't keep the others out. An attempt returns the
+/// vehicles it left out, and must change nothing when it fails.
+fn install_groups(
+    names: &[String],
+    attempt: &mut dyn FnMut(&[String]) -> std::result::Result<Vec<(String, String)>, Problem>,
+) -> Batch {
+    let mut batch = Batch::default();
+    let mut fleet_checked = false;
+    let mut groups = vec![names];
+    while let Some(group) = groups.pop() {
+        match attempt(group) {
+            Ok(failed) => {
+                let left_out = |name: &String| failed.iter().any(|(n, _)| n == name);
+                batch.installed.extend(group.iter().filter(|n| !left_out(n)).cloned());
+                batch.failed.extend(failed);
+            }
+            Err(Problem::Vehicles(e)) if group.len() == 1 => batch.failed.push((group[0].clone(), e)),
+            Err(Problem::Vehicles(_)) => {
+                // Registering the fleet as it is shows whether the new packages are to blame.
+                if !fleet_checked {
+                    fleet_checked = true;
+                    if let Err(Problem::Fleet(e) | Problem::Vehicles(e)) = attempt(&[]) {
+                        batch.stopped = Some(e);
+                        break;
+                    }
+                }
+                let (first, second) = group.split_at(group.len() / 2);
+                groups.extend([second, first]);
+            }
+            Err(Problem::Fleet(e)) => {
+                batch.stopped = Some(e);
+                break;
+            }
+        }
+    }
+    batch
+}
+
+fn disk_full(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull)
+}
+
+/// Detect edits between the worker's integrity checks and the locked batch.
+/// The desktop holds this fingerprint separately from the staged package.
+fn package_state(path: &Path, destination: &Path) -> Result<String> {
+    let mut files = BTreeMap::new();
+    for sub in ["", "addon"] {
+        let folder = path.join(sub);
+        plain(&folder)?;
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| "Invalid package filename")?;
+            let file = entry.path();
+            plain(&file)?;
+            let meta = entry.metadata()?;
+            if sub.is_empty() && name == "addon" && meta.is_dir() {
+                continue;
+            }
+            if !meta.is_file() {
+                return Err("Unexpected directory in vehicle package".into());
+            }
+            if destination.join(sub).join(&name).to_string_lossy().len() > 250 {
+                return Err("VISE path too long".into());
+            }
+            let modified = meta.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+            files.insert(format!("{sub}/{name}"), (meta.len(), modified));
+        }
+    }
+    Ok(digest(&serde_json::to_vec(&files)?))
+}
+
+/// Each worker has its own fresh directory on the installation volume. The
+/// normal preparation code writes and verifies the package there exactly once.
+pub fn reconvert(
+    root: &Path,
+    library: &Path,
+    name: &str,
+    vi: &Path,
+    layouts: &BTreeMap<String, Layout>,
+    folder: &str,
+) -> Result<String> {
+    let base = imported_base(name)?;
+    let store = rebuild::store(root)?;
+    let work = rebuild::folder(&store, folder)?;
+    plain(&work)?;
+    if fs::read_dir(&work)?.next().is_some() {
+        return Err("Rebuild folder already in use".into());
+    }
+    let src = library.join(base);
+    plain(library)?;
+    let active = root.join(name);
+    reuse_package(&active, &src, base, true)?;
+    if !has_source(&src, base) {
+        return Err(REIMPORT.into());
+    }
+    let incoming = prepare(vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None, None)?;
+    verify_rebuilt(&active, &incoming, name, layouts)
+}
+
+fn rebuild_state(active: &Path, incoming: &Path) -> Result<String> {
+    let state = format!("{}{}", package_state(active, active)?, package_state(incoming, active)?);
+    Ok(digest(state.as_bytes()))
+}
+
+fn verify_rebuilt(active: &Path, incoming: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<String> {
+    println!("workshop:Verifying rebuilt vehicle");
+    if wheels::CUSTOM_WHEELS {
+        preserve_wheel_selection(active, incoming)?;
+    }
+    let before = rebuild_state(active, incoming)?;
+    verified(active, name, layouts)?;
+    verified(incoming, name, layouts)?;
+    if !current_rider(incoming) {
+        return Err("Outdated motorcycle package. Rebuild this vehicle.".into());
+    }
+    if rebuild_state(active, incoming)? != before {
+        return Err("Vehicle files changed during verification".into());
+    }
+    Ok(before)
+}
+
+/// Register the fleet once. Failed groups can retry the very same folders
+/// because only publication moves them, and unsuccessful moves are undone.
+pub fn rebuild_batch(
+    root: &Path,
+    library: &Path,
+    vehicles: &[rebuild::Rebuilt],
+    vi: &Path,
+    layouts: &BTreeMap<String, Layout>,
+) -> Result<Batch> {
+    let mut by_name = HashMap::new();
+    let mut folders = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for item in vehicles {
+        imported_base(&item.name)?;
+        if !seen.insert(item.name.to_ascii_lowercase()) || !folders.insert(item.folder.to_ascii_lowercase()) {
+            return Err("Duplicate vehicle or folder in rebuild batch".into());
+        }
+        names.push(item.name.clone());
+        by_name.insert(&item.name, item);
+    }
+    plain(library)?;
+    let (stream, mods, store, _lock) = lock_mods(root)?;
+    let generated = stream.join("rvr_generated");
+    let catalog = mods.join("platform/data").join(CATALOG);
+    Ok(install_groups(&names, &mut |group| {
+        let fleet = |e: Box<dyn std::error::Error>| Problem::Fleet(e.to_string());
+        let vehicles = |e: Box<dyn std::error::Error>| Problem::Vehicles(e.to_string());
+        let before = snapshot(root, &generated, &catalog, layouts).map_err(fleet)?;
+        vehicle_limit::check_install(mods, before.0.len(), 0).map_err(|e| fleet(e.into()))?;
+        let tmp = tempfile::tempdir_in(&store).map_err(|e| fleet(e.into()))?;
+        let mut models = before.0.clone();
+        let mut dirs: BTreeMap<_, _> = models.keys().map(|n| (n.clone(), root.join(n))).collect();
+        let mut moves = vec![];
+        let mut failed = vec![];
+        for (i, name) in group.iter().enumerate() {
+            println!("workshop:Checking vehicle {} of {}", i + 1, group.len());
+            let stage = tmp.path().join(i.to_string());
+            match stage_rebuilt(root, library, &store, by_name[name], &stage, layouts, &before.0) {
+                Ok((template, incoming, steps)) => {
+                    models.insert(name.clone(), template);
+                    dirs.insert(name.clone(), incoming);
+                    moves.extend(steps);
+                }
+                Err(e) if disk_full(&*e) => return Err(vehicles(e)),
+                Err(e) => failed.push((name.clone(), e.to_string())),
+            }
+        }
+        if !group.is_empty() && failed.len() == group.len() {
+            return Ok(failed);
+        }
+        let changed = |name: &str| group.iter().any(|n| n == name) && !failed.iter().any(|(n, _)| n == name);
+        let special = if changed(time_machine::MODEL) { time_machine::MODEL } else { "" };
+        let shared = stream.join(rims::FOLDER);
+        let shared = shared.is_dir().then_some(shared.as_path());
+        commit(vi, root, tmp.path(), layouts, &before, &models, &dirs, special, shared, moves).map_err(vehicles)?;
+        if let Err(e) = rims::write_menu(stream, library, &models) {
+            println!("workshop:The rims menu was not updated: {e}");
+        }
+        Ok(failed)
+    }))
+}
+
+type Staged = (String, PathBuf, Vec<(PathBuf, PathBuf)>);
+
+fn stage_rebuilt(
+    root: &Path,
+    library: &Path,
+    store: &Path,
+    item: &rebuild::Rebuilt,
+    stage: &Path,
+    layouts: &BTreeMap<String, Layout>,
+    installed: &Fleet,
+) -> Result<Staged> {
+    let name = item.name.as_str();
+    let base = imported_base(name)?;
+    let src = library.join(base);
+    let active = root.join(name);
+    if !installed.contains_key(name) {
+        return Err("Vehicle state changed. Refresh Workshop.".into());
+    }
+    if store.join("vehicles").join(name).try_exists()? {
+        return Err("Vehicle is both installed and parked".into());
+    }
+    reuse_package(&active, &src, base, true)?;
+    if !has_source(&src, base) {
+        return Err(REIMPORT.into());
+    }
+    plain(&src)?;
+    let work = rebuild::folder(store, &item.folder)?;
+    plain(&work)?;
+    let incoming = work.join("vehicle");
+    if rebuild_state(&active, &incoming)? != item.checked {
+        return Err("Vehicle files changed after verification. Rebuild this vehicle.".into());
+    }
+    if fs::read_to_string(incoming.join("rvr-source.txt"))? != stamp(&src)? {
+        return Err("Source changed during conversion".into());
+    }
+    if !current_rider(&incoming) {
+        return Err("Outdated motorcycle package. Rebuild this vehicle.".into());
+    }
+    let template = template(&incoming, name, layouts)?;
+    fs::create_dir(stage)?;
+    let mut moves = vec![(active.clone(), stage.join("previous-vehicle"))];
+    if !wheels::CUSTOM_WHEELS {
+        stage_donor_wheels(&incoming, name, stage, &mut moves)?;
+    }
+    stage_install_time(&incoming, Some(&active), stage, &mut moves)?;
+    moves.push((incoming.clone(), active));
+    Ok((template, incoming, moves))
 }
 
 /// Registers the vehicles and rims again and publishes that together with the moves of a change.
@@ -1244,6 +1654,315 @@ pub(super) fn commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn groups(names: &[&str], attempt: &mut dyn FnMut(&[String]) -> std::result::Result<Vec<(String, String)>, Problem>) -> Batch {
+        install_groups(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>(), attempt)
+    }
+
+    #[test]
+    fn a_good_batch_registers_once() {
+        let mut calls = 0;
+        let batch = groups(&["a", "b", "c"], &mut |_| {
+            calls += 1;
+            Ok(vec![("b".into(), "changed".into())])
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(batch.installed, ["a", "c"]);
+        assert_eq!(batch.failed, [("b".to_string(), "changed".to_string())]);
+        assert!(batch.stopped.is_none());
+    }
+
+    #[test]
+    fn a_bad_vehicle_does_not_keep_the_others_out() {
+        let names: Vec<_> = (0..100).map(|i| format!("car{i}")).collect();
+        let mut calls = 0;
+        let mut live = vec![];
+        let batch = install_groups(&names, &mut |group| {
+            calls += 1;
+            if group.iter().any(|n| n == "car37") {
+                return Err(Problem::Vehicles("bad".into()));
+            }
+            live.extend(group.iter().cloned());
+            Ok(vec![])
+        });
+        assert_eq!(batch.failed, [("car37".to_string(), "bad".to_string())]);
+        assert_eq!(batch.installed, live);
+        assert_eq!(live.len(), 99);
+        assert!(calls < 20, "{calls}");
+    }
+
+    #[test]
+    fn a_problem_with_the_fleet_stops_the_batch() {
+        let mut calls = 0;
+        let batch = groups(&["a", "b", "c", "d"], &mut |_| {
+            calls += 1;
+            Err(Problem::Vehicles("fleet".into()))
+        });
+        assert_eq!((calls, batch.stopped.as_deref()), (2, Some("fleet")));
+        assert!(batch.installed.is_empty() && batch.failed.is_empty());
+
+        let mut calls = 0;
+        let batch = groups(&["a", "b", "c", "d"], &mut |group| {
+            calls += 1;
+            match group.len() {
+                4 => Err(Problem::Vehicles("too many".into())),
+                0 => Ok(vec![]),
+                _ if group[0] == "a" => Ok(vec![]),
+                _ => Err(Problem::Fleet("locked".into())),
+            }
+        });
+        assert_eq!(calls, 4);
+        assert_eq!(batch.installed, ["a", "b"]);
+        assert_eq!(batch.stopped.as_deref(), Some("locked"));
+    }
+
+    /// A package that passes the checks. The resources only have to match their hashes.
+    fn write_package(path: &Path, name: &str, body: &str, source: &str) -> Result<()> {
+        let layouts = layouts();
+        fs::create_dir_all(path.join("addon"))?;
+        let mut files = String::new();
+        for suffix in [".zft", "_hi.zft", "_mid.zft", "_vehicleinfostr.zmt"] {
+            fs::write(path.join("addon").join(format!("{name}{suffix}")), body)?;
+            files += &format!("{name}{suffix} = {}\n", digest(body.as_bytes()));
+        }
+        fs::write(path.join("rvr-package.ini"), format!(
+            "[package]\nname = {name}\ntitle_build = 1.0.2.1\nconverter = rageconv\ntemplate = banshee\nclass = {}\nworkshop_version = {}\n[files]\n{files}",
+            layouts["banshee"].group, workshop_version()?))?;
+        fs::write(path.join("rvr-source.txt"), source)?;
+        Ok(())
+    }
+
+    #[test]
+    fn shared_bodies_require_exactly_the_declared_physical_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path();
+        let name = "single_gta5";
+        let layouts = layouts();
+        write_package(path, name, "body", "source")?;
+        let ini = path.join("rvr-package.ini");
+        let legacy = fs::read_to_string(&ini)?;
+        let compact = legacy.lines().filter(|l| !l.starts_with("single_gta5.zft")
+            && !l.starts_with("single_gta5_mid.zft")).collect::<Vec<_>>().join("\n")
+            .replace("[files]", "body_lods = [\"hi\",\"hi\",\"hi\"]\n[files]");
+        for file in ["single_gta5.zft", "single_gta5_mid.zft"] {
+            fs::remove_file(path.join("addon").join(file))?;
+        }
+        assert!(verified(path, name, &layouts).is_err());
+        fs::write(&ini, &compact)?;
+        assert_eq!(verified(path, name, &layouts)?, "banshee");
+        let compact = compact.replace(r#"["hi","hi","hi"]"#, r#"["base","base","base"]"#)
+            .replace("single_gta5_hi.zft", "single_gta5.zft");
+        fs::write(&ini, &compact)?;
+        assert!(verified(path, name, &layouts).is_err());
+        fs::rename(path.join("addon/single_gta5_hi.zft"), path.join("addon/single_gta5.zft"))?;
+        assert_eq!(verified(path, name, &layouts)?, "banshee");
+        fs::write(&ini, format!("{compact}\nsingle_gta5_hi.zft = {}\n", digest(b"body")))?;
+        assert!(verified(path, name, &layouts).is_err());
+        fs::write(&ini, &compact)?;
+        fs::write(path.join("addon/single_gta5.zft"), "bad")?;
+        assert!(verified(path, name, &layouts).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remapping_the_three_slots_preserves_vehicle_identity_for_every_donor() -> Result<()> {
+        let map = LodMap::body(r#"body_lods = ["base","base","base"]"#)?;
+        for (name, mut layout) in donors::all() {
+            let original = layout.blocks.clone();
+            layout.body_lods(map)?;
+            let mut changed = 0;
+            for (before, after) in original.iter().zip(&layout.blocks) {
+                if before != after {
+                    assert_eq!(after.2, 24);
+                    assert!(after.3.iter().all(|(_, op)| op == "name"));
+                    changed += 1;
+                }
+            }
+            assert_eq!(changed, 1, "{name}");
+        }
+        Ok(())
+    }
+
+    struct Fixture {
+        temp: tempfile::TempDir,
+        root: PathBuf,
+        library: PathBuf,
+        store: PathBuf,
+    }
+
+    impl Fixture {
+        fn folder(&self, name: &str) -> String {
+            format!("rebuild-{}", imported_base(name).unwrap())
+        }
+
+        fn incoming(&self, name: &str) -> PathBuf {
+            self.store.join(self.folder(name)).join("vehicle")
+        }
+
+        fn checked(&self, name: &str) -> Result<rebuild::Rebuilt> {
+            let checked = verify_rebuilt(&self.root.join(name), &self.incoming(name), name, &layouts())?;
+            Ok(rebuild::Rebuilt { name: name.to_owned(), folder: self.folder(name), checked })
+        }
+    }
+
+    /// Installed vehicles that were converted again but are not replaced yet.
+    fn converted_fleet(names: &[&str]) -> Result<Fixture> {
+        let temp = tempfile::tempdir()?;
+        let stream = temp.path().join("game/mods/stream");
+        let root = stream.join("vehicles");
+        let library = temp.path().join("app/imports");
+        fs::create_dir_all(stream.join("rvr_generated"))?;
+        fs::create_dir_all(&root)?;
+        let store = rebuild::store(&root)?;
+        let fleet = Fixture { temp, root, library, store };
+        let mut templates = Fleet::new();
+        for name in names {
+            let base = imported_base(name)?;
+            let src = fleet.library.join(base);
+            fs::create_dir_all(&src)?;
+            fs::write(src.join(format!("{base}.ytd")), "textures")?;
+            fs::write(src.join(format!("{base}.yft")), "model")?;
+            write_package(&fleet.root.join(name), name, "old", "")?;
+            fs::write(fleet.root.join(name).join(INSTALLED), "12345")?;
+            write_package(&fleet.incoming(name), name, "new", &stamp(&src)?)?;
+            templates.insert(name.to_string(), "banshee".into());
+        }
+        fs::write(stream.join("rvr_generated").join(MASTER), "catalog")?;
+        fs::write(stream.join("rvr_generated").join(REPORT), serde_json::to_vec(&json!({
+            "templates": templates, "addons": templates.keys().collect::<Vec<_>>(), "sha256": digest(b"catalog"),
+        }))?)?;
+        Ok(fleet)
+    }
+
+    fn body(root: &Path, name: &str) -> String {
+        fs::read_to_string(root.join(name).join("addon").join(format!("{name}.zft"))).unwrap()
+    }
+
+    #[test]
+    fn workers_can_share_a_new_prepared_directory() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let prepared = temp.path().join("prepared");
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    dir(&prepared).unwrap();
+                });
+            }
+        });
+        assert!(prepared.is_dir());
+        let file = prepared.join("file");
+        fs::write(&file, "existing")?;
+        assert!(dir(&file).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_rebuild_requires_current_motorcycle_bounds() -> Result<()> {
+        let name = "bike_gta5";
+        let fleet = converted_fleet(&[name])?;
+        let layouts = layouts();
+        let store = &fleet.store;
+        let manifest = fleet.incoming(name).join("rvr-package.ini");
+        let bike = fs::read_to_string(&manifest)?
+            .replace("template = banshee", "template = sfb1000")
+            .replace(&format!("class = {}", layouts["banshee"].group), "class = motorbikes");
+        let installed = Fleet::from([(name.to_string(), "banshee".into())]);
+        let stage = || stage_rebuilt(&fleet.root, &fleet.library, store, &fleet.checked(name)?,
+            &store.join("stage"), &layouts, &installed);
+        fs::write(&manifest, &bike)?;
+        assert!(stage().unwrap_err().to_string().contains("Outdated motorcycle"));
+        fs::write(&manifest, bike.replace("[files]", &format!("{RIDER}\n[files]")))?;
+        assert_eq!(stage()?.0, "sfb1000");
+        assert_eq!(body(&fleet.root, name), "old");
+        Ok(())
+    }
+
+    #[test]
+    fn converted_vehicles_are_staged_and_swapped_together() -> Result<()> {
+        let names = ["one_gta5", "two_gta5"];
+        let fleet = converted_fleet(&names)?;
+        let (root, layouts) = (&fleet.root, layouts());
+        let store = &fleet.store;
+        let installed: Fleet = names.iter().map(|n| (n.to_string(), "banshee".into())).collect();
+        let stage = |name: &str, folder: &str| {
+            stage_rebuilt(root, &fleet.library, store, &fleet.checked(name)?, &store.join(folder), &layouts, &installed)
+        };
+        let mut moves = vec![];
+        for (i, name) in names.iter().enumerate() {
+            let (template, incoming, steps) = stage(name, &i.to_string())?;
+            assert_eq!(template, "banshee");
+            assert_eq!(incoming, fleet.incoming(name));
+            assert!(!fleet.temp.path().join("app/prepared").exists());
+            assert_eq!(body(root, name), "old");
+            moves.extend(steps);
+        }
+        moves.push((store.join("missing"), store.join("target")));
+        assert!(publish(&moves).is_err());
+        assert!(names.iter().all(|n| body(root, n) == "old"));
+        assert!(names.iter().all(|n| fleet.incoming(n).is_dir()));
+        fs::write(fleet.library.join("one/one.yft"), "edited")?;
+        assert_eq!(stage("one_gta5", "2").unwrap_err().to_string(), "Source changed during conversion");
+        fs::write(fleet.library.join("one/one.yft"), "model")?;
+        moves.pop();
+        publish(&moves)?;
+        for name in names {
+            assert_eq!(body(root, name), "new");
+            assert!(!fleet.incoming(name).exists());
+            assert_eq!(fs::read_to_string(root.join(name).join(INSTALLED))?, "12345");
+        }
+        assert!(stage("other_gta5", "3").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_batch_that_cannot_register_leaves_the_vehicles_alone() -> Result<()> {
+        let names = ["one_gta5".to_string(), "two_gta5".to_string()];
+        let fleet = converted_fleet(&["one_gta5", "two_gta5"])?;
+        let missing = fleet.temp.path().join("references");
+        let items = [fleet.checked(&names[0])?, fleet.checked(&names[1])?];
+        let batch = rebuild_batch(&fleet.root, &fleet.library, &items, &missing, &layouts())?;
+        assert!(batch.stopped.is_some());
+        assert!(batch.installed.is_empty() && batch.failed.is_empty());
+        assert!(names.iter().all(|n| body(&fleet.root, n) == "old"));
+        let store = fleet.root.ancestors().nth(2).unwrap().join(".workshop");
+        assert_eq!(fs::read_dir(store)?.count(), 3); // Lock and two retryable packages.
+        assert!(names.iter().all(|n| fleet.incoming(n).is_dir()));
+        let twice = [fleet.checked(&names[0])?, fleet.checked(&names[0])?];
+        assert!(rebuild_batch(&fleet.root, &fleet.library, &twice, &missing, &layouts()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rebuilt_files_must_pass_worker_checks_and_remain_unchanged() -> Result<()> {
+        let name = "check_gta5";
+        let fleet = converted_fleet(&[name])?;
+        let active = fleet.root.join(name);
+        let incoming = fleet.incoming(name);
+        fs::write(active.join("rvr-wheels.txt"), r#"{"use_reference_drawables":true}"#)?;
+        fs::write(incoming.join("rvr-wheels.txt"), "{}")?;
+        let installed = Fleet::from([(name.to_string(), "banshee".into())]);
+        let layouts = layouts();
+        let stage = |item| stage_rebuilt(&fleet.root, &fleet.library, &fleet.store, item,
+            &fleet.store.join("publish"), &layouts, &installed);
+        let mut invalid = fleet.checked(name)?;
+        invalid.folder = "rebuild-../escape".into();
+        assert!(stage(&invalid).is_err());
+        let item = fleet.checked(name)?;
+        assert_eq!(read_json(&incoming.join("rvr-wheels.txt"))?["use_reference_drawables"], true);
+        let addon = incoming.join("addon/check_gta5.zft");
+        fs::write(&addon, "changed after verification")?;
+        assert!(stage(&item).unwrap_err().to_string().contains("changed after verification"));
+        assert!(fleet.checked(name).err().unwrap().to_string().contains("checksum mismatch"));
+        fs::write(&addon, "new")?;
+        let item = fleet.checked(name)?;
+        fs::write(active.join("addon/check_gta5.zft"), "changed installed model")?;
+        assert!(stage(&item).unwrap_err().to_string().contains("changed after verification"));
+        assert!(fleet.checked(name).err().unwrap().to_string().contains("checksum mismatch"));
+        assert!(!fleet.store.join("publish").exists());
+        Ok(())
+    }
+
     #[test]
     fn install_time_survives_rebuild_and_refreshes_on_reinstall() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -1486,6 +2205,11 @@ mod tests {
         fs::write(&ini, format!("[package]\nworkshop_version = {version}\n"))?;
         assert!(reuse_package(old, &src, "demo", false)?);
         assert!(!reuse_package(old, &src, "demo", true)?);
+        let bike = format!("[package]\nworkshop_version = {version}\nclass = motorbikes\n");
+        fs::write(&ini, &bike)?;
+        assert!(!reuse_package(old, &src, "demo", false)?);
+        fs::write(&ini, format!("{bike}{RIDER}\n"))?;
+        assert!(reuse_package(old, &src, "demo", false)?);
         fs::write(src.join("demo_hi.yft"), "changed")?;
         assert!(!reuse_package(old, &src, "demo", false)?);
         fs::write(&ini, "[package]\nworkshop_version = 99.0.0\n")?;

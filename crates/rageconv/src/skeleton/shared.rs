@@ -12,6 +12,8 @@ pub struct SharedRig {
     pub skeleton: Skeleton,
     /// Joint limits of the first file.
     pub limits: Option<Value>,
+    /// Measured once on the finest file, including when a lower LOD omits the rim.
+    pub(crate) steering_rim: Option<crate::convert::driver::Rim>,
 }
 
 /// The place of an own joint in the shared list. A lamp joint of the author can have lost its light in another file.
@@ -55,7 +57,7 @@ mod tests {
     }
 
     fn shared(bones: &[(&str, i64)]) -> SharedRig {
-        SharedRig { skeleton: Skeleton { bones: rig(bones), ..Default::default() }, limits: None }
+        SharedRig { skeleton: Skeleton { bones: rig(bones), ..Default::default() }, limits: None, steering_rim: None }
     }
 
     fn names(rig: &SharedRig) -> Vec<(&str, i64)> {

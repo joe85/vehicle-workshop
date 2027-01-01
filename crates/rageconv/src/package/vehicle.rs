@@ -330,6 +330,7 @@ fn select_from_body(
         "BOAT" => 9,
         _ => return Ok(("banshee".into(), id, Fit { windows: windows(), source_layout, hydraulics, roof, front: front()?, ..Fit::default() })),
     };
+    let bike = (kind == 7).then(|| rageconv::convert::rider::Bike::measure(&input.drawable)).flatten();
     let stock = Doc::stock(fs::read(vi.join(MASTER))?)?;
     let enclosed = row.is_some_and(|r| fixed_roof(r, &names));
     let rear_lamps = names.iter().any(|n| rear_lamp(n));
@@ -451,6 +452,9 @@ fn select_from_body(
                 score += 0.8
             }
         }
+        if let Some(fit) = bike.and_then(|b| b.score(n, &source_layout)) {
+            score = fit;
+        }
         // Keep the proven tie-break. Preferring a separate-roof-free donor
         // selected a configuration that repeatedly trapped during spawn.
         let candidate = (layout_match, score, n == "banshee", n.clone());
@@ -463,6 +467,9 @@ fn select_from_body(
         None if kind == 0 && !tank => "banshee".into(),
         _ => return Err(format!("No compatible {ty} profile").into()),
     };
+    // A later same-type override in the installer would undo a geometry
+    // match when the source is using a borrowed animation layout.
+    let source_layout = if bike.is_some() { String::new() } else { source_layout };
     // Sample the most detailed source once, even when lower levels omit the headliner.
     let cabin = if layouts[&template].group.starts_with("cars_") {
         rageconv::skeleton::derive::cabin_light(&input.drawable, enclosed)
@@ -504,8 +511,8 @@ pub fn identity(vi: &Path, d: &Layout, t: &str, name: &str) -> Result<Vec<u8>> {
         return Err("Wrong stock identity".into());
     }
     set(&mut cpu, d.key, h(name));
-    let doc = Doc::new(cpu, d.root, d.used)?;
-    identity::check(&doc, d, name)?;
+    let mut doc = Doc::new(cpu, d.root, d.used)?;
+    identity::finish(&mut doc, d, vi, t, name)?;
     Ok(doc.data)
 }
 pub(super) fn body_sources(source: &Path, base: &str) -> Result<Vec<String>> {
@@ -550,6 +557,7 @@ pub fn build(
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
+    customized: bool,
     light_overrides: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
 ) -> Result<PathBuf> {
     let base = name
@@ -587,7 +595,7 @@ pub fn build(
         None => Default::default(),
     };
     let movers = if car { windows.movers() } else { vec![] };
-    println!("workshop:Converting all three levels");
+    println!("workshop:Converting vehicle detail levels");
     options.mods = mods::resolve(source, base, selected_mods)?;
     options.popup_pods = pods.filter(|plan| car && !options.mods.iter().any(|m|
         m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&plan.bone))));
@@ -618,6 +626,10 @@ pub fn build(
     options.paint = paint;
     options.recover_physics = car;
     options.driver_seat = steering.and_then(|s| s.fit(&t));
+    if d.group == "motorbikes" {
+        let body = bodies.fragment(primary_body(source, base))?;
+        options.rider = rageconv::convert::rider::Contacts::measure(&body.drawable, &t);
+    }
     if transport::supported(&t) {
         options.aircraft_entries = rageconv::convert::entry::aircraft_entries(source,base)
             .filter(|p| p.pilot_right || p.swap_panels);
@@ -635,14 +647,16 @@ pub fn build(
     let marine = d.group.starts_with("boats_");
     let bike = d.group == "motorbikes";
     let own_wheels = wheels::CUSTOM_WHEELS
-        && wheel_choice == wheels::Wheels::Own
         && !marine
         && !matches!(d.group.as_str(), "flyers" | "military");
     // Only cars get new wheel collision shapes. Other vehicles keep theirs, so their wheel width stays as it is too.
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
+    // Only the conversion tells whether a car has usable wheels, so it also runs while the donor's are selected.
     let assembly = own_wheels
         .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies, bike))
         .flatten();
+    let custom_wheels = assembly.is_some();
+    let assembly = assembly.filter(|_| wheel_choice == wheels::Wheels::Own);
     if let Some(own) = &assembly {
         options.brake_inset = own.brake_inset;
     }
@@ -653,7 +667,7 @@ pub fn build(
             None => rageconv::convert::wheels::TyreFit { widths: None, scale },
         });
     }
-    let mut levels = pipeline::workshop_levels(&options, movers, bodies)
+    let (body_lods, mut levels) = pipeline::workshop_levels(&options, movers, bodies)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
     println!("workshop:Using native {t} registration");
     let folder = tmp.join("vehicle");
@@ -679,10 +693,13 @@ pub fn build(
     let mut flagged = 0;
     let mut roof_channels = Vec::new();
     let mut popup = false;
-    for s in ["", "_hi", "_mid"] {
+    // Prepare the animation channels on the far resource first, even when
+    // all three distances use the high model.
+    let [high, _, far] = body_lods.slots();
+    for s in std::iter::once(far).chain(body_lods.physical().filter(|&s| s != far)) {
         let stem = format!("{name}{s}");
         let level = levels.remove(s).ok_or_else(|| format!("Missing body {stem}"))?;
-        // The game addresses the joints of all three files by number and crashes when a number does not exist.
+        // The game addresses the joints of every body by number and crashes when a number does not exist.
         let mut body = level.cpu;
         let (own, table) = joints(&body)?;
         // Never bind a controller to a missing or authored nonstandard mover.
@@ -692,7 +709,7 @@ pub fn build(
                 *track = None;
             }
         }
-        if car && s.is_empty() {
+        if car && s == far {
             if let Some(src) = &roof {
                 let dict = format!("va_{name}");
                 match src.convert(&dict, &own, &body, table) {
@@ -733,7 +750,7 @@ pub fn build(
             if !["headlight_l", "headlight_r"].iter().all(|k| own.iter().any(|j| j.0 == *k && j.2 == pivot)) {
                 return Err(format!("Detached pop-up headlights in {stem}").into());
             }
-            if s.is_empty() {
+            if s == far {
                 println!("workshop:Converted {angle:.2} degree pop-up headlights on the rear-left door for {name}");
             }
         }
@@ -770,7 +787,7 @@ pub fn build(
         if !report["glowing_lamps"].is_null() {
             lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
         }
-        if s == "_hi" {
+        if s == high {
             right_hand_drive = report["right_hand_drive"] == true;
             lamps.positions = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
             if options.cabin_light.is_none() {
@@ -812,7 +829,7 @@ pub fn build(
         println!("workshop:Review collision for {} bones in rvr-collision.json", review.len());
     }
     if flagged > 0 {
-        println!("workshop:Review {flagged} material bindings across three levels in rvr-materials.json");
+        println!("workshop:Review {flagged} material bindings in rvr-materials.json");
     }
     if t == "maverick"
         && sockets[0].is_object()
@@ -841,6 +858,12 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if body_lods != LodMap::DISTINCT {
+        ini += &format!("body_lods = {}\n", serde_json::to_string(&body_lods)?);
+    }
+    if d.group == "motorbikes" {
+        ini += &format!("{}\n", install::RIDER);
+    }
     if car && windows.0.iter().any(Option::is_some) {
         ini += &format!("window_tracks = {}\n", serde_json::to_string(&windows)?);
     }
@@ -862,6 +885,7 @@ pub fn build(
         ini += &format!("source_layout = {source_layout}\n");
     }
     if settings.donor.is_some() { ini.push_str("manual_car = true\n"); }
+    ini += &format!("customized = {customized}\ncustom_wheels = {custom_wheels}\n");
     if right_hand_drive && car {
         ini.push_str("front_entries = right_left\n");
     }
@@ -905,14 +929,21 @@ pub fn build(
     }
     Ok(folder)
 }
-pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
+/// The Lazer's own weapon parts, which converted helicopters fire.
+const LAZER_GUN: u32 = 0x4608d68e; // lazer_gun_turret
+pub(super) const LAZER_MISSILES: u32 = 0x65c972f0; // lazer_missiles
+const VALKYRIE_GUN: u32 = 0xfad8802a; // valkyrie_front_gun_turret
+
+/// The stock weapon parts that registration adds to this body, after checking its sockets.
+pub(super) fn armament(folder: &Path, name: &str, t: &str) -> Result<Option<[u32; 2]>> {
     let pilot = folder.join("rvr-pilot.txt");
     let tank = t == "rhino";
     if !tank && !(t == "maverick" && pilot.is_file()) {
-        return Ok(false);
+        return Ok(None);
     }
     let turret = !tank && read_json(&pilot)?.get("turret_1barrel").is_some();
-    for s in ["", "_mid", "_hi"] {
+    let lods = LodMap::body(&fs::read_to_string(folder.join("rvr-package.ini"))?)?;
+    for s in lods.physical() {
         let data = fs::read(folder.join(format!("addon/{name}{s}.zft")))?;
         let b = native(&data[16..])?;
         let valid = |k: &str, parent: &str| {
@@ -932,7 +963,7 @@ pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
             .iter()
             .all(|(k, p)| valid(k, p))
             {
-                return Ok(false);
+                return Ok(None);
             }
         } else if ![
             "seat_dside_f",
@@ -952,10 +983,15 @@ pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
             return Err("Incompatible pilot sockets".into());
         }
     }
-    let features = if tank {
+    Ok(Some(if tank {
         [0x07b78e78, 0x077579bc]
     } else {
-        [if turret { 0xfad8802a } else { 0x4608d68e }, 0x65c972f0]
+        [if turret { VALKYRIE_GUN } else { LAZER_GUN }, LAZER_MISSILES]
+    }))
+}
+pub fn weapon(d: &mut Doc, folder: &Path, name: &str, t: &str) -> Result<bool> {
+    let Some(features) = armament(folder, name, t)? else {
+        return Ok(false);
     };
     let component = d
         .rows(0x77f2b89e, 48)

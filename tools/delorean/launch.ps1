@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 $work=(Resolve-Path "$PSScriptRoot\..\..\work\bttf-check").Path
 $root=Join-Path $work 'runner'
 if(Get-Process -Name vodka -ErrorAction SilentlyContinue){throw 'Close the current VODKA session first.'}
-if(!(Test-Path "$root\mods\stream\vehicles\dmc12_gta5\addon\dmc12_gta5_hi.zft")){throw 'Missing private DMC-12 conversion.'}
+if(!(Test-Path "$root\mods\stream\vehicles\dmc12_gta5\addon\dmc12_gta5.zft")){throw 'Missing private DMC-12 conversion.'}
 if(!(Test-Path "$root\plugins\dmc-fold.asi")){throw 'Missing private wheel plugin.'}
 Copy-Item "$PSScriptRoot\dmc.luau","$PSScriptRoot\spawn.luau","$PSScriptRoot\flight_audio.luau","$PSScriptRoot\dmc_fx.luau","$PSScriptRoot\test_protection.luau" "$root\scripts\" -Force
 Copy-Item "$PSScriptRoot\cabin.luau" "$root\scripts\" -Force

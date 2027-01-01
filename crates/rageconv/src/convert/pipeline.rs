@@ -1,17 +1,26 @@
 //! Port of rageconv/convert/pipeline.py: end-to-end GTA V -> GTA VI vehicle conversion and the `convert` CLI.
 use super::bodies::{Body, BodySources};
-use crate::gta6::{synth::Synthesis, writer::Built};
+use crate::gta6::{from_v::{own_rig, PrepareOptions}, synth::Synthesis, writer::Built};
 use crate::ir::{ConversionReport, Fragment};
+use crate::lod::LodMap;
 use crate::skeleton::shared::SharedRig;
 use crate::validate::{registry::Registry, structural::{self, ValidationReport}};
 use crate::value::{Dict, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 pub const LEVEL_SUFFIXES: [&str; 3] = ["_hi", "_mid", "_lo"];
 pub const LEVEL_ORDER: [&str; 3] = ["_hi", "_mid", ""];
 const LOD_LABEL: [&str; 4] = ["high", "med", "low", "vlow"];
 pub const MID_FROM_HI: &str = "temporary: _mid built from converted _hi geometry";
+
+pub(super) fn blend_middle(high: &LevelSpec, mid: &LevelSpec, options: &ConvertOptions) -> bool {
+    let test_near = option_env!("RAGECONV_TEST_NEAR_HI") == Some("1");
+    mid.level == "_mid" && options.plate.is_none() && high.source != mid.source
+        && level_suffix(&mid.source).is_empty()
+        && matches!(mid.lods.as_slice(), [a, b] if a == b || test_near)
+}
 
 /// Body level of a source file from its base name: 'x_hi.yft' -> '_hi', 'x.yft' -> ''.
 pub fn level_suffix(path: &str) -> String {
@@ -396,6 +405,7 @@ pub fn py_str(v: &Value) -> String {
 /// Parsed `convert` arguments (rageconv/cli.py `convert` subcommand).
 #[derive(Clone, Debug, Default)]
 pub struct ConvertArgs {
+    pub rider: Option<super::rider::Contacts>,
     pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
@@ -652,6 +662,7 @@ impl LevelOutput for Built {
 /// Options of `convert` (Python keyword arguments).
 #[derive(Clone, Debug)]
 pub struct ConvertOptions {
+    pub rider: Option<super::rider::Contacts>,
     pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
@@ -672,6 +683,8 @@ pub struct ConvertOptions {
     pub window_movers: Vec<crate::gta6::window_collision::WindowMover>,
     /// Joints of all detail files of the car.
     pub shared_rig: Option<SharedRig>,
+    /// Textures of the car, if several levels use them.
+    pub shared_textures: Option<crate::textures::embedded::SharedTextures>,
     pub validate: bool,
     pub order: String,
     pub name: Option<String>,
@@ -698,6 +711,7 @@ impl Default for ConvertOptions {
     fn default() -> Self {
         ConvertOptions {
             driver_seat: None,
+            rider: None,
             paint: Default::default(),
             light_overrides: None,
             group_draw_buckets: false,
@@ -706,6 +720,7 @@ impl Default for ConvertOptions {
             no_panel_bounds: false,
             window_movers: vec![],
             shared_rig: None,
+            shared_textures: None,
             cabin_light: None,
             tyres: None,
             brake_inset: [0.; 2],
@@ -843,8 +858,8 @@ fn fit_sockets(g5: &mut Body, yft: &str, o: &ConvertOptions) -> Result<Sockets, 
 }
 
 /// The options that decide the joints of a body.
-fn rig_options(yft: &str, o: &ConvertOptions) -> crate::gta6::from_v::PrepareOptions {
-    crate::gta6::from_v::PrepareOptions {
+fn rig_options(yft: &str, o: &ConvertOptions) -> PrepareOptions {
+    PrepareOptions {
         plate_mounts: o.plate_mounts.clone(),
         recover_physics: o.recover_physics,
         window_movers: o.window_movers.clone(),
@@ -893,26 +908,92 @@ pub fn supports_plate(sources: &[String]) -> Result<bool, String> {
     Ok(false)
 }
 
+/// Adds the joints of the next file. `search` makes them again with the best places for the plate lamps, which only
+/// matters if none of the files before has both lamps.
+fn add_rig(
+    shared: &mut Option<SharedRig>, mut own: SharedRig, search: impl FnOnce() -> Result<SharedRig, String>,
+) -> Result<(), String> {
+    let Some(rig) = shared else {
+        *shared = Some(own);
+        return Ok(());
+    };
+    if crate::skeleton::plate_lamp::unplaced(&rig.skeleton.bones, &own.skeleton.bones) {
+        own = search()?;
+    }
+    rig.add(&own.skeleton.bones).map(drop)
+}
+
+#[test]
+fn plate_lamps_come_from_the_first_file_that_has_both() {
+    use crate::skeleton::derive::{derive_for_file, plate_tests::{bone, car, quad, rear_plate}, worlds_any};
+    let file = |lamp: Option<[f32; 3]>, search: bool| {
+        let mut bones = vec![bone("chassis", -1, [0.; 3]), bone("boot", 0, [0., -1.8, 0.7])];
+        bones.extend(lamp.map(|[x, y, z]| bone("platelight", 1, [x, y + 1.8, z - 0.7])));
+        let trim = quad(1, 0, [[-1., -2.36, 0.475], [1., -2.36, 0.475], [1., -2.36, 0.9], [-1., -2.36, 0.9]]);
+        let d = car(vec![rear_plate(1), trim], bones);
+        let (skeleton, _) = derive_for_file(
+            d.skeleton.as_ref().unwrap(), "native", Some(&d), None, None, None, search).unwrap();
+        SharedRig { skeleton, limits: None, steering_rim: None }
+    };
+    let lamps = |rig: &SharedRig| -> Vec<(String, [f64; 3])> {
+        let worlds = worlds_any(&rig.skeleton.bones).unwrap();
+        let mut found: Vec<_> = rig.skeleton.bones.iter().zip(worlds)
+            .filter(|(b, _)| b.name.starts_with("platelight"))
+            .map(|(b, w)| (b.name.clone(), [0, 1, 2].map(|k| (w[k][3] * 1e4).round()))).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let at_plate = Some([0., -2.31, 0.46]);
+    let best = lamps(&file(at_plate, true));
+    assert_eq!(best.len(), 2);
+    // Without the search the lamps are only placeholders.
+    assert_ne!(lamps(&file(at_plate, false)), best);
+
+    let join = |first: Option<[f32; 3]>| {
+        let mut searches = 0;
+        let mut rig = Some(file(first, true));
+        // The third file must not search again.
+        for _ in 0..2 {
+            add_rig(&mut rig, file(at_plate, false), || { searches += 1; Ok(file(at_plate, true)) }).unwrap();
+        }
+        (searches, lamps(&rig.unwrap()))
+    };
+    assert_eq!(join(at_plate), (0, best.clone()));
+    assert_eq!(join(None), (1, best.clone()));
+    // A lamp away from the plate has no twin. Only the twin comes from the next file.
+    let (searches, got) = join(Some([0., -2.6, 0.46]));
+    assert_eq!((searches, got.len(), &got[1]), (1, 2, &best[1]));
+}
+
 /// The joints of all detail files together. The finest file comes first and decides where they are.
 /// Picked parts have to be on the body here, because they can add joints.
 fn share_rig(
     sources: &[&str], bodies: &BodySources, o: &ConvertOptions, plan: &[LevelSpec],
 ) -> Result<(SharedRig, super::plates::Mounts), String> {
-    let mut faces = vec![];
-    let mut shared: Option<SharedRig> = None;
-    for yft in sources {
+    let prepare = |i: usize, yft: &str| -> Result<(Body, SharedRig), String> {
         let body = bodies.get(Path::new(yft))?.clone();
         let mut g5 = prepare_body(body, yft, o, &mut ConversionReport::default())?;
         fit_sockets(&mut g5, yft, o)?;
-        let own = crate::gta6::from_v::own_rig(&g5.fragment, &rig_options(yft, o))?;
+        // The first file usually places the plate lamps for all of them.
+        let options = PrepareOptions { skip_plate_search: i > 0, ..rig_options(yft, o) };
+        let own = own_rig(&g5.fragment, &options)?;
+        Ok((g5, own))
+    };
+    let prepared: Vec<_> = std::thread::scope(|scope| {
+        let prepare = &prepare;
+        let threads: Vec<_> = sources.iter().enumerate()
+            .map(|(i, &yft)| scope.spawn(move || prepare(i, yft))).collect();
+        threads.into_iter()
+            .map(|t| t.join().unwrap_or_else(|_| Err("Joint preparation thread panicked".into())))
+            .collect()
+    });
+    let mut faces = vec![];
+    let mut shared: Option<SharedRig> = None;
+    for (&yft, prepared) in sources.iter().zip(prepared) {
+        let (mut g5, own) = prepared?;
+        add_rig(&mut shared, own, || own_rig(&g5.fragment, &rig_options(yft, o)))?;
         if o.plate.is_some() {
             faces.extend(plate_faces(&mut g5.fragment.drawable, yft, plan)?);
-        }
-        match &mut shared {
-            Some(rig) => {
-                rig.add(&own.skeleton.bones)?;
-            }
-            None => shared = Some(own),
         }
     }
     let mut rig = shared.ok_or("no GTA V body sources")?;
@@ -927,14 +1008,19 @@ fn share_rig(
 
 /// Convert one GTA V body file into one GTA VI detail-level resource (`convert`).
 pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<ConversionResult, String> {
-    convert_level(yft, Body::read(Path::new(yft))?, ytds, o, &mut BodyLevels::default())
+    convert_level(yft, Body::read(Path::new(yft))?, ytds, o, &mut BodyLevels::default(), None)
 }
+
+/// The converted body of the finest level and its textures.
+type HighBody = (Fragment, Vec<crate::ir::Texture>);
 
 #[derive(Default)]
 struct BodyLevels {
     rig: Option<crate::skeleton::translate::TranslatedSkeleton>,
     near: Option<(String, usize)>,
-    high: Option<(Fragment, Vec<crate::ir::Texture>)>,
+    /// How the _hi level hands its body to the _mid level, which is converted at the same time.
+    send_high: Option<Sender<HighBody>>,
+    high: Option<Receiver<HighBody>>,
 }
 
 // The near _mid slot can be visible right up to the door. When both
@@ -1059,7 +1145,7 @@ mod near_slot_tests {
         let high = body(6, &[15.]);
         let tex = |dxgi: i64| Texture {
             key64: Some(1), name: Some("lamp".into()), width: 4, height: 4,
-            mips: vec![vec![7; 16]], dxgi_format: dxgi, ..Default::default()
+            mips: vec![vec![7; 16]].into(), dxgi_format: dxgi, ..Default::default()
         };
         let mut textures = vec![tex(87)];
         assert!(fill_near_slot(&mut mid, &mut textures, high, vec![tex(91)]));
@@ -1068,7 +1154,7 @@ mod near_slot_tests {
 
 fn convert_level<R: LevelOutput>(
     yft: &str, body: Body, ytds: &[String], o: &ConvertOptions,
-    levels: &mut BodyLevels,
+    levels: &mut BodyLevels, resource_suffix: Option<&str>,
 ) -> Result<ConversionResult<R>, String> {
     use std::time::Instant;
     if o.textures != "pack" && o.textures != "embedded" {
@@ -1092,6 +1178,7 @@ fn convert_level<R: LevelOutput>(
     let mut report = ConversionReport::default();
     let mut t_: Vec<(String, f64)> = vec![];
     let suffix = o.level.clone().unwrap_or_else(|| level_suffix(yft));
+    let resource_suffix = resource_suffix.unwrap_or(&suffix);
     if let Some(a) = &o.approximation {
         report.add("approximation", "levels", a.clone());
     }
@@ -1101,7 +1188,10 @@ fn convert_level<R: LevelOutput>(
     let extra_shader_records = crate::convert::shell::attach_shells(
         &mut g5.fragment, &o.shells, Path::new(yft), &mut report);
     let t = Instant::now();
-    let mut texs = crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?;
+    let mut texs = match &o.shared_textures {
+        Some(shared) => shared.take(ytds, o.name.as_deref(), &mut report)?,
+        None => crate::textures::embedded::prepare_textures(ytds, o.name.as_deref(), Some(&mut report))?,
+    };
     // Match gallery precedence. A YTD overrides a same-named drawable texture.
     for t in std::mem::take(&mut g5.fragment.drawable.embedded_textures) {
         let Some(name) = t.name.as_deref().filter(|n| !n.is_empty()) else { continue };
@@ -1125,7 +1215,7 @@ fn convert_level<R: LevelOutput>(
         {
             tex.dxgi_format = 72;
             tex.mip_count = 1;
-            tex.mips = vec![vec![0; 8]];
+            tex.mips = vec![vec![0; 8]].into();
         }
     }
     let full_stem = stem_of(yft);
@@ -1206,7 +1296,7 @@ fn convert_level<R: LevelOutput>(
             block[..2].copy_from_slice(&endpoint.to_le_bytes());
             texs.push(crate::ir::Texture {
                 name: Some(name.clone()), width: 4, height: 4, mip_count: 1,
-                dxgi_format: 72, depth: 1, dimension: 2, mips: vec![block],
+                dxgi_format: 72, depth: 1, dimension: 2, mips: vec![block].into(),
                 key64: Some(key), name_hash: Some(hash), extras: Dict::new(),
             });
             keys.push((name.clone(), key));
@@ -1272,9 +1362,10 @@ fn convert_level<R: LevelOutput>(
             report.add("info", "plates", format!("Source LOD {slot}: {} printable patches, {} triangles", selected.len(), expected.last().unwrap()));
         }
     }
-    let mut popts = crate::gta6::from_v::PrepareOptions {
+    let mut popts = PrepareOptions {
         plate: o.plate.clone(),
         motorcycle: bike,
+        rider: o.rider,
         matte_trim: local.matte,
         front_entries: if o.derived_bones == "native" && !boat && !aircraft {
             crate::convert::entry::front_entries(folder, &model)
@@ -1326,7 +1417,12 @@ fn convert_level<R: LevelOutput>(
         texs.push(tx);
     }
     if suffix == "_mid" {
-        if let Some((high, high_textures)) = levels.high.take() {
+        // Nothing arrives if the _hi level failed or its body does not fit here.
+        let high = levels.high.take().and_then(|high| high.recv().ok());
+        if high.is_none() {
+            levels.near = None;
+        }
+        if let Some((high, high_textures)) = high {
             let count = texs.len();
             if fill_near_slot(&mut frag, &mut texs, high, high_textures) {
                 for tx in &texs[count..] {
@@ -1374,7 +1470,7 @@ fn convert_level<R: LevelOutput>(
     t_.push(("translate".into(), t.elapsed().as_secs_f64()));
     let mut external: Vec<(String, String)> = vec![];
     if let Some(name) = &o.name {
-        let lvl = format!("{name}{suffix}");
+        let lvl = format!("{name}{resource_suffix}");
         frag.name = Some(lvl.clone());
         frag.drawable.name = Some(format!("{lvl}.#ft"));
         report.add("info", "metadata", format!("resource named {lvl} (add-on model {name})"));
@@ -1409,6 +1505,14 @@ fn convert_level<R: LevelOutput>(
     drop(g5.fragment);
     let material_audit = popts.texture_assets.as_ref().map(|assets| crate::materials::audit::inspect(&frag.drawable, assets));
     drop(popts);
+    if let Some(send) = levels.send_high.take() {
+        // Bikes can display the first middle slot at close range too. Use
+        // their detailed body without enabling car-only physics recovery.
+        if o.recover_physics || bike {
+            // The _mid level has already failed if it does not wait for this. Its own error is the one to report.
+            let _ = send.send((frag.clone(), texs.clone()));
+        }
+    }
 
     let t = Instant::now();
     let mut syn = crate::gta6::synth::synthesize(&frag, &mut report)?;
@@ -1469,7 +1573,7 @@ fn convert_level<R: LevelOutput>(
     stats.set("derived_bones", frag.extras.get("derived_bones").cloned().unwrap_or(Value::None));
     if let Some(name) = &o.name {
         stats.set("model_name", name.as_str());
-        stats.set("resource_name", format!("{name}{suffix}"));
+        stats.set("resource_name", format!("{name}{resource_suffix}"));
         let mut ext = Dict::new();
         for (k, v) in &external {
             ext.set(k.as_str(), v.as_str());
@@ -1490,15 +1594,6 @@ fn convert_level<R: LevelOutput>(
         let reg = crate::validate::registry::load();
         validation = Some(resource.validate(&ks, reg.as_ref())?);
         t_.push(("validate".into(), t.elapsed().as_secs_f64()));
-    }
-    if suffix == "_hi" && levels.near.is_some() {
-        // Bikes can display the first middle slot at close range too. Use
-        // their detailed body without enabling car-only physics recovery.
-        if o.recover_physics || bike {
-            levels.high = Some((frag, texs));
-        } else {
-            levels.near = None;
-        }
     }
     let total: f64 = t_.iter().map(|(_, v)| v).sum();
     t_.push(("total".into(), total));
@@ -1582,43 +1677,52 @@ pub fn convert_levels(
     keep_unmapped_lods: bool,
     base: &ConvertOptions,
 ) -> Result<Vec<(String, ConversionResult, LevelSpec)>, String> {
-    convert_levels_for(sources, ytds, keep_unmapped_lods, base, BodySources::new(sources))
+    let bodies = BodySources::new(sources);
+    let plan = body_plan(sources, keep_unmapped_lods, &bodies)?;
+    convert_levels_for(plan, ytds, base, bodies, LodMap::DISTINCT)
+}
+
+fn body_plan(sources: &[String], keep: bool, bodies: &BodySources) -> Result<Vec<LevelSpec>, String> {
+    plan_levels(sources, keep, &mut |p| Ok(populated_slots(&bodies.fragment(p)?.drawable)))
 }
 
 fn convert_levels_for<R: LevelOutput>(
-    sources: &[String], ytds: &[String], keep_unmapped_lods: bool, base: &ConvertOptions, bodies: BodySources,
+    plan: Vec<LevelSpec>, ytds: &[String], base: &ConvertOptions, bodies: BodySources, mapping: LodMap,
 ) -> Result<Vec<(String, ConversionResult<R>, LevelSpec)>, String> {
     let mut out = vec![];
     // plan_levels emits the highest-detail body first. Scope its joint
     // layout to this vehicle, even when the other levels use different YFTs.
-    let plan = plan_levels(sources, keep_unmapped_lods, &mut |p| {
-        Ok(populated_slots(&bodies.fragment(p)?.drawable))
-    })?;
     let mut files: Vec<&str> = vec![];
     for sp in &plan {
         if !files.contains(&sp.source.as_str()) {
             files.push(&sp.source);
         }
     }
-    // Files that are built from the same source have the same joints.
-    let (shared_rig, plate_mounts) = if files.len() > 1 || base.plate.is_some() {
-        let (rig, mounts) = share_rig(&files, &bodies, base, &plan)?;
+    let shared_textures = crate::textures::embedded::SharedTextures::default();
+    // Multi-file imports derive their joints before adding body shells. Keep
+    // that ordering when only one physical level survives, using its rig once.
+    let (shared_rig, plate_mounts) = if bodies.multiple_sources() || base.plate.is_some() {
+        let (rig, mounts) = std::thread::scope(|scope| {
+            // The joints do not depend on the textures. The levels report what goes wrong here.
+            let textures = scope.spawn(|| {
+                let _ = shared_textures.load(ytds, base.name.as_deref());
+            });
+            let rig = share_rig(&files, &bodies, base, &plan);
+            let _ = textures.join();
+            rig
+        })?;
         (Some(rig), mounts)
     } else { (None, Default::default()) };
     let mut levels = BodyLevels::default();
     let mod_cache = (!base.mods.is_empty()).then(|| std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())));
-    let (high, mid) = (&plan[0], &plan[1]);
-    // Opt-in test: allow a detailed near mesh even when the authored middle
-    // slots differ. Keep the usual rig, texture and triangle-count checks.
-    let test_near = option_env!("RAGECONV_TEST_NEAR_HI") == Some("1");
-    if base.plate.is_none() && high.source != mid.source && level_suffix(&mid.source).is_empty()
-        && matches!(mid.lods.as_slice(), [a, b] if a == b || test_near)
-    {
+    let high = &plan[0];
+    if plan.iter().any(|mid| blend_middle(high, mid, base)) {
         levels.near = Some((high.source.clone(), high.lods[0]));
     }
     let run_one = |(mut sp, body): (LevelSpec, Body), levels: &mut BodyLevels| -> Result<(String, ConversionResult<R>, LevelSpec), String> {
         let o = ConvertOptions {
             shared_rig: shared_rig.clone(),
+            shared_textures: Some(shared_textures.clone()),
             plate_mounts: plate_mounts.clone(),
             mod_cache: mod_cache.clone(),
             level: Some(sp.level.clone()),
@@ -1627,7 +1731,9 @@ fn convert_levels_for<R: LevelOutput>(
             approximation: sp.approximation.clone(),
             ..base.clone()
         };
-        let mut res = convert_level(&sp.source, body, ytds, &o, levels)?;
+        // The logical high pass can supply the unsuffixed streaming resource.
+        let output = if sp.level == "_hi" { mapping.slots()[0] } else { &sp.level };
+        let mut res = convert_level(&sp.source, body, ytds, &o, levels, Some(output))?;
         if sp.level == "_mid" {
             if let Some((path, slot)) = &levels.near {
                 sp.lods[0] = *slot;
@@ -1644,31 +1750,39 @@ fn convert_levels_for<R: LevelOutput>(
             res.report.add("info", "levels", n.clone());
         }
         res.stats.set("level_plan", sp.as_dict());
-        Ok((sp.level.clone(), res, sp))
+        Ok((output.to_owned(), res, sp))
     };
 
     let mut plan_iter = bodies.into_jobs(plan)?.into_iter();
-    if levels.near.is_some() || shared_rig.is_none() {
+    // Without shared joints, the other levels follow the joints of the first one.
+    if shared_rig.is_none() {
         if let Some(first) = plan_iter.next() {
             out.push(run_one(first, &mut levels)?);
         }
     }
     let remaining: Vec<_> = plan_iter.collect();
+    let (mut send_high, mut high) = levels.near.is_some().then(channel).unzip();
     if !remaining.is_empty() {
         let results: Vec<Result<(String, ConversionResult<R>, LevelSpec), String>> = std::thread::scope(|scope| {
             let handles: Vec<_> = remaining
                 .into_iter()
                 .map(|job| {
-                    // Only the middle level consumes the detailed near mesh and its textures.
                     let mut local_levels = BodyLevels { rig: levels.rig.clone(), ..Default::default() };
-                    if job.0.level == "_mid" {
-                        local_levels.near = levels.near.take();
-                        local_levels.high = levels.high.take();
+                    // Only the middle level consumes the detailed near mesh and its textures.
+                    match job.0.level.as_str() {
+                        "_hi" => local_levels.send_high = send_high.take(),
+                        "_mid" => {
+                            local_levels.near = levels.near.take();
+                            local_levels.high = high.take();
+                        }
+                        _ => {}
                     }
                     let run = &run_one;
                     scope.spawn(move || run(job, &mut local_levels))
                 })
                 .collect();
+            // The middle level must not wait for a level that does not exist.
+            drop(send_high);
             handles
                 .into_iter()
                 .map(|h| h.join().unwrap_or_else(|_| Err("Level conversion thread panicked".into())))
@@ -1896,6 +2010,7 @@ pub fn convert_with_movers(a: &ConvertArgs, window_movers: Vec<crate::gta6::wind
 fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_collision::WindowMover>) -> ConvertOptions {
     ConvertOptions {
         driver_seat: a.driver_seat,
+        rider: a.rider,
         popup_door: a.popup_door,
         popup_pods: a.popup_pods.clone(),
         group_draw_buckets: a.group_draw_buckets,
@@ -1936,10 +2051,12 @@ pub struct WorkshopLevel {
 /// Produce validated, loose body data for the workshop. No .#ft or report files.
 pub fn workshop_levels(
     a: &ConvertArgs, movers: Vec<crate::gta6::window_collision::WindowMover>, models: BodySources,
-) -> Result<BTreeMap<String, WorkshopLevel>, String> {
+) -> Result<(LodMap, BTreeMap<String, WorkshopLevel>), String> {
     let opts = command_options(a, movers);
+    let mut plan = body_plan(&a.sources, a.keep_unmapped_lods, &models)?;
+    let mapping = models.plan_workshop(&mut plan, &opts)?;
     let mut out = BTreeMap::new();
-    let levels = convert_levels_for::<Built>(&a.sources, &a.ytd, a.keep_unmapped_lods, &opts, models)?;
+    let levels = convert_levels_for::<Built>(plan, &a.ytd, &opts, models, mapping)?;
     for (suffix, res, spec) in levels {
         let validation = res.validation.as_ref().ok_or("Missing vehicle validation")?;
         print_level(&format!("{}{suffix}", a.name.as_deref().unwrap_or_default()), &spec, Some(validation));
@@ -1952,7 +2069,7 @@ pub fn workshop_levels(
         let report = serde_json::from_str(&result_report(&res, Dict::new())).map_err(|e| e.to_string())?;
         out.insert(suffix, WorkshopLevel { cpu: res.resource.cpu, gpu: res.resource.gpu, report });
     }
-    Ok(out)
+    Ok((mapping, out))
 }
 
 fn print_level(name: &str, spec: &LevelSpec, validation: Option<&ValidationReport>) {

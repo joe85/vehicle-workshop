@@ -479,13 +479,14 @@ pub(super) fn rim_stems(name: &str) -> [String; 2] {
     let stems = stems(name);
     [stems[0].clone(), stems[REAR_RIM].clone()]
 }
-/// Adds the model record of a wheel part from its three drawings. The document stays as it was if a drawing is damaged.
-fn archetype(d: &mut Doc, graph: &Graph, reg: &[u8], path: &Path, stem: &str, hashes: &Value) -> Result<usize> {
-    let ids = ["_hi", "_mid", ""].map(|suffix| format!("{stem}{suffix}"));
+/// Check each drawing once, then publish all three references.
+fn archetype(d: &mut Doc, graph: &Graph, reg: &[u8], path: &Path, stem: &str, manifest: &Value) -> Result<usize> {
+    let lods = LodMap::wheel(&manifest["resources"][stem])?;
+    let hashes = &manifest["hashes"];
     let mut bounds = [f32::INFINITY; 6];
     bounds[3..].fill(f32::NEG_INFINITY);
-    for id in &ids {
-        let file = format!("{id}.zdr");
+    for suffix in lods.physical() {
+        let file = format!("{stem}{suffix}.zdr");
         let bytes = fs::read(path.join("addon").join(&file))?;
         if bytes.len() < 92
             || !bytes.starts_with(b"RSC8\xb1")
@@ -501,8 +502,8 @@ fn archetype(d: &mut Doc, graph: &Graph, reg: &[u8], path: &Path, stem: &str, ha
     let arch = graph.copy(d, reg)[0];
     let lod = loc(q(&d.blocks[arch].1, 24)).0;
     let names = loc(q(&d.blocks[lod].1, 16)).0;
-    for (i, id) in ids.iter().enumerate() {
-        set(&mut d.blocks[names].1, i * 8, h(id));
+    for (i, suffix) in lods.slots().iter().enumerate() {
+        set(&mut d.blocks[names].1, i * 8, h(&format!("{stem}{suffix}")));
     }
     let row = &mut d.blocks[arch].1;
     set(row, 8, h(stem));
@@ -561,7 +562,7 @@ pub(super) fn link_shared(d: &mut Doc, vi: &Path, path: &Path) -> Result<Value> 
         let template = resource["reference"].as_str().ok_or("No wheel reference")?;
         let [a, b] = layouts.get(template).ok_or("Unrecognized wheel reference")?;
         // The cars don't need the shared rims, so a damaged one is left out instead of stopping them all.
-        let Ok(arch) = archetype(d, a, &reg, path, stem, &manifest["hashes"]) else {
+        let Ok(arch) = archetype(d, a, &reg, path, stem, &manifest) else {
             println!("workshop:Skipping damaged wheel {}", manifest["rims"][stem]["name"].as_str().unwrap_or(stem));
             continue;
         };
@@ -634,7 +635,7 @@ pub fn link(d: &mut Doc, vi: &Path, path: &Path, name: &str) -> Result<Value> {
         let [a, b] = layouts
             .get(&part_name)
             .ok_or("Unrecognized wheel reference")?;
-        let arch = archetype(d, a, &reg, path, stem, &manifest["hashes"])?;
+        let arch = archetype(d, a, &reg, path, stem, &manifest)?;
         let roots = b.copy(d, &cat);
         let (part, comp) = (roots[0], roots[1]);
         // The rear parts are copies of the front ones, moved to the rear slot.

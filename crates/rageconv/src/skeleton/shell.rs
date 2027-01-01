@@ -26,7 +26,8 @@ struct View {
 }
 
 impl View {
-    fn new(faces: &[Face], around: f64, height: f64) -> Self {
+    /// `normals` are those of the faces.
+    fn new(faces: &[Face], normals: &[Point], around: f64, height: f64) -> Self {
         let ((sin, cos), (up, level)) = (around.sin_cos(), height.sin_cos());
         let towards = [sin * level, cos * level, up];
         let axes = [[cos, -sin, 0.], [-sin * up, -cos * up, level]];
@@ -38,8 +39,7 @@ impl View {
         let low = range.map(|r| if r[0].is_finite() { r[0].floor() as i64 } else { 0 });
         let size = [0, 1].map(|k| if range[k][0].is_finite() { (range[k][1].ceil() as i64 - low[k] + 1) as usize } else { 0 });
         let mut view = Self { towards, axes, low, size, heights: vec![NOTHING; size[0] * size[1]] };
-        for face in faces {
-            let normal = cross([0, 1, 2].map(|k| face[1][k] - face[0][k]), [0, 1, 2].map(|k| face[2][k] - face[0][k]));
+        for (face, &normal) in faces.iter().zip(normals) {
             // The backs of surfaces are not drawn.
             if dot(normal, towards) > 0. {
                 view.draw(face.map(place), face.map(|p| dot(p, towards)));
@@ -49,16 +49,21 @@ impl View {
     }
 
     fn draw(&mut self, [a, b, c]: [[f64; 2]; 3], heights: [f64; 3]) {
-        let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-        if area.abs() < 1e-12 {
-            return;
-        }
         let cells = |k: usize| {
             let (lo, hi) = (a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k]));
             lo.ceil() as i64..=hi.floor() as i64
         };
-        for y in cells(1) {
-            for x in cells(0) {
+        // Most triangles of a detailed car lie between the middles of the cells.
+        let (columns, rows) = (cells(0), cells(1));
+        if columns.is_empty() || rows.is_empty() {
+            return;
+        }
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+        if area.abs() < 1e-12 {
+            return;
+        }
+        for y in rows {
+            for x in columns.clone() {
                 let (dx, dy) = (x as f64 - a[0], y as f64 - a[1]);
                 let u = (dx * (c[1] - a[1]) - (c[0] - a[0]) * dy) / area;
                 let v = ((b[0] - a[0]) * dy - dx * (b[1] - a[1])) / area;
@@ -86,8 +91,24 @@ impl Shell {
     /// `faces` are the surfaces that nobody can see through.
     pub(super) fn new(faces: &[Face]) -> Self {
         let step = std::f64::consts::TAU / AROUND as f64;
-        let view = |height: f64| (0..AROUND).map(move |i| View::new(faces, i as f64 * step, height.to_radians()));
-        Self(HEIGHTS.into_iter().flat_map(view).collect())
+        // The same triangles are projected from every direction. Only their facing changes.
+        let normals: Vec<Point> = faces.iter().map(|[a, b, c]| {
+            cross([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]))
+        }).collect();
+        let normals = normals.as_slice();
+        let row = |height: f64| (0..AROUND).map(move |i| View::new(faces, normals, i as f64 * step, height.to_radians()));
+        // On large shells build one row per height in parallel, keeping the original view order.
+        if faces.len() < 4096 || std::thread::available_parallelism().map_or(1, usize::from) < HEIGHTS.len() {
+            return Self(HEIGHTS.into_iter().flat_map(row).collect());
+        }
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = HEIGHTS[1..].iter().map(|&h| scope.spawn(move || row(h).collect::<Vec<_>>())).collect();
+            let mut views: Vec<_> = row(HEIGHTS[0]).collect();
+            for worker in workers {
+                views.extend(worker.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+            }
+            Self(views)
+        })
     }
 
     /// Share of the views in which less than `depth` metres of the car cover a light at `p`.

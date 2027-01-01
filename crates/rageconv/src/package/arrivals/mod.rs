@@ -129,7 +129,8 @@ pub(super) fn sync(root: &Path, archive: &Path, vehicle: Option<&str>) -> Result
                 .find(|(a, _)| a.trim() == k)
                 .map(|(_, b)| b.trim())
         };
-        let body = format!("{name}.zft");
+        let far = LodMap::body(&ini)?.slots()[2];
+        let body = format!("{name}{far}.zft");
         let Some(hash) = field(&body) else { continue };
         let aircraft = field("class") == Some("flyers");
         let input = folder.join("addon").join(&body);

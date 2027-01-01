@@ -5,7 +5,8 @@
 //! next to dark. Here they become lamps that always glow (number 0), and the later steps find their joints like for any
 //! other lamp with that number: as daytime lights at the front, and as tail lamps on a car without numbered ones.
 use super::lamps::LAMP_SHADER;
-use super::signals::{faces, gap, lamps, zones, Lamp, Point, Zones, ALWAYS_ON};
+use super::near::Near;
+use super::signals::{faces, lamps, zones, Lamp, Zones, ALWAYS_ON};
 use super::tail_lamps::NEAR_LAMP;
 use crate::gta6::island_indices;
 use crate::gta6::lamp_lenses::{_subset, dominant, is_lamp_joint, tris};
@@ -127,17 +128,18 @@ fn lamp_pieces(level: &Lod, shaders: &[Shader], zones: &Zones) -> Vec<Vec<Lamp>>
         shader.and_then(|s| s.name.as_deref()).is_some_and(|name| GLOWING.contains(&name))
     };
     let lamps = lamps(level, shaders);
-    let switched: Vec<Point> = lamps.iter().filter(|l| SWITCHED.contains(&l.number)).map(|l| l.at).collect();
-    let near = |a: &[Lamp], b: &[Point], reach: f32| {
-        let mut corners = a.iter().flat_map(|l| l.corners);
-        corners.any(|p| b.iter().any(|&q| zones.same_end(p, q) && gap(p, q) < reach))
-    };
     let mut rest = pieces(faces(level, glows, false));
-    let mut found: Vec<Vec<Lamp>> = rest.extract_if(.., |piece| near(piece, &switched, NEAR_LAMP)).collect();
+    if rest.is_empty() {
+        return rest;
+    }
+    let switched = lamps.iter().filter(|l| SWITCHED.contains(&l.number)).map(|l| l.at);
+    let near = |a: &[Lamp], b: &Near| a.iter().flat_map(|l| l.corners).any(|p| b.any(p, |q| zones.same_end(p, q)));
+    let switched = Near::new(switched, NEAR_LAMP);
+    let mut found: Vec<Vec<Lamp>> = rest.extract_if(.., |piece| near(piece, &switched)).collect();
     let mut next = 0;
-    while next < found.len() {
-        let end: Vec<Point> = found[next].iter().flat_map(|l| l.corners).collect();
-        found.extend(rest.extract_if(.., |piece| near(piece, &end, SAME_STRIP)));
+    while next < found.len() && !rest.is_empty() {
+        let end = Near::new(found[next].iter().flat_map(|l| l.corners), SAME_STRIP);
+        found.extend(rest.extract_if(.., |piece| near(piece, &end)));
         next += 1;
     }
     found
@@ -176,7 +178,7 @@ pub(super) fn lamp_shader(shaders: &mut Vec<Shader>, original: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::convert::signals::tests::car;
+    use crate::convert::signals::{tests::car, Point};
     use crate::ir::ShaderParam;
     use crate::value::Value;
 

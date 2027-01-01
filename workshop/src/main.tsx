@@ -15,8 +15,10 @@ import { Updates, ViseUpdates, useUpdates, installedVersion } from "./Updates"
 import { About } from "./About"
 import { Wheels } from "./Wheels"
 import { RebuildAll } from "./RebuildAll"
+import type { Batch } from "./rebuild"
 import "./style.css"
 import { Gallery, PreviewImage } from "./Gallery"
+import { Features, useFeatures } from "./Features"
 import { displayAngle, receiveFrame, views, type Angle, type Frames } from "./previewFrames"
 
 type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";version:string}
@@ -400,6 +402,11 @@ function Workshop(){
   const installed=cars.filter(c=>c.installed)
   const [limitReason,setLimitReason]=useState<LimitReason>()
   const selected=cars.find(c=>c.name===selection)
+  // Counts the finished package changes of each vehicle.
+  const [packageRevisions,setPackageRevisions]=useState<Record<string,number>>({})
+  const features=useFeatures(selected&&data&&{name:selected.name,root:data.root,wheelWidthPct:readWheelWidthPct(),
+    imported:selected.imported_at+":"+(selected.source??""),
+    state:[selected.installed,selected.package,packageRevisions[selected.name]??0].join()})
   const [tuning,setTuning]=useState<"open"|"hidden"|false>(false)
   const [confirmRemoval,setConfirmRemoval]=useState(false)
   const deleteDialog=useRef<HTMLDialogElement>(null)
@@ -442,15 +449,18 @@ function Workshop(){
   function packageProgress(message:string){
     // Native workers emit English progress lines. Keep unknown diagnostics intact.
     if(message==="Checking local GTA VI resources")return t("queue.checking")
-    if(message==="Converting all three levels")return t("queue.convert")
+    if(message==="Converting vehicle detail levels"||message==="Converting all three levels")return t("queue.convert")
     if(message==="Ready to install")return t("vehicle.readyToInstall")
     if(message==="Publishing verified files")return t("queue.publish")
     if(message==="Keeping native wheel models from previous installation")return t("queue.wheels")
     const native=message.match(/^Using native (.+) registration$/)
     if(native)return t("queue.native",{model:native[1]})
+    if(message==="Verifying rebuilt vehicle")return t("rebuildAll.checkingFiles")
+    const checking=message.match(/^Checking vehicle ([0-9]+) of ([0-9]+)$/)
+    if(checking)return t("queue.checkVehicle",{current:checking[1],total:checking[2]})
     const register=message.match(/^Registering ([0-9]+) vehicles$/)
     if(register)return t("queue.register",{count:Number(register[1])})
-    const materials=message.match(/^Review ([0-9]+) material bindings across three levels in rvr-materials[.]json$/)
+    const materials=message.match(/^Review ([0-9]+) material bindings(?: across three levels)? in rvr-materials[.]json$/)
     if(materials)return t("queue.materials",{count:Number(materials[1])})
     const collision=message.match(/^Review collision for ([0-9]+) bones in rvr-collision[.]json$/)
     if(collision)return t("queue.collisions",{count:Number(collision[1])})
@@ -460,12 +470,15 @@ function Workshop(){
     if(wheels)return t("queue.nativeWheels",{reason:wheels[1]})
     return message
   }
-  async function packageJob(root:string,name:string,action:"prepare"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes){
+  async function packageJob(root:string,name:string,action:"prepare"|"reconvert"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes,rebuildId?:string){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,packageProgress(message))}
     const {donor,tune,...other}=change??{}
-    const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
+    const warning=await invoke<string|null>("change_package",{root,name,action,progress,rebuildId,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
+    // Bulk rebuilds keep using the old package until installation succeeds.
+    if(action==="reconvert")return
+    setPackageRevisions(prev=>({...prev,[name]:(prev[name]??0)+1}))
     if(action==="prepare")return
     // Queued installs can finish while a different vehicle is open.
     setVehicleWarnings(prev=>({...prev,[name]:warning??""}))
@@ -1006,9 +1019,25 @@ function Workshop(){
       </article>}
       <article><h3>{t("settings.conversion.title")}</h3><p>{t("settings.conversion.status", { packaging: data?.packaging?t("common.available"):t("common.unavailable"), previews: data?.previews?t("common.available"):t("common.unavailable") })}</p></article>
       <RebuildAll data={data} busy={exclusive} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
-        rebuild={async(root,name)=>{
+        discard={rebuildId=>{void invoke("discard_rebuilt",{rebuildId}).catch(e=>setError(String(e)))}}
+        convert={async(root,name,rebuildId)=>{
           setPrepErrors(prev=>({...prev,[name]:""}))
-          try{await packageJob(root,name,"rebuild")}finally{stage(name,"")}
+          try{await packageJob(root,name,"reconvert",undefined,rebuildId)}finally{stage(name,"")}
+        }}
+        install={async(root,names,show,rebuildId)=>{
+          const progress=new Channel<string>()
+          progress.onmessage=message=>show(packageProgress(message))
+          const batch=await invoke<Batch>("install_rebuilt",{root,names,progress,rebuildId,wheelWidthPct:readWheelWidthPct()})
+          setPackageRevisions(prev=>{
+            const next={...prev}
+            for(const name of batch.installed)next[name]=(prev[name]??0)+1
+            return next
+          })
+          setVehicleWarnings(prev=>({...prev,...Object.fromEntries(batch.installed.map(name=>[name,""]))}))
+          try{
+            for(const name of batch.installed)localStorage.setItem(installKey(root,name),String(Date.now()))
+          }catch{ /* A successful install can still use the package folder date. */ }
+          return batch
         }}/>
       <RendererOptions/>
       <WheelWidthOptions/>
@@ -1174,10 +1203,12 @@ function Workshop(){
             height: selected.dimensions.metres[2].toFixed(2),
           })}
         </p>}
-        <h2 className="fileHeader">{selected.installed?t("vehicle.filesHeader.installed"):selected.package?t("vehicle.filesHeader.package"):t("vehicle.filesHeader.source")}</h2>
-        {selected.missing.length>0&&<p className="missing">{t("vehicle.missingList", { files: selected.missing.join(", ") })}</p>}
-        <code>{selected.folder}</code>
-        <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
+        <Features features={features}>
+          <h2 className="fileHeader">{selected.installed?t("vehicle.filesHeader.installed"):selected.package?t("vehicle.filesHeader.package"):t("vehicle.filesHeader.source")}</h2>
+          {selected.missing.length>0&&<p className="missing">{t("vehicle.missingList", { files: selected.missing.join(", ") })}</p>}
+          <code>{selected.folder}</code>
+          <ul>{selected.files.map(file=><li key={file}>{file}</li>)}</ul>
+        </Features>
       </article>}
       {tuning&&<div hidden={!labOpen} className="labView">
         <TuneCar key={selected.name+":"+(editVersions[selected.name]??0)} name={selected.name} visible={labOpen} installed={selected.installed}

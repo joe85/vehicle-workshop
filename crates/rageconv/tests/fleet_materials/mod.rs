@@ -78,8 +78,23 @@ pub fn compare(name: &str, before: &Path, after: &Path, audit: &Value) -> Vec<St
     let baseline =
         serde_json::from_slice(&fs::read(before.join("rvr-materials.json")).unwrap()).unwrap();
     let mut differences = Vec::new();
-    for suffix in ["_hi", "_mid", ""] {
+    let mapping = |folder: &Path| {
+        let ini = fs::read_to_string(folder.join("rvr-package.ini")).unwrap();
+        rageconv::lod::LodMap::body(&ini).unwrap()
+    };
+    let (old, new) = (mapping(before), mapping(after));
+    for (i, suffix) in new.slots().into_iter().enumerate() {
+        if old.slots()[i] != suffix {
+            differences.push(format!("{name} slot {i}: {} -> {suffix}", old.slots()[i]));
+        }
+    }
+    for suffix in new.physical() {
         let stem = format!("{name}{suffix}");
+        if !old.physical().any(|s| s == suffix) {
+            rows(audit, &stem);
+            differences.push(format!("added {stem}.zft"));
+            continue;
+        }
         let mut level = changes(&stem, &baseline, audit);
         // Texture contents can change under the same binding. Geometry can also
         // change the bytes, so don't attribute a binary-only change to paint.
@@ -127,6 +142,7 @@ fn detects_binary_only_changes_at_any_level() {
     }
     fs::write(old.path().join("rvr-materials.json"), audit.to_string()).unwrap();
     for dir in [old.path(), new.path()] {
+        fs::write(dir.join("rvr-package.ini"), "[package]\n").unwrap();
         fs::create_dir(dir.join("addon")).unwrap();
         for stem in audit.as_object().unwrap().keys() {
             fs::write(dir.join(format!("addon/{stem}.zft")), b"old").unwrap();

@@ -3,3 +3,12 @@ target/
 
 /Cars/
 /plugins/hydraulics/build/
+
+/docs/steering-wheel.md
+/docs/driver-grip.md
+/docs/driver-grip/
+/docs/motorcycle-riders.md
+/docs/motorcycle-riders/
+/tools/grip/
+/tools/rider/
+/crates/rageconv/src/package/driver_probe.rs

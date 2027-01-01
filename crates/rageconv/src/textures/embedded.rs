@@ -5,6 +5,7 @@ use crate::gta5::read_ytd;
 use crate::hashes::{joaat, name_hash};
 use crate::ir::{ConversionReport, Texture};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// Private copy of rageconv.convert.pipeline._COLOR_USAGE (lead area).
 const COLOR_USAGE: [&str; 3] = ["DIFFUSE", "EMISSIVE", "DETAIL_COLOR"];
@@ -97,7 +98,7 @@ fn only_unambiguous_default_mesh_colour_is_relabelled() {
     };
     let tex = |name: &str, usage: &str| {
         let mut t = Texture {
-            name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+            name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]].into(), ..Default::default()
         };
         t.extras.set("usage", usage);
         t
@@ -199,7 +200,7 @@ fn colour_slots_relabel_only_the_bound_texture() {
         ..Default::default()
     };
     let tex = |name: &str, dxgi: i64| Texture {
-        name: Some(name.into()), dxgi_format: dxgi, mips: vec![vec![22; 4]], ..Default::default()
+        name: Some(name.into()), dxgi_format: dxgi, mips: vec![vec![22; 4]].into(), ..Default::default()
     };
     let mut maps = [tex("base", 87), tex("packed", 87), tex("srgb", 72), tex("odd", 65)];
     let mut report = ConversionReport::default();
@@ -238,7 +239,7 @@ fn glass_colour_slot_keeps_its_linear_texture() {
         }
     };
     let tex = |name: &str| Texture {
-        name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]], ..Default::default()
+        name: Some(name.into()), dxgi_format: 87, mips: vec![vec![22; 4]].into(), ..Default::default()
     };
     let mut maps = [tex("glass_tex"), tex("lamp_tex")];
     let mut report = ConversionReport::default();
@@ -333,6 +334,30 @@ pub fn prepare_textures<P: AsRef<Path>>(
         out.push(cands.swap_remove(win).0);
     }
     Ok(out)
+}
+
+/// The textures of a car, loaded once for all of its detail levels.
+#[derive(Clone, Debug, Default)]
+pub struct SharedTextures(Arc<OnceLock<Result<(Vec<Texture>, ConversionReport), String>>>);
+
+impl SharedTextures {
+    /// Load the textures now, or wait for the thread that is loading them.
+    pub(crate) fn load<P: AsRef<Path>>(&self, ytd_paths: &[P], model: Option<&str>)
+        -> &Result<(Vec<Texture>, ConversionReport), String> {
+        self.0.get_or_init(|| {
+            let mut notes = ConversionReport::default();
+            Ok((prepare_textures(ytd_paths, model, Some(&mut notes))?, notes))
+        })
+    }
+
+    /// `prepare_textures` for one level. Every level reports the same notes.
+    pub(crate) fn take<P: AsRef<Path>>(
+        &self, ytd_paths: &[P], model: Option<&str>, report: &mut ConversionReport,
+    ) -> Result<Vec<Texture>, String> {
+        let (textures, notes) = self.load(ytd_paths, model).as_ref().map_err(Clone::clone)?;
+        report.items.extend(notes.items.iter().cloned());
+        Ok(textures.clone())
+    }
 }
 
 /// Apply the same key, color space and format conversion to YTD and YFT assets.

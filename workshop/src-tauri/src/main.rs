@@ -16,6 +16,7 @@ mod references;
 use archive::extract;
 type PendingArchive = std::sync::Mutex<Option<archive::Catalog>>;
 mod jobs;
+mod rebuild;
 mod converter;
 mod launcher;
 use launcher::vehicle_limit;
@@ -440,6 +441,20 @@ async fn car_lights(app: tauri::AppHandle, name: String, mods: Option<serde_json
 }
 
 #[tauri::command]
+async fn car_features(app: tauri::AppHandle, name: String, root: PathBuf, wheel_width_pct: u32) -> Result<Vec<String>> {
+    let dir = data(&app)?;
+    if !safe(&name) || root != vehicles_root(&dir) {
+        return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = converter::features(&root, &dir, &name);
+        cmd.env("RAGECONV_WHEEL_WIDTH_PCT", wheel_width_pct.to_string())
+            .env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_plate_support(app: tauri::AppHandle, name: String) -> Result<bool> {
     let dir = data(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -481,6 +496,7 @@ async fn change_package(
     app: tauri::AppHandle,
     name: String,
     action: String,
+    rebuild_id: Option<String>,
     plate: Option<serde_json::Value>,
     restore_plates: Option<bool>,
     identifier: Option<serde_json::Value>,
@@ -499,7 +515,7 @@ async fn change_package(
         || root != vehicles_root(&dir)
         || !matches!(
             action.as_str(),
-            "prepare" | "install" | "rebuild" | "uninstall" | "delete"
+            "prepare" | "reconvert" | "install" | "rebuild" | "uninstall" | "delete"
         )
     {
         return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
@@ -518,7 +534,9 @@ async fn change_package(
         // Preparing or deleting an uninstalled import leaves the live game files alone.
         let changes_fleet = matches!(action.as_str(), "install" | "rebuild" | "uninstall")
             || (action == "delete" && root.join(&name).try_exists().map_err(err)?);
-        if changes_fleet {
+        // A bulk rebuild converts every vehicle first, so find out early that they can't be installed.
+        let reconvert = action == "reconvert";
+        if changes_fleet || reconvert {
             launcher::ensure_game_closed().map_err(err)?;
         }
         if matches!(action.as_str(), "install" | "delete") && setup::target(&dir).as_ref() == Some(&root) {
@@ -588,44 +606,15 @@ async fn change_package(
             }
             cmd.arg("--tune").arg(serde_json::to_string(&tune).map_err(err)?);
         }
-        if let Some(pct) = wheel_width_pct {
-            cmd.env("RAGECONV_WHEEL_WIDTH_PCT", pct.to_string());
+        if reconvert {
+            let id = rebuild_id.ok_or("Missing rebuild session")?;
+            app.state::<rebuild::Rebuilds>().convert(id, &root, name, |folder| {
+                cmd.arg(folder);
+                run_package(cmd, &app, wheel_width_pct, None, &progress)?.ok_or("Missing rebuild verification".into())
+            })?;
+            return Ok(None);
         }
-        cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        use std::io::{BufRead, BufReader, Read, Seek};
-        use std::process::Stdio;
-        let mut errors = tempfile::tempfile().map_err(err)?;
-        cmd.stderr(errors.try_clone().map_err(err)?)
-            .stdout(Stdio::piped());
-        let mut child = match &job {
-            Some(job) => job.spawn(&mut cmd)?,
-            None => cmd.spawn().map_err(err)?,
-        };
-        for line in BufReader::new(child.stdout.take().unwrap())
-            .lines()
-            .map_while(std::result::Result::ok)
-        {
-            if let Some(stage) = line.strip_prefix("workshop:") {
-                let _ = progress.send(stage.to_owned());
-            }
-        }
-        if !child.wait().map_err(err)?.success() {
-            errors.rewind().map_err(err)?;
-            let mut bytes = Vec::new();
-            errors.read_to_end(&mut bytes).map_err(err)?;
-            let text = String::from_utf8_lossy(&bytes);
-            let msg = text
-                .lines()
-                .find(|l| l.contains("panicked at"))
-                .or_else(|| text.lines().rfind(|l| !l.trim().is_empty() && !l.starts_with("note: run with")))
-                .unwrap_or("Package update failed");
-            return Err(msg.into());
-        }
+        run_package(cmd, &app, wheel_width_pct, job.as_ref(), &progress)?;
         Ok(if matches!(action.as_str(), "install" | "rebuild") {
             let _ = progress.send("Preparing Workshop menu and arrival effects".to_owned());
             setup::vehicle_plugins(&dir, &root, Some(&name))
@@ -634,6 +623,105 @@ async fn change_package(
         } else {
             None
         })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Runs a package command, sends its progress lines and returns the result of a batch.
+fn run_package(
+    mut cmd: std::process::Command,
+    app: &tauri::AppHandle,
+    wheel_width_pct: Option<u32>,
+    job: Option<&jobs::Job>,
+    progress: &tauri::ipc::Channel<String>,
+) -> Result<Option<String>> {
+    if let Some(pct) = wheel_width_pct {
+        cmd.env("RAGECONV_WHEEL_WIDTH_PCT", pct.to_string());
+    }
+    cmd.env("RAGECONV_WORKSHOP_VERSION", app.package_info().version.to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    use std::io::{BufRead, BufReader, Read, Seek};
+    use std::process::Stdio;
+    let mut errors = tempfile::tempfile().map_err(err)?;
+    cmd.stderr(errors.try_clone().map_err(err)?)
+        .stdout(Stdio::piped());
+    let mut child = match job {
+        Some(job) => job.spawn(&mut cmd)?,
+        None => cmd.spawn().map_err(err)?,
+    };
+    let mut batch = None;
+    for line in BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        if let Some(stage) = line.strip_prefix("workshop:") {
+            let _ = progress.send(stage.to_owned());
+        } else if let Some(result) = line.strip_prefix("batch:") {
+            batch = Some(result.to_owned());
+        }
+    }
+    if !child.wait().map_err(err)?.success() {
+        errors.rewind().map_err(err)?;
+        let mut bytes = Vec::new();
+        errors.read_to_end(&mut bytes).map_err(err)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let msg = text
+            .lines()
+            .find(|l| l.contains("panicked at"))
+            .or_else(|| text.lines().rfind(|l| !l.trim().is_empty() && !l.starts_with("note: run with")))
+            .unwrap_or("Package update failed");
+        return Err(msg.into());
+    }
+    Ok(batch)
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct RebuiltBatch {
+    installed: Vec<String>,
+    failed: Vec<(String, String)>,
+    stopped: Option<String>,
+    #[serde(default)]
+    warning: Option<String>,
+}
+
+/// Installs the vehicles that `reconvert` prepared and registers the fleet once for all of them.
+#[tauri::command]
+async fn install_rebuilt(
+    app: tauri::AppHandle,
+    names: Vec<String>,
+    rebuild_id: String,
+    wheel_width_pct: Option<u32>,
+    progress: tauri::ipc::Channel<String>,
+    root: PathBuf,
+) -> Result<RebuiltBatch> {
+    let dir = data(&app)?;
+    if names.is_empty() || !names.iter().all(|n| safe(n)) || root != vehicles_root(&dir) {
+        return Err("Invalid vehicle or changed VISE folder. Refresh Workshop.".into());
+    }
+    if wheel_width_pct.is_some_and(|pct| !(50..=150).contains(&pct)) {
+        return Err("Wheel width percentage must be between 50 and 150.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        launcher::ensure_game_closed().map_err(err)?;
+        let _ = progress.send("Checking local GTA VI resources".to_owned());
+        let mut batch = app.state::<rebuild::Rebuilds>().install(&rebuild_id, &root, &names, |vehicles| {
+            let mut list = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(list.as_file_mut(), vehicles).map_err(err)?;
+            let path = list.path().to_str().ok_or("Invalid temporary folder")?;
+            let cmd = converter::package(&root, &dir, path, "rebuild-batch", None)?;
+            let result = run_package(cmd, &app, wheel_width_pct, None, &progress)?.ok_or("Package update failed")?;
+            serde_json::from_str(&result).map_err(err)
+        })?;
+        if !batch.installed.is_empty() {
+            let _ = progress.send("Preparing Workshop menu and arrival effects".to_owned());
+            batch.warning = setup::vehicle_plugins(&dir, &root, None);
+        }
+        Ok(batch)
     })
     .await
     .map_err(err)?
@@ -975,14 +1063,18 @@ fn open_repository() -> Result<()> {
 fn main() {
     updates::clean_previous_exe();
     tauri::Builder::default()
-        .on_window_event(|_, event| {
+        .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if updates::installing() {
                     api.prevent_close();
                 }
             }
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                window.state::<rebuild::Rebuilds>().clear();
+            }
         })
         .manage(PendingArchive::default())
+        .manage(rebuild::Rebuilds::default())
         .invoke_handler(tauri::generate_handler![
             scan,
             render_preview,
@@ -1017,7 +1109,10 @@ fn main() {
             engine_clip,
             car_plate,
             car_plate_support,
+            car_features,
             change_package,
+            install_rebuilt,
+            rebuild::discard_rebuilt,
             wheels::wheel_library,
             wheels::wheel_picture,
             wheels::choose_wheel_files,
@@ -1091,7 +1186,7 @@ mod tests {
             let output = converter::package(&root, app, &model, action, None).unwrap()
                 .env("PATH", r"C:\Windows\System32").output().unwrap();
             assert!(output.status.success(), "{action}: {}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(root.join(&model).join("addon").join(format!("{model}_hi.zft")).is_file(), action=="install");
+            assert_eq!(root.join(&model).join("addon").join(format!("{model}.zft")).is_file(), action=="install");
             assert_eq!(root.parent().unwrap().join("rvr_generated/lights_and_vehicleinfo.zmt").is_file(), action=="install");
         }
         assert!(!library.join(&name).exists());

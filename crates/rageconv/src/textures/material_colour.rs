@@ -374,7 +374,7 @@ pub(crate) fn premultiply_emissive_alpha(
             let srgb = info(tex.dxgi_format).is_ok_and(|f| f.srgb);
             let mut copy = named_copy(tex.clone(), model, &copy_id);
             copy.dxgi_format = if srgb { RGBA8_UNORM_SRGB } else { RGBA8_UNORM };
-            copy.mips = mips;
+            copy.mips = mips.into();
             textures.push(copy);
         }
         rename(reference, &copy_id);
@@ -451,7 +451,7 @@ mod tests {
             height: 4,
             mip_count: 1,
             dxgi_format,
-            mips: vec![mip],
+            mips: vec![mip].into(),
             ..Default::default()
         }
     }

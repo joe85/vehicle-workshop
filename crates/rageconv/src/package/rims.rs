@@ -217,9 +217,11 @@ pub(super) fn manifest(folder: &Path) -> Value {
         }
     }
 }
-/// Whether all three drawings of a rim are still what Workshop installed.
-pub(super) fn intact(folder: &Path, stem: &str, hashes: &Value) -> bool {
-    ["", "_mid", "_hi"].iter().all(|end| {
+/// Whether every physical drawing of a rim is still what Workshop installed.
+fn intact(folder: &Path, stem: &str, manifest: &Value) -> bool {
+    let Ok(lods) = LodMap::wheel(&manifest["resources"][stem]) else { return false };
+    let hashes = &manifest["hashes"];
+    lods.physical().all(|end| {
         let file = format!("{stem}{end}.zdr");
         fs::read(folder.join("addon").join(&file)).is_ok_and(|data| hashes[&file] == digest(&data))
     })
@@ -300,7 +302,7 @@ fn change(root: &Path, app: &Path, vi: &Path, add: bool, ids: &[String]) -> Resu
     let mut changed: HashSet<_> = ids.iter().map(|id| stem(id)).collect();
     // A damaged rim is taken out, so the library offers to install it again.
     for (rim, entry) in manifest["rims"].as_object().ok_or("Invalid rim list")? {
-        if !changed.contains(rim) && !intact(&live, rim, &manifest["hashes"]) {
+        if !changed.contains(rim) && !intact(&live, rim, &manifest) {
             println!("workshop:Removing damaged wheel {}", entry["name"].as_str().unwrap_or(rim));
             changed.insert(rim.clone());
         }
@@ -473,14 +475,17 @@ mod tests {
             fs::write(folder.join(format!("addon/rim_ws_a{end}.zdr")), "wheel")?;
             hashes[format!("rim_ws_a{end}.zdr")] = json!(digest(b"wheel"));
         }
-        assert!(intact(&folder, "rim_ws_a", &hashes));
-        assert!(!intact(&folder, "rim_ws_b", &hashes));
-        fs::write(folder.join("addon/rim_ws_a_mid.zdr"), "whee")?;
-        assert!(!intact(&folder, "rim_ws_a", &hashes));
-        fs::remove_file(folder.join("addon/rim_ws_a_mid.zdr"))?;
-        assert!(!intact(&folder, "rim_ws_a", &hashes));
-
         let list = json!({"resources":{},"hashes":hashes,"rims":{"rim_ws_a":{"id":"a","name":"A"}}});
+        assert!(intact(&folder, "rim_ws_a", &list));
+        assert!(!intact(&folder, "rim_ws_b", &list));
+        fs::write(folder.join("addon/rim_ws_a_mid.zdr"), "whee")?;
+        assert!(!intact(&folder, "rim_ws_a", &list));
+        fs::remove_file(folder.join("addon/rim_ws_a_mid.zdr"))?;
+        assert!(!intact(&folder, "rim_ws_a", &list));
+
+        let mut shared = list.clone();
+        shared["resources"]["rim_ws_a"]["lods"] = json!(["base", "base", "base"]);
+        assert!(intact(&folder, "rim_ws_a", &shared));
         fs::write(folder.join(MANIFEST), serde_json::to_vec(&list)?)?;
         assert_eq!(installed(stream)?, list);
         for bad in ["", "{\"rims\":", "{}", "[]"] {

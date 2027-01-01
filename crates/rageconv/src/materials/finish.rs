@@ -4,6 +4,7 @@ use super::{mapping::MaterialPlan, registry::MaterialInstance};
 use crate::{
     hashes::{joaat, name_hash},
     ir::Texture,
+    textures::{decode::DecodeError, mips::Mips},
     value::{Dict, Value},
 };
 use std::collections::HashMap;
@@ -89,7 +90,7 @@ fn solid(
         dxgi_format: format,
         depth: 1,
         dimension: 2,
-        mips: vec![block],
+        mips: vec![block].into(),
         key64: Some(key),
         name_hash: Some(hash),
         extras: Dict::new(),
@@ -274,7 +275,38 @@ fn paint_layer_keeps_the_base_under_transparent_pixels() {
     assert_eq!(rgba, [0, 0, 255, 255, 188, 0, 187, 255, 255, 0, 0, 255]);
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum ColourOp { Overlay, OverlayPaint4, Tint, Panel }
+
+/// Width, height and RGBA mips of a texture with the paint in it.
+fn bake(tex: &Texture, paint: [u8; 3], op: ColourOp) -> Result<(i64, i64, Mips), DecodeError> {
+    let mut mips = Vec::new();
+    let (mut w, mut h) = (tex.width as usize, tex.height as usize);
+    // Baking a compressed paint4 mask as RGBA can add 85 MiB per
+    // level at 4K. Use the authored 2K mip when available, as in preview.
+    let mut levels = tex.mips.as_slice();
+    if matches!(op, ColourOp::OverlayPaint4) && w.max(h) > 2048 && levels.len() > 1 {
+        levels = &levels[1..];
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    let (width, height) = (w as i64, h as i64);
+    for mip in levels {
+        let mut rgba = crate::textures::decode::decode_rgba(mip, w, h, tex.dxgi_format)?.data;
+        match op {
+            ColourOp::Overlay | ColourOp::OverlayPaint4 => composite(&mut rgba, paint),
+            ColourOp::Tint => crate::preview_style::tint_secondary(&mut rgba, paint),
+            ColourOp::Panel => {
+                crate::preview_style::tint_secondary(&mut rgba, paint);
+                rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255); // Body panels are solid.
+            }
+        }
+        mips.push(rgba);
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    Ok((width, height, mips.into()))
+}
 
 pub(crate) fn bind_colour_texture(
     mat: &mut MaterialInstance,
@@ -298,32 +330,8 @@ pub(crate) fn bind_colour_texture(
             return Err(format!("Generated paint layer conflicts with {name}"));
         }
         let tex = assets.get(source).ok_or("Missing paint layer")?;
-        let mut mips = Vec::new();
-        let (mut w, mut h) = (tex.width as usize, tex.height as usize);
-        // Baking a compressed paint4 mask as RGBA can add 85 MiB per
-        // level at 4K. Use the authored 2K mip when available, as in preview.
-        let mut levels = tex.mips.as_slice();
-        if matches!(op, ColourOp::OverlayPaint4) && w.max(h) > 2048 && levels.len() > 1 {
-            levels = &levels[1..];
-            w = (w / 2).max(1);
-            h = (h / 2).max(1);
-        }
-        let (width, height) = (w as i64, h as i64);
-        for mip in levels {
-            let mut rgba = crate::textures::decode::decode_rgba(mip, w, h, tex.dxgi_format)
-                .map_err(|e| format!("Paint layer {source}: {e:?}"))?.data;
-            match op {
-                ColourOp::Overlay | ColourOp::OverlayPaint4 => composite(&mut rgba, paint),
-                ColourOp::Tint => crate::preview_style::tint_secondary(&mut rgba, paint),
-                ColourOp::Panel => {
-                    crate::preview_style::tint_secondary(&mut rgba, paint);
-                    rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255); // Body panels are solid.
-                }
-            }
-            mips.push(rgba);
-            w = (w / 2).max(1);
-            h = (h / 2).max(1);
-        }
+        let (width, height, mips) = tex.cached(format!("bake {op:?} {paint:?}"), || bake(tex, paint, op))
+            .map_err(|e| format!("Paint layer {source}: {e:?}"))?;
         generated.push(Texture {
             name: Some(name.clone()), width, height,
             mip_count: mips.len() as i64, dxgi_format: 29, depth: 1, dimension: 2,
@@ -663,7 +671,7 @@ mod tests {
         let tex = Texture {
             name: Some("lining".into()), width: 2, height: 2, depth: 1,
             dxgi_format: 87, mip_count: 2,
-            mips: vec![vec![1,2,3,0, 4,5,6,40, 7,8,9,255, 10,11,12,128], vec![1,2,3,90]],
+            mips: vec![vec![1,2,3,0, 4,5,6,40, 7,8,9,255, 10,11,12,128], vec![1,2,3,90]].into(),
             ..Default::default()
         };
         let assets = HashMap::from([("lining".into(), tex.clone())]);
@@ -704,7 +712,7 @@ mod tests {
         for format in [74, 75, 77, 78] {
             let tex = Texture {
                 name: Some("fabric".into()), width: 4, height: 4, depth: 1,
-                dxgi_format: format, mip_count: 1, mips: vec![(0..16).collect()], ..Default::default()
+                dxgi_format: format, mip_count: 1, mips: vec![(0..16).collect()].into(), ..Default::default()
             };
             let assets = HashMap::from([("fabric".into(), tex)]);
             let mut generated = vec![];
@@ -755,7 +763,7 @@ mod tests {
         for (fmt, data) in [(71, bc), (71, cutout), (77, bc3), (87, [30, 255, 40, 127].repeat(16))] {
             let tex = Texture {
                 width: 4, height: 4, dxgi_format: fmt, mip_count: 1,
-                mips: vec![data.clone()], ..Default::default()
+                mips: vec![data.clone()].into(), ..Default::default()
             };
             let mut assets = HashMap::from([("packed".into(), tex)]);
             let mut output = vec![];
