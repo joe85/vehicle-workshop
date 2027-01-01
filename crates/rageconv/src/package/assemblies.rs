@@ -713,6 +713,66 @@ fn shader(
     // FIX: Hellaphant wheel pieces use default.sps with no colour map. Keep the neutral finish.
     Ok(sh)
 }
+
+fn apply_wheel_override(
+    model: &str,
+    src: &Shader,
+    ov: &rageconv::convert::material_overrides::MaterialOverrideEntry,
+    sh: &mut Shader,
+    textures: &BTreeMap<String, Texture>,
+    used: &mut BTreeMap<String, Texture>,
+) -> Result<()> {
+    if let Some(rgb) = ov.color {
+        let replace = ov.color_mode.as_deref() == Some("replace");
+        let diff_name = rageconv::convert::material_overrides::shader_tex_name(src, "DiffuseSampler")
+            .map(|s| s.to_ascii_lowercase());
+        let existing = diff_name.as_deref().and_then(|n| textures.get(n));
+        let tex = if !replace {
+            if let Some(orig) = existing {
+                super::rim_paint::custom_tinted_texture(model, orig, rgb)?
+            } else {
+                rageconv::textures::solid::solid_texture(model, &format!("rvc_wcol_{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]), rgb)
+            }
+        } else {
+            rageconv::textures::solid::solid_texture(model, &format!("rvc_wcol_{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]), rgb)
+        };
+        if let Some(slots) = texture_slots("DiffuseSampler") {
+            bind_texture(sh, slots, tex.key64, tex.name_hash);
+        }
+        used.insert(tex.name.clone().unwrap_or_default(), tex);
+    }
+
+    let chrome = ov.chrome == Some(true) || ov.preset.as_deref() == Some("chrome");
+    let preset_resp = ov.preset.as_deref().and_then(rageconv::convert::material_overrides::preset_response);
+    if chrome || ov.metalness.is_some() || ov.roughness.is_some() || preset_resp.is_some() {
+        let [pm, pr] = if chrome { [255, 0] } else { preset_resp.unwrap_or([220, 48]) };
+        let metal = if chrome { 255 } else { ov.metalness.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(pm) };
+        let rough = if chrome { 0 } else { ov.roughness.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(pr) };
+        let map = super::rim_paint::custom_finish_map(model, metal, rough)?;
+        bind_texture(sh, FINISH_SLOTS, map.key64, map.name_hash);
+        used.insert(map.name.clone().unwrap_or_default(), map);
+    }
+
+    if let Some(mat) = sh.material.as_deref_mut() {
+        if let Some(spec) = ov.specular_intensity {
+            if mat.schema.param_by_label("specMapIntMask").is_some() {
+                let s = spec.clamp(0.0, 2.0) as f64;
+                mat.set_value("specMapIntMask", &[s, s, s], "user wheel specular")?;
+            }
+        }
+        if let Some(fres) = ov.fresnel {
+            if mat.schema.param_by_label("fresnel").is_some() {
+                mat.set_value("fresnel", &[fres.clamp(0.0, 5.0) as f64], "user wheel fresnel")?;
+            }
+        }
+        if let Some(bump) = ov.bumpiness {
+            if mat.schema.param_by_label("bumpiness").is_some() {
+                mat.set_value("bumpiness", &[bump.clamp(0.0, 3.0) as f64], "user wheel bumpiness")?;
+            }
+        }
+    }
+    Ok(())
+}
 /// The car's own wheels, converted before its body, because the body holds the width of the tyres.
 pub struct Assembly {
     files: BTreeMap<String, Vec<u8>>,
@@ -731,8 +791,9 @@ impl Assembly {
         paths: &[PathBuf],
         bodies: &rageconv::convert::bodies::BodySources,
         bike: bool,
+        material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
     ) -> Option<Self> {
-        generate(vi, source, name, paths, bodies, bike)
+        generate(vi, source, name, paths, bodies, bike, material_overrides)
             .inspect_err(|e| println!("workshop:Keeping native wheels ({e})"))
             .ok()
     }
@@ -872,6 +933,7 @@ fn generate(
     paths: &[PathBuf],
     bodies: &rageconv::convert::bodies::BodySources,
     bike: bool,
+    material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<Assembly> {
     let base = name.strip_suffix("_gta5").unwrap();
     let path = source.join(format!("{base}.yft"));
@@ -949,7 +1011,7 @@ fn generate(
         pieces.extend([(0, rear), (TYRE, rear)]);
     }
     for ((k, design), stem) in pieces.into_iter().zip(&stems) {
-        draw_part(vi, name, stem, k, design, &textures, &mut report, &mut files)?;
+        draw_part(vi, name, stem, k, design, &textures, &mut report, &mut files, material_overrides)?;
         if *stem == stems[0] {
             let mut measurements: wheels::Measurements = Default::default();
             for ((size, tyre), out) in sizes.iter().zip(tyre_widths).zip(&mut measurements) {
@@ -983,6 +1045,7 @@ fn draw_part(
     textures: &BTreeMap<String, Texture>,
     report: &mut Value,
     files: &mut BTreeMap<String, Vec<u8>>,
+    material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<()> {
     let template = TEMPLATES[k];
     let size = design.size();
@@ -1042,16 +1105,33 @@ fn draw_part(
                     .shaders
                     .get(id.0 as usize)
                     .ok_or("Wheel shader index")?;
+                let mat_ov = material_overrides.and_then(|ov| {
+                    let v_name = material.name.as_deref().unwrap_or("");
+                    let diff = rageconv::convert::material_overrides::shader_tex_name(material, "DiffuseSampler");
+                    let spec = rageconv::convert::material_overrides::shader_tex_name(material, "SpecSampler");
+                    ov.find_for_shader(id.0 as usize, v_name, diff.as_deref(), spec.as_deref())
+                        .filter(|m| m.has_edits())
+                });
                 if !ids.contains_key(&id) {
                     ids.insert(id, d.shaders.len() as i64);
-                    d.shaders.push(if is_tyre {
+                    let mut sh = if is_tyre {
                         whole_wheel::tyre_shader(name, &textures, &reference.sh, material, &mut used)?
                     } else {
                         shader(name, material, &reference.sh, &textures, &mut used)?
-                    })
+                    };
+                    if let Some(ov) = mat_ov {
+                        apply_wheel_override(name, material, ov, &mut sh, &textures, &mut used)?;
+                    }
+                    d.shaders.push(sh);
                 }
                 let mut v = vertices(g, Units::new(size.outer, size.width()), &reference)?;
-                let paint = if is_tyre { whole_wheel::PAINT } else { RimPaint::of(material) };
+                let paint = if mat_ov.is_some_and(|o| o.color.is_some() || o.chrome == Some(true) || o.preset.as_deref() == Some("chrome")) {
+                    RimPaint::Chrome
+                } else if is_tyre {
+                    whole_wheel::PAINT
+                } else {
+                    RimPaint::of(material)
+                };
                 paint.apply(&mut v);
                 whole_wheel::encode(&mut model, v, g, ids[&id], &reference.formats)?;
             }
@@ -1112,7 +1192,7 @@ pub(super) fn shared_rim(
     add_solids(stem, &mut textures);
     let mut report = json!({"resources":{},"hashes":{}});
     let mut files = BTreeMap::new();
-    draw_part(vi, stem, stem, 0, &design, &textures, &mut report, &mut files)?;
+    draw_part(vi, stem, stem, 0, &design, &textures, &mut report, &mut files, None)?;
     Ok((files, report))
 }
 

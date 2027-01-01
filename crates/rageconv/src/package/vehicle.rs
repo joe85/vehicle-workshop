@@ -657,7 +657,7 @@ pub fn build(
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     // Only the conversion tells whether a car has usable wheels, so it also runs while the donor's are selected.
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies, bike))
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies, bike, material_overrides))
         .flatten();
     let custom_wheels = assembly.is_some();
     let assembly = assembly.filter(|_| wheel_choice == wheels::Wheels::Own);

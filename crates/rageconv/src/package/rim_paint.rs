@@ -392,6 +392,50 @@ fn finish_map(
     }
 }
 
+/// Custom finish map for user-edited stock wheel materials.
+pub(super) fn custom_finish_map(model: &str, metallic: u8, roughness: u8) -> Result<Texture> {
+    let white = rageconv::textures::solid::solid_texture(model, &format!("rvc_wfin_{metallic:02x}{roughness:02x}"), [255; 3]);
+    finish_map(
+        model,
+        &white,
+        &format!("custom_{metallic:02x}_{roughness:02x}"),
+        [metallic, roughness],
+        &[255; 256],
+    )
+}
+
+/// Tint an existing wheel diffuse texture by an sRGB color.
+pub(super) fn custom_tinted_texture(model: &str, colour: &Texture, rgb: [u8; 3]) -> Result<Texture> {
+    let source = colour.name.as_deref().unwrap_or("wheel");
+    let name = format!("rvc_wtint_{:08x}_{:02x}{:02x}{:02x}", j(source), rgb[0], rgb[1], rgb[2]);
+    let mut mips = vec![];
+    for (level, mip) in colour.mips.iter().enumerate() {
+        let (w, h_dim) = mip_dims(colour.width, colour.height, level as u32);
+        let mut data = decode_rgba(mip, w as usize, h_dim as usize, colour.dxgi_format)
+            .map_err(|e| format!("Wheel texture {source}: {e}"))?
+            .data;
+        for px in data.chunks_exact_mut(4) {
+            px[0] = ((u16::from(px[0]) * u16::from(rgb[0])) / 255) as u8;
+            px[1] = ((u16::from(px[1]) * u16::from(rgb[1])) / 255) as u8;
+            px[2] = ((u16::from(px[2]) * u16::from(rgb[2])) / 255) as u8;
+        }
+        mips.push(data);
+    }
+    Ok(Texture {
+        width: colour.width,
+        height: colour.height,
+        mip_count: mips.len() as i64,
+        dxgi_format: 29,
+        depth: 1,
+        dimension: 2,
+        mips: mips.into(),
+        key64: Some(h(&texture_key_name(model, &name))),
+        name_hash: Some(i64::from(j(&name))),
+        name: Some(name),
+        ..Default::default()
+    })
+}
+
 /// Grey of an sRGB colour, on the same scale.
 fn luma([r, g, b]: [u8; 3]) -> u8 {
     (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round() as u8
