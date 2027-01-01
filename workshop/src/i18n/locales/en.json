@@ -707,7 +707,7 @@
       "halogenFadeHelp": "Use stock halogen light types instead of instant-on LEDs (takes effect after rebuild)"
     },
     "materials": {
-      "tab": "Materials (Exp)",
+      "tab": "Materials",
       "loading": "Loading vehicle materials…",
       "unavailable": "Material inspection is unavailable for this vehicle.",
       "hideGlass": "Hide glass",

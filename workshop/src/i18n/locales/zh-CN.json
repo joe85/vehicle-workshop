@@ -707,7 +707,7 @@
       "halogenFadeHelp": "使用原版卤素灯类型替代瞬亮 LED（保存/重建后生效）"
     },
     "materials": {
-      "tab": "材质 (实验)",
+      "tab": "材质",
       "loading": "正在加载载具材质模型…",
       "unavailable": "此载具暂不支持材质检测。",
       "hideGlass": "隐藏玻璃",
