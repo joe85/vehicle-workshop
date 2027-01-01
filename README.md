@@ -48,6 +48,8 @@ Updating Workshop leaves installed vehicles unchanged. Open a vehicle to see if 
 
 Workshop checks prepared files when you install a vehicle. If the saved conversion is out of date, Workshop rebuilds it from the original import. Without that import, you can still reinstall the saved package as it is. Import the original archive again to get the latest conversion fixes.
 
+**Rebuild and reinstall all vehicles** builds and verifies each replacement in a temporary folder on the game drive. Allow extra space for the rebuilt vehicles. Workshop keeps the installed packages in place until it can register the fleet and swap the folders. If installation stops, retry from the results dialog before closing it. Closing the dialog discards any pending replacements.
+
 ## Import and install a vehicle
 
 **The Workshop menu automatically raises GTA VI 1.0.2.1's vehicle model pool from 350 to 512 slots at startup.** Workshop reserves 327 slots for the game, leaving room for **185 installed Workshop vehicles**. Check **Settings → Vehicle limit** for the selected installation.

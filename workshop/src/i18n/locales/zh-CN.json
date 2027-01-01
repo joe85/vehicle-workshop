@@ -216,7 +216,7 @@
     "reinstalled": "{{title}} · {{kind}}完成 · 已重新安装",
     "checking": "正在检查本地 GTA VI 资源",
     "convert": "正在转换全部三个细节层级",
-    "copying": "正在复制第 {{current}} / {{total}} 辆载具",
+    "checkVehicle": "正在检查第 {{current}} / {{total}} 辆载具",
     "register": "正在注册 {{count}} 辆载具",
     "native": "正在使用原版 {{model}} 的注册信息",
     "wheels": "保留上次安装的原版车轮模型",

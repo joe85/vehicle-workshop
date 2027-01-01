@@ -216,7 +216,7 @@
     "reinstalled": "{{title}} · {{kind}} complete · Reinstalled",
     "checking": "Checking local GTA VI resources",
     "convert": "Converting all three levels",
-    "copying": "Copying vehicle {{current}} of {{total}}",
+    "checkVehicle": "Checking vehicle {{current}} of {{total}}",
     "register": "Registering {{count}} vehicles",
     "native": "Using native {{model}} registration",
     "wheels": "Keeping native wheel models from previous installation",

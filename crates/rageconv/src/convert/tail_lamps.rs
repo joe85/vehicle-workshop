@@ -4,7 +4,8 @@
 //! with a tail lamp number at all. GTA VI only lights lamps on the joints of its lights. There such a lamp would stay
 //! next to dark, by day and by night.
 use super::lamps::{carrier, find_joint, has_same_light, HIGH_STOP, LAMP_JOINTS, LID, OUTER_TAILS};
-use super::signals::{area, body_joint, gap, joint, lamps, renumber, zones, Lamp, Point, Zones, ALWAYS_ON};
+use super::near::Near;
+use super::signals::{area, body_joint, joint, lamps, renumber, zones, Lamp, Point, Zones, ALWAYS_ON};
 use crate::gta6::island_indices;
 use crate::ir::{Bone, Fragment};
 use crate::skeleton::derive::cross;
@@ -84,10 +85,8 @@ fn always_on(lamps: &[Lamp], zones: &Zones, bones: &[Bone]) -> Vec<(usize, u8)> 
             None => groups.push((key, vec![i])),
         }
     }
-    let near = |group: &[usize]| {
-        let mut corners = group.iter().flat_map(|&i| lamps[i].corners);
-        corners.any(|p| switched.iter().any(|&q| gap(p, q) < NEAR_LAMP))
-    };
+    let switched = Near::new(switched, NEAR_LAMP);
+    let near = |group: &[usize]| group.iter().flat_map(|&i| lamps[i].corners).any(|p| switched.any(p, |_| true));
     let down = |group: &[usize]| {
         let faces = || group.iter().map(|&i| lamps[i].corners);
         faces().map(downwards).sum::<f32>() > FACING_DOWN * faces().map(area).sum::<f32>()

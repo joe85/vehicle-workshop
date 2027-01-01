@@ -216,7 +216,7 @@
     "reinstalled": "{{title}} · Tarefa concluída “{{kind}}” · Reinstalado",
     "checking": "Verificando recursos locais do GTA VI",
     "convert": "Convertendo os três níveis",
-    "copying": "Copiando veículo {{current}} de {{total}}",
+    "checkVehicle": "Verificando veículo {{current}} de {{total}}",
     "register": "Registrando veículos ({{count}})",
     "native": "Usando o registro nativo de {{model}}",
     "wheels": "Mantendo os modelos de rodas nativos da instalação anterior",

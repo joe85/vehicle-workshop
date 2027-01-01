@@ -46,7 +46,7 @@ pub(super) fn audio_available(dir: &Path) -> bool {
 pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: Option<&super::TuneSettings>) -> Result<Command> {
     let game = super::references::game(dir).ok_or("Choose the GTA VI game folder in Settings.")?;
     let vi = dir.join("references/1.0.2.1");
-    let donor = if !matches!(action, "prepare" | "rebuild" | "install") {
+    let donor = if !matches!(action, "prepare" | "reconvert" | "rebuild" | "install") {
         None
     } else if let Some(edit) = tune {
         edit.donor.clone()
@@ -59,7 +59,7 @@ pub(super) fn package(root: &Path, dir: &Path, name: &str, action: &str, tune: O
             .and_then(|p| serde_json::from_slice::<super::TuneSettings>(&fs::read(p).ok()?).ok())
             .and_then(|saved| saved.donor)
     };
-    super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"))?;
+    super::references::extract(&game, &vi, donor.as_deref(), !matches!(action,"tuning"|"prepare"|"reconvert"))?;
     let mut cmd = package_command(dir, Some(&game));
     cmd.arg(root)
         .arg(dir.join("imports"))

@@ -14,8 +14,9 @@ use crate::convert::signals::{area, is_front_joint, is_headlight_joint};
 use crate::skeleton::derive::{emitter_faces, rear_lamp_bounds, rigid_faces, Face};
 use crate::textures::material_colour::source_name;
 use super::lens_glass::{is_red_or_orange, LensGlass, Place, SHARED_GLASS};
-use super::{lamp_reflector, lens_cut, recovery};
+use super::{face_grid::FaceGrid, lamp_reflector, lens_cut, recovery};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Python `variants` dict (source shader index -> variant shader index), insertion ordered.
 pub type Variants = Vec<(i64, i64)>;
@@ -157,6 +158,49 @@ fn v_shader(sh: &Shader) -> &str {
         .get("v_shader")
         .and_then(|v| v.as_str())
         .unwrap_or("")
+}
+
+fn rear_overlay(sh: &Shader) -> bool {
+    sh.name.as_deref() == Some("standard_vehicle_alpha")
+        && matches!(v_shader(sh), "vehicle_badges" | "vehicle_decal" | "vehicle_decal2")
+}
+
+/// What the selected meshes can use. The source's finest mesh supplies the reference
+/// shapes for the lenses, even when a coarser mesh has no glass to bind to them.
+#[derive(Default)]
+pub(super) struct GlassUse {
+    pub windows: bool,
+    pub front: bool,
+    pub rear: bool,
+}
+
+impl GlassUse {
+    pub(super) fn selected(d: &ir::Drawable, slots: &[usize], shaders: &[Shader], bones: &[Bone]) -> Self {
+        let mut used = Self::default();
+        let models = slots.iter().filter_map(|&i| d.lods[i].as_ref()).flat_map(|l| &l.models);
+        for g in models.flat_map(|m| &m.geometries) {
+            let sh = &shaders[g.shader_index as usize];
+            let window = sh.name.as_deref() == Some("standard_vehicle_glass");
+            used.windows |= window;
+            if v_shader(sh) == "vehicle_vehglass" {
+                // Rear covers can be on any joint. FrontLenses excludes named panes,
+                // but still handles door-mounted mirror signals.
+                used.rear = true;
+                used.front |= window && !g.bone_palette.as_ref().is_some_and(|palette| {
+                    palette.iter().all(|&i| bones.get(i as usize).is_some_and(|b| super::lens_glass::is_pane(&b.name)))
+                });
+            } else if rear_overlay(sh) {
+                // For decals, cover_faces accepts only triangles on explicit rear lamp joints.
+                used.rear |= g.bone_palette.iter().flatten().any(|&i| {
+                    bones.get(i as usize).is_some_and(|b| is_rear_joint(&b.name.to_ascii_lowercase()))
+                });
+            }
+            if used.front {
+                break; // Front glass also needs both other passes.
+            }
+        }
+        used
+    }
 }
 
 fn material(sh: &Shader) -> &MaterialInstance {
@@ -739,14 +783,22 @@ impl<'a> RearEmitters<'a> {
             let lamp = SwitchedLamp::new(_subset(g, &mask), sh, bones, registry)?;
             let (slots, _) = dominant(&lamp.geometry.vertices);
             let positions = rows3_f32(&lamp.geometry.vertices.positions);
+            // A draw can mix tail lamps (emissive) and other lamps (diffuse).
+            // Resolve each picture and its UVs on first use, including missing inputs.
+            let (mut emissive, mut diffuse) = (None, None);
             for face in tris(&lamp.geometry.indices) {
                 let name = &lamp.joints[slots[face[0]]];
                 let on_material = pictures.entry((g.shader_index, family(name))).or_default();
-                let (Some(texture), Some(uv)) = lamp.picture(name)? else { continue };
-                if let Some(peak) = self.peak(&texture, uv, face) {
+                let entry = if is_tail_joint(name) { &mut emissive } else { &mut diffuse };
+                let picture = match entry {
+                    Some(picture) => picture,
+                    None => entry.insert(lamp.picture(name)?),
+                };
+                let (Some(texture), Some(uv)) = picture else { continue };
+                if let Some(peak) = self.peak(texture, uv, face) {
                     let sample = (peak, area(face.map(|i| positions[i])).into());
                     on_material.push(sample);
-                    samples.entry((texture, both_sides(name))).or_default().push(sample);
+                    samples.entry((texture.clone(), both_sides(name))).or_default().push(sample);
                 }
             }
         }
@@ -1162,6 +1214,8 @@ struct RearLamp {
     hi: [f32; 3],
     /// Triangles of the lamp itself.
     faces: Vec<Face>,
+    /// Built only for lamps that a cover reaches. Emitter geometry stays fixed after construction.
+    face_grid: OnceLock<FaceGrid>,
     /// Separate pane of its own size in front of the lamp, for example clear glass in a hole of a red cover.
     pane: Vec<Face>,
     /// Whether that pane sits in a hole of a larger cover.
@@ -1276,7 +1330,13 @@ impl RearLamp {
 
     /// Distance from `p` to the lamp for somebody who looks at the rear of the car.
     fn depth_behind(&self, p: [f32; 3], view: f64) -> Option<f32> {
-        self.faces.iter().filter_map(|f| depth(f, p, view)).filter(|d| (0. ..=COVER_DEPTH).contains(d)).reduce(f32::min)
+        // The exact depth rounds to f32 before the reach test, so keep the next value as slack.
+        let drop = view * f64::from(COVER_DEPTH.next_up());
+        let grid = self.face_grid.get_or_init(|| FaceGrid::new(&self.faces));
+        grid.near(&self.faces, p, drop)
+            .filter_map(|f| depth(f, p, view))
+            .filter(|d| (0. ..=COVER_DEPTH).contains(d))
+            .reduce(f32::min)
     }
 }
 
@@ -1298,15 +1358,20 @@ fn depth(face: &Face, p: [f32; 3], view: f64) -> Option<f32> {
     (u >= 0. && v >= 0. && w >= 0.).then_some((u * a[1] + v * b[1] + w * c[1] - p[1]) as f32)
 }
 
-/// Share of a surface that has the other one within `reach` before or behind it, seen from the rear.
-pub(crate) fn overlap<'a>(faces: &[Face], other: impl Iterator<Item = &'a Face> + Clone, reach: f32) -> f64 {
+/// Share of a surface with another one within `reach` along the car. The caller can narrow the
+/// candidate triangles at each sample, but the same depth test decides coverage in either direction.
+pub(super) fn overlap<'a, I: Iterator<Item = &'a Face>>(
+    faces: &[Face],
+    candidates: impl Fn([f32; 3]) -> I,
+    reach: f32,
+) -> f64 {
     let (mut hidden, mut total) = (0., 0.);
     for f in faces {
         let side = |i: usize, k: usize| f[i][k] - f[0][k];
         let area = (side(1, 0) * side(2, 2) - side(1, 2) * side(2, 0)).abs();
         let points = samples(&f.map(|p| p.map(|x| x as f32)));
-        let covered = |p: &&[f32; 3]| other.clone().any(|o| depth(o, **p, 0.).is_some_and(|d| d.abs() <= reach));
-        hidden += area * points.iter().filter(covered).count() as f64 / points.len() as f64;
+        let covered = |&p: &[f32; 3]| candidates(p).any(|o| depth(o, p, 0.).is_some_and(|d| d.abs() <= reach));
+        hidden += area * points.into_iter().filter(covered).count() as f64 / points.len() as f64;
         total += area;
     }
     if total > 0. { hidden / total } else { 0. }
@@ -1371,6 +1436,7 @@ impl<'a> RearLenses<'a> {
             };
             result.lamps.push(RearLamp {
                 faces: emitters.iter_mut().find(|(n, _)| *n == name).map(|(_, f)| std::mem::take(f)).unwrap_or_default(),
+                face_grid: OnceLock::new(),
                 name,
                 joint: joint as i64,
                 part: carrier(source, own),
@@ -1406,10 +1472,10 @@ impl<'a> RearLenses<'a> {
             .collect();
         for lamp in self.lamps.iter_mut().filter(|l| !l.is_tail()) {
             let (panes, covers): (Vec<_>, Vec<_>) = glass.iter().filter(|g| g.0 == lamp.part).partition(|g| {
-                lamp.fits_pane(g.1) && overlap(&lamp.faces, g.2.iter(), COVER_DEPTH) >= PANE_COVER
+                lamp.fits_pane(g.1) && overlap(&lamp.faces, |_| g.2.iter(), COVER_DEPTH) >= PANE_COVER
             });
             let pane: Vec<Face> = panes.into_iter().flat_map(|g| g.2.iter().copied()).collect();
-            if overlap(&pane, covers.iter().flat_map(|g| &g.2), COVER_DEPTH) <= PANE_OVERLAP {
+            if overlap(&pane, |_| covers.iter().flat_map(|g| &g.2), COVER_DEPTH) <= PANE_OVERLAP {
                 let around = |b: &Box3| {
                     [0, 2].iter().all(|&k| b.0[k] <= lamp.lo[k] && b.1[k] >= lamp.hi[k])
                         && b.0[1] - COVER_DEPTH < lamp.hi[1]
@@ -1553,7 +1619,7 @@ impl<'a> RearLenses<'a> {
         let close: Vec<bool> = faces.iter().map(|f| own.touches(&f.map(|i| pos[i]))).collect();
         let on: Vec<_> = faces.iter().zip(&close).filter(|(_, close)| **close).map(|(f, _)| *f).collect();
         let surface: Vec<Face> = on.iter().map(|f| f.map(|i| pos[i].map(f64::from))).collect();
-        if on.is_empty() || overlap(&own.faces, surface.iter(), CLOSE) < CLOSE_COVER {
+        if on.is_empty() || overlap(&own.faces, |_| surface.iter(), CLOSE) < CLOSE_COVER {
             return vec![(lens, None)];
         }
         let Some(colour) = self.glass.solid_colour(picture, &places(&lens.vertices, &on)) else {
@@ -1605,12 +1671,7 @@ impl<'a> RearLenses<'a> {
         let alpha = sh.name.as_deref() == Some("standard_vehicle_alpha");
         let v = &g.vertices;
         if self.lamps.is_empty()
-            || !(glass
-                || (alpha
-                    && matches!(
-                        v_shader(sh),
-                        "vehicle_badges" | "vehicle_decal" | "vehicle_decal2"
-                    )))
+            || !(glass || rear_overlay(sh))
             || v.blend_indices.is_none()
             || v.blend_weights.is_none()
             || g.bone_palette.as_ref().is_none_or(Vec::is_empty)
@@ -1716,6 +1777,7 @@ impl<'a> RearLenses<'a> {
 }
 
 /// State of Python `split_lenses` computed when the generator starts.
+#[derive(Default)]
 pub struct SplitLenses {
     boxes: Vec<Box3>,
     emissive: HashSet<String>,
@@ -1728,6 +1790,9 @@ impl SplitLenses {
         bones: &[Bone],
         shaders: &[Shader],
     ) -> Result<SplitLenses, String> {
+        if !geometries.iter().any(|g| v_shader(&shaders[g.shader_index as usize]) == "vehicle_vehglass") {
+            return Ok(Self::default());
+        }
         let boxes = _tail_boxes(geometries, bones, shaders);
         let mut emissive = HashSet::new();
         for s in shaders {
@@ -1944,6 +2009,47 @@ fn _uses(_: ir::Model, _: Value) {}
 #[cfg(test)]
 mod rear_tests {
     use super::*;
+
+    #[test]
+    fn glass_setup_only_uses_the_selected_meshes() {
+        let shader = |source: &str, name: &str| {
+            let mut sh = Shader { name: Some(name.into()), ..Default::default() };
+            sh.extras.set("v_shader", source);
+            sh
+        };
+        let shaders = [
+            shader("vehicle_vehglass", "standard_vehicle_glass"),
+            shader("vehicle_lightsemissive", "standard_vehicle_emissive_layer"),
+            shader("vehicle_decal2", "standard_vehicle_alpha"),
+        ];
+        let bones = ["door_dside_f", "windscreen", "taillight_l"].map(|name| Bone {
+            name: name.into(), ..Default::default()
+        });
+        let draw = |shader_index, bone| Geometry {
+            shader_index, bone_palette: Some(vec![bone]), ..Default::default()
+        };
+        let level = |geometries| Some(ir::Lod {
+            models: vec![ir::Model { geometries, ..Default::default() }], ..Default::default()
+        });
+        let d = ir::Drawable {
+            lods: vec![
+                level(vec![draw(0, 0)]), // Mirror signal on a door
+                level(vec![draw(0, 1)]), // Windscreen only
+                level(vec![draw(1, 2), draw(2, 0)]), // Emitter and unrelated decal
+                level(vec![draw(2, 2)]), // Rear cover drawn with a decal
+            ],
+            ..Default::default()
+        };
+        let usage = |slots: &[usize]| {
+            let used = GlassUse::selected(&d, slots, &shaders, &bones);
+            (used.windows, used.front, used.rear)
+        };
+        assert_eq!(usage(&[2]), (false, false, false));
+        assert_eq!(usage(&[2, 2]), (false, false, false));
+        assert_eq!(usage(&[2, 0]), (true, true, true));
+        assert_eq!(usage(&[3]), (false, false, true));
+        assert_eq!(usage(&[1, 3]), (true, false, true));
+    }
 
     fn mapped(
         reg: &ShaderRegistry,
@@ -2303,6 +2409,27 @@ mod rear_tests {
     }
 
     #[test]
+    fn rear_depth_matches_all_faces_at_both_view_angles() {
+        // Tiny strips with gaps between them, plus a triangle spanning the grid.
+        let mut faces: Vec<Face> = (0..32).flat_map(|i| (0..32).map(move |j| {
+            let (x, z) = (i as f64 / 128., j as f64 / 128.);
+            [[x, 0.09, z], [x + 0.005, 0.09, z], [x, 0.09, z + 0.005]]
+        })).collect();
+        faces.push([[0., 0.1, 0.], [0.25, 0.1, 0.], [0., 0.1, 0.25]]);
+        let lamp = RearLamp { faces, ..Default::default() };
+        for view in VIEWS {
+            for i in -1..=33 {
+                for j in -1..=34 {
+                    let p = [i as f32 / 128., 0., j as f32 / 128.];
+                    let full = lamp.faces.iter().filter_map(|f| depth(f, p, view))
+                        .filter(|d| (0. ..=COVER_DEPTH).contains(d)).reduce(f32::min);
+                    assert_eq!(lamp.depth_behind(p, view), full, "{p:?} at {view}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn glass_belongs_to_the_lamp_behind_it() {
         let lamp = |name: &str, part, x: [f32; 2], z: [f32; 2]| {
             let corner = |i: usize, k: usize| [x[i], -2., z[k]];
@@ -2489,7 +2616,11 @@ mod rear_tests {
             ("taillight_m", NdArray::from_f64(vec![4, 4], &bind)),
         ]
         .map(|(name, m)| Bone { name: name.into(), inverse_bind: Some(m), ..Default::default() });
-        assert_eq!(SplitLenses::new(&[], &bones, &[])?.lamp_y, [-2.5, -2.5]);
+        assert!(SplitLenses::new(&[], &bones, &[])?.lamp_y.is_empty());
+        let mut glass = Shader::default();
+        glass.extras.set("v_shader", "vehicle_vehglass");
+        let panel = Geometry { shader_index: 0, ..Default::default() };
+        assert_eq!(SplitLenses::new(&[panel], &bones, &[glass])?.lamp_y, [-2.5, -2.5]);
         Ok(())
     }
 
@@ -2553,6 +2684,55 @@ mod rear_tests {
         Ok(())
     }
 
+
+    #[test]
+    fn mixed_lamps_keep_separate_pictures_and_uvs_per_draw() -> Result<(), String> {
+        let reg = ShaderRegistry::load()?;
+        let source = Shader { name: Some("vehicle_lightsemissive".into()), ..Default::default() };
+        let mut sh = mapped(&reg, &source, LAYER_LAMP, 3)?;
+        let mat = sh.material.as_deref_mut().unwrap();
+        let mut tail = Dict::new();
+        tail.set("source_texture", "Tail");
+        let slot = mat.schema.param("EmissiveTex")?.slot.unwrap() as usize;
+        mat.textures[slot] = Some(tail);
+        let mut missing = sh.clone();
+        let mat = missing.material.as_deref_mut().unwrap();
+        let slot = mat.schema.param("DiffuseTex")?.slot.unwrap() as usize;
+        mat.textures[slot] = None;
+
+        let atlas = |left, right| ir::Texture {
+            width: 2, height: 1, dxgi_format: 28,
+            mips: vec![vec![left, 0, 0, 255, right, 0, 0, 255]].into(),
+            ..Default::default()
+        };
+        let textures = HashMap::from([("fixture".to_owned(), atlas(60, 90)), ("tail".to_owned(), atlas(120, 180))]);
+        let bones = ["taillight_l", "brakelight_l"].map(|name| Bone { name: name.into(), ..Default::default() });
+        // Alternate between the two lamps twice. Only the first draw has a diffuse picture.
+        let draw = |shader_index| Geometry {
+            shader_index,
+            bone_palette: Some(vec![0, 1]),
+            indices: NdArray::from_u32(vec![4, 3], &[0, 1, 2, 3, 4, 5].repeat(2)),
+            vertices: VertexData {
+                positions: NdArray::from_f32(vec![6, 3], &[0., 0., 0., 1., 0., 0., 0., 0., 1.].repeat(2)),
+                uvs: vec![
+                    Some(NdArray::from_f32(vec![6, 2], &[0.25, 0.5].repeat(6))),
+                    Some(NdArray::from_f32(vec![6, 2], &[0.75, 0.5].repeat(6))),
+                ],
+                blend_weights: Some(NdArray::from_u8(vec![6, 1], &[255; 6])),
+                blend_indices: Some(NdArray::from_u8(vec![6, 1], &[0, 0, 0, 1, 1, 1])),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut emitters = RearEmitters::new(Some(&textures), vec![], vec![]);
+        emitters.measure([draw(0), draw(1)].iter(), &bones, &[sh, missing], &reg)?;
+        for i in [0, 1] {
+            assert_eq!(emitters.shown[&(i, family("taillight_l"))], linear(180));
+        }
+        assert_eq!(emitters.shown[&(0, family("brakelight_l"))], linear(60));
+        assert_eq!(emitters.shown[&(1, family("brakelight_l"))], FULL_STRENGTH);
+        Ok(())
+    }
 
     #[test]
     fn dark_lamp_textures_get_full_strength_per_lamp() -> Result<(), String> {

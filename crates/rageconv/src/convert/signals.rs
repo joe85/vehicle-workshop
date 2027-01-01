@@ -13,6 +13,7 @@
 use super::chunks::remap_glass_geometries;
 use super::lamps::{attach_lamps, carrier, find_joint, is_lamp, plain_name, separate, HIGH_STOP, LID, SPARE};
 use super::lenses::light_lenses;
+use super::near::Near;
 use crate::gta6::island_indices;
 use crate::gta6::lamp_lenses::{_subset, dominant, rows3_f32, tris};
 use crate::ir::{Bone, Drawable, Fragment, Geometry, Lod, Shader};
@@ -370,11 +371,12 @@ fn places(plan: &[(&Lamp, Target)], target: Target) -> Vec<(usize, Point)> {
     let mut lamps: Vec<&Lamp> = with(target).collect();
     if let Some(side) = HIGH_BEAM.iter().position(|name| target == Target::Joint(name)).filter(|_| !lamps.is_empty()) {
         let low: Vec<_> = with(Target::Joint(LOW_BEAM[side])).collect();
-        let near = |l: &&Lamp| low.iter().any(|h| gap(h.at, l.at) < NEAR_HEADLIGHT);
-        if lamps.iter().any(near) {
-            lamps.retain(near);
-        } else if !low.is_empty() {
-            lamps = low;
+        if !low.is_empty() {
+            let neighbours = Near::new(low.iter().map(|h| h.at), NEAR_HEADLIGHT);
+            lamps.retain(|l| neighbours.any(l.at, |_| true));
+            if lamps.is_empty() {
+                lamps = low;
+            }
         }
     }
     lamps.into_iter().flat_map(|l| l.corners.map(|p| (l.bone, p))).collect()
@@ -386,11 +388,16 @@ pub(super) fn joint(d: &mut Drawable, name: &'static str, lamps: &[(usize, Point
     let Some(skeleton) = &mut d.skeleton else { return Ok(None) };
     let bones = &mut skeleton.bones;
     let parts: Vec<_> = lamps.iter().map(|l| carrier(bones, l.0)).collect();
-    let Some(&most) = parts.iter().max_by_key(|&&p| parts.iter().filter(|&&q| q == p).count()) else {
+    // Count each corner once. Keep the original order so the last corner wins a tie.
+    let mut counts = vec![0usize; bones.len()];
+    for &part in &parts {
+        counts[part] += 1;
+    }
+    let Some(&most) = parts.iter().max_by_key(|&&part| counts[part]) else {
         return Ok(None);
     };
     let named = |b: &Bone| b.name.eq_ignore_ascii_case(name);
-    let own = (0..bones.len()).find(|&i| named(&bones[i]) && parts.contains(&carrier(bones, i)));
+    let own = (0..bones.len()).find(|&i| named(&bones[i]) && counts[carrier(bones, i)] > 0);
     if own.is_none() && !has_own_name(bones, most) {
         return Ok(None);
     }
@@ -743,6 +750,21 @@ pub(super) mod tests {
     }
 
     const LENS: (i64, u8, Point, f32, f32) = (HEADLIGHT, 1, [-0.7, 2., 0.4], 0.1, 0.1);
+
+    #[test]
+    fn lamp_joint_counts_corners_by_carrier_and_breaks_ties_in_source_order() {
+        let parent = |parts: &[i64]| {
+            let mut d = car(&[]).drawable;
+            let places: Vec<_> = parts.iter().map(|&p| (p as usize, [0.; 3])).collect();
+            let index = joint(&mut d, "drlight_lf", &places).unwrap()?;
+            Some(d.skeleton.unwrap().bones[index].parent)
+        };
+        assert_eq!(parent(&[]), None);
+        // The headlight and the chassis move together. The door moves independently.
+        assert_eq!(parent(&[HEADLIGHT, CHASSIS, DOOR]), Some(CHASSIS));
+        assert_eq!(parent(&[DOOR, CHASSIS]), Some(CHASSIS));
+        assert_eq!(parent(&[CHASSIS, DOOR]), Some(DOOR));
+    }
 
     fn check(parts: &[(i64, u8, Point, f32, f32)], moved: &[(&'static str, usize)], after: &[(&str, i128)]) -> Fragment {
         let mut frag = car(parts);

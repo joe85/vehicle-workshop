@@ -18,14 +18,16 @@ type Props = {
   queued:boolean
   run:(label:string,action:()=>Promise<void>)=>Promise<void>
   refresh:()=>Promise<Scan>
-  convert:(root:string,name:string)=>Promise<void>
-  install:(root:string,names:string[],progress:(text:string)=>void)=>Promise<Batch>
+  convert:(root:string,name:string,rebuildId:string)=>Promise<void>
+  install:(root:string,names:string[],progress:(text:string)=>void,rebuildId:string)=>Promise<Batch>
+  discard:(rebuildId:string)=>void
   stages:Record<string,string>
 }
 
-export function RebuildAll({data,busy,queued,run,refresh,convert,install,stages}:Props) {
+export function RebuildAll({data,busy,queued,run,refresh,convert,install,discard,stages}:Props) {
   const { t } = useTranslation()
   const dialog=useRef<HTMLDialogElement>(null)
+  const rebuildId=useRef("")
   const [plan,setPlan]=useState<ReturnType<typeof rebuildPlan>>()
   const [result,setResult]=useState<Awaited<ReturnType<typeof rebuildAll>>>()
   const [threads,setThreads]=useState(readThreads)
@@ -44,6 +46,7 @@ export function RebuildAll({data,busy,queued,run,refresh,convert,install,stages}
       const current=await refresh()
       if(!current.online||!current.packaging)throw new Error(t("rebuildAll.foldersError"))
       setPlan(rebuildPlan(current))
+      rebuildId.current=crypto.randomUUID()
       setResult(undefined)
       setStopping(false)
       stop.current=false
@@ -64,11 +67,11 @@ export function RebuildAll({data,busy,queued,run,refresh,convert,install,stages}
         scan:refresh,
         threads,
         progress:setProgress,
-        convert,
+        convert:(root,name)=>convert(root,name,rebuildId.current),
         install:async(root,names)=>{
           setInstalling(true)
           setProgress(undefined)
-          return install(root,names,setInstallStage)
+          return install(root,names,setInstallStage,rebuildId.current)
         },
         stopped:()=>stop.current,
       },names)
@@ -99,6 +102,7 @@ export function RebuildAll({data,busy,queued,run,refresh,convert,install,stages}
     <small id="rebuildThreadsHelp">{t("rebuildAll.threadsHelp")}</small>
     {summary}
     <dialog ref={dialog} className="rebuildDialog batchDialog" aria-labelledby="batchTitle"
+      onClose={()=>{if(result?.converted.length)discard(rebuildId.current)}}
       onCancel={e=>{if(busy)e.preventDefault()}}>
       <article>
         <h2 id="batchTitle">{result?result.remaining?t("rebuildAll.statusStopped"):t("rebuildAll.statusComplete"):

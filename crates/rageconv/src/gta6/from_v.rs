@@ -2393,14 +2393,19 @@ fn translate_drawable(
         }
     }
     let v5_bones = &skel.source_bones;
-    let mut rear_lenses = if o.derived_bones == "native" {
+    let glass = lamp_lenses::GlassUse::selected(d5, &sel, &shaders, v5_bones);
+    let mut rear_lenses = if glass.rear && o.derived_bones == "native" {
         let glass = super::lens_glass::LensGlass::new(assets, o.finish_namespace.as_deref());
         lamp_lenses::RearLenses::new(d5, v5_bones, bones, glass)
     } else {
         Default::default()
     };
-    let windows = super::window_glass::WindowGlass::new(d5, v5_bones)?;
-    let mut front_lenses = if o.derived_bones == "native" {
+    let windows = if glass.windows {
+        super::window_glass::WindowGlass::new(d5, v5_bones)?
+    } else {
+        Default::default()
+    };
+    let mut front_lenses = if glass.front && o.derived_bones == "native" {
         super::front_lenses::FrontLenses::new(d5, v5_bones, assets, &windows,
             o.finish_namespace.as_deref(), |piece, bone| rear_lenses.covers(piece, v5_bones, bone))?
     } else {

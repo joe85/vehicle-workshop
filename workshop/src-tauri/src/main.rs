@@ -16,6 +16,7 @@ mod references;
 use archive::extract;
 type PendingArchive = std::sync::Mutex<Option<archive::Catalog>>;
 mod jobs;
+mod rebuild;
 mod converter;
 mod launcher;
 use launcher::vehicle_limit;
@@ -463,6 +464,7 @@ async fn change_package(
     app: tauri::AppHandle,
     name: String,
     action: String,
+    rebuild_id: Option<String>,
     plate: Option<serde_json::Value>,
     restore_plates: Option<bool>,
     identifier: Option<serde_json::Value>,
@@ -511,10 +513,7 @@ async fn change_package(
             setup::prepare_pool(&dir, &root)?;
         }
         let _ = progress.send("Checking local GTA VI resources".to_owned());
-        let mut cmd = converter::package(&root, &dir, &name, if reconvert { "prepare" } else { &action }, tune.as_ref())?;
-        if reconvert {
-            cmd.arg("--force");
-        }
+        let mut cmd = converter::package(&root, &dir, &name, &action, tune.as_ref())?;
         if let Some(id) = identifier {
             if !matches!(action.as_str(), "prepare" | "rebuild") {
                 return Err("Unexpected car identifier for this operation".into());
@@ -562,6 +561,14 @@ async fn change_package(
                 return Err("Unexpected tune for this operation".into());
             }
             cmd.arg("--tune").arg(serde_json::to_string(&tune).map_err(err)?);
+        }
+        if reconvert {
+            let id = rebuild_id.ok_or("Missing rebuild session")?;
+            app.state::<rebuild::Rebuilds>().convert(id, &root, name, |folder| {
+                cmd.arg(folder);
+                run_package(cmd, &app, wheel_width_pct, None, &progress)?.ok_or("Missing rebuild verification".into())
+            })?;
+            return Ok(None);
         }
         run_package(cmd, &app, wheel_width_pct, job.as_ref(), &progress)?;
         Ok(if matches!(action.as_str(), "install" | "rebuild") {
@@ -643,6 +650,7 @@ struct RebuiltBatch {
 async fn install_rebuilt(
     app: tauri::AppHandle,
     names: Vec<String>,
+    rebuild_id: String,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
     root: PathBuf,
@@ -657,12 +665,14 @@ async fn install_rebuilt(
     tauri::async_runtime::spawn_blocking(move || {
         launcher::ensure_game_closed().map_err(err)?;
         let _ = progress.send("Checking local GTA VI resources".to_owned());
-        let mut list = tempfile::NamedTempFile::new().map_err(err)?;
-        serde_json::to_writer(list.as_file_mut(), &names).map_err(err)?;
-        let path = list.path().to_str().ok_or("Invalid temporary folder")?;
-        let cmd = converter::package(&root, &dir, path, "rebuild-batch", None)?;
-        let result = run_package(cmd, &app, wheel_width_pct, None, &progress)?.ok_or("Package update failed")?;
-        let mut batch: RebuiltBatch = serde_json::from_str(&result).map_err(err)?;
+        let mut batch = app.state::<rebuild::Rebuilds>().install(&rebuild_id, &root, &names, |vehicles| {
+            let mut list = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(list.as_file_mut(), vehicles).map_err(err)?;
+            let path = list.path().to_str().ok_or("Invalid temporary folder")?;
+            let cmd = converter::package(&root, &dir, path, "rebuild-batch", None)?;
+            let result = run_package(cmd, &app, wheel_width_pct, None, &progress)?.ok_or("Package update failed")?;
+            serde_json::from_str(&result).map_err(err)
+        })?;
         if !batch.installed.is_empty() {
             let _ = progress.send("Preparing Workshop menu and arrival effects".to_owned());
             batch.warning = setup::vehicle_plugins(&dir, &root, None);
@@ -977,14 +987,18 @@ fn open_repository() -> Result<()> {
 fn main() {
     updates::clean_previous_exe();
     tauri::Builder::default()
-        .on_window_event(|_, event| {
+        .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if updates::installing() {
                     api.prevent_close();
                 }
             }
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                window.state::<rebuild::Rebuilds>().clear();
+            }
         })
         .manage(PendingArchive::default())
+        .manage(rebuild::Rebuilds::default())
         .invoke_handler(tauri::generate_handler![
             scan,
             render_preview,
@@ -1020,6 +1034,7 @@ fn main() {
             car_features,
             change_package,
             install_rebuilt,
+            rebuild::discard_rebuilt,
             wheels::wheel_library,
             wheels::wheel_picture,
             wheels::choose_wheel_files,

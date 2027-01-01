@@ -195,9 +195,13 @@ fn ground_sheets(level: &Lod, shaders: &[Shader], wheels: &[bool], bones: &[Bone
             if on_wheels(g, wheels) {
                 continue;
             }
-            let see_through = !is_solid(shaders, g);
+            // Solid pieces only contribute their lowest point, regardless of connectivity.
+            if is_solid(shaders, g) {
+                body = faces.iter().flatten().map(|p| p[2]).fold(body, f32::min);
+                continue;
+            }
             for piece in pieces(&faces) {
-                if see_through && piece.top - piece.bottom <= SHEET_THICKNESS {
+                if piece.top - piece.bottom <= SHEET_THICKNESS {
                     sheets.push((m, k, piece));
                 } else {
                     body = body.min(piece.bottom);

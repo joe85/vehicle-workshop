@@ -6,6 +6,7 @@ pub mod entry;
 pub mod extras;
 pub mod geometry;
 pub mod glowing;
+mod near;
 pub mod ground;
 pub mod gunship;
 pub mod lamp_cover;

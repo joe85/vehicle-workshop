@@ -455,8 +455,9 @@ function Workshop(){
     if(message==="Keeping native wheel models from previous installation")return t("queue.wheels")
     const native=message.match(/^Using native (.+) registration$/)
     if(native)return t("queue.native",{model:native[1]})
-    const copying=message.match(/^Copying vehicle ([0-9]+) of ([0-9]+)$/)
-    if(copying)return t("queue.copying",{current:copying[1],total:copying[2]})
+    if(message==="Verifying rebuilt vehicle")return t("rebuildAll.checkingFiles")
+    const checking=message.match(/^Checking vehicle ([0-9]+) of ([0-9]+)$/)
+    if(checking)return t("queue.checkVehicle",{current:checking[1],total:checking[2]})
     const register=message.match(/^Registering ([0-9]+) vehicles$/)
     if(register)return t("queue.register",{count:Number(register[1])})
     const materials=message.match(/^Review ([0-9]+) material bindings across three levels in rvr-materials[.]json$/)
@@ -469,11 +470,11 @@ function Workshop(){
     if(wheels)return t("queue.nativeWheels",{reason:wheels[1]})
     return message
   }
-  async function packageJob(root:string,name:string,action:"prepare"|"reconvert"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes){
+  async function packageJob(root:string,name:string,action:"prepare"|"reconvert"|"install"|"rebuild"|"uninstall"|"delete",change?:Changes,rebuildId?:string){
     const progress=new Channel<string>()
     progress.onmessage=message=>{if(cancelling.current!==name)stage(name,packageProgress(message))}
     const {donor,tune,...other}=change??{}
-    const warning=await invoke<string|null>("change_package",{root,name,action,progress,...other,
+    const warning=await invoke<string|null>("change_package",{root,name,action,progress,rebuildId,...other,
       tune:tune?{...tune,donor:donor??undefined}:undefined,wheelWidthPct:readWheelWidthPct()})
     // Bulk rebuilds keep using the old package until installation succeeds.
     if(action==="reconvert")return
@@ -1018,14 +1019,15 @@ function Workshop(){
       </article>}
       <article><h3>{t("settings.conversion.title")}</h3><p>{t("settings.conversion.status", { packaging: data?.packaging?t("common.available"):t("common.unavailable"), previews: data?.previews?t("common.available"):t("common.unavailable") })}</p></article>
       <RebuildAll data={data} busy={exclusive} queued={queue.length>0} run={run} refresh={refresh} stages={stages}
-        convert={async(root,name)=>{
+        discard={rebuildId=>{void invoke("discard_rebuilt",{rebuildId}).catch(e=>setError(String(e)))}}
+        convert={async(root,name,rebuildId)=>{
           setPrepErrors(prev=>({...prev,[name]:""}))
-          try{await packageJob(root,name,"reconvert")}finally{stage(name,"")}
+          try{await packageJob(root,name,"reconvert",undefined,rebuildId)}finally{stage(name,"")}
         }}
-        install={async(root,names,show)=>{
+        install={async(root,names,show,rebuildId)=>{
           const progress=new Channel<string>()
           progress.onmessage=message=>show(packageProgress(message))
-          const batch=await invoke<Batch>("install_rebuilt",{root,names,progress,wheelWidthPct:readWheelWidthPct()})
+          const batch=await invoke<Batch>("install_rebuilt",{root,names,progress,rebuildId,wheelWidthPct:readWheelWidthPct()})
           setPackageRevisions(prev=>{
             const next={...prev}
             for(const name of batch.installed)next[name]=(prev[name]??0)+1

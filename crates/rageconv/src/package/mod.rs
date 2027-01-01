@@ -15,6 +15,8 @@ mod vehicle_scripts;
 use vehicle_scripts::popups;
 use vehicle_scripts::hydraulics as hydraulics_script;
 mod install;
+#[path = "../../../../shared/rebuild.rs"]
+mod rebuild;
 mod features;
 pub(crate) mod mods;
 mod native_audio;
@@ -198,13 +200,19 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let vi = Path::new(vi);
     let layouts = donors::all();
+    if action == "reconvert" {
+        let [folder] = extra else { return Err("Expected a rebuild folder".into()) };
+        let checked = install::reconvert(Path::new(root), Path::new(lib), name, vi, &layouts, folder)?;
+        println!("batch:{checked}");
+        return Ok(());
+    }
     if action == "rebuild-batch" {
         if !extra.is_empty() {
             return Err("Unexpected customization for this operation".into());
         }
-        // The names are in a file because a large fleet doesn't fit on a Windows command line.
-        let names: Vec<String> = serde_json::from_slice(&fs::read(name)?)?;
-        let batch = install::rebuild_batch(Path::new(root), Path::new(lib), &names, vi, &layouts)?;
+        // A large fleet doesn't fit on a Windows command line.
+        let vehicles: Vec<rebuild::Rebuilt> = serde_json::from_slice(&fs::read(name)?)?;
+        let batch = install::rebuild_batch(Path::new(root), Path::new(lib), &vehicles, vi, &layouts)?;
         println!("batch:{}", serde_json::to_string(&batch)?);
         return Ok(());
     }
