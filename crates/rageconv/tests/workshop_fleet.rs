@@ -398,16 +398,18 @@ fn rebuild_vehicle_fixtures() {
         let mut wheel = None;
         let mut grip = None;
         let manifest = fs::read_to_string(pkg.join("rvr-package.ini")).unwrap();
-        for suffix in rageconv::lod::LodMap::body(&manifest).unwrap().physical() {
+        let lods = rageconv::lod::LodMap::body(&manifest).unwrap();
+        let finest = lods.slots()[0];
+        for suffix in std::iter::once(finest).chain(lods.physical().filter(|&s| s != finest)) {
             let stem = format!("{name}{suffix}");
             let body = fs::read(pkg.join(format!("addon/{stem}.zft"))).unwrap();
             let expected = counts.map(|(high, base)| match suffix {
-                "_hi" => [high; 4],
+                s if s == finest => [high; 4],
                 "_mid" => [high, base, base, base],
                 _ => [base; 4],
             });
             let current = check_body(&body, suffix == "_mid", model == "bell47", expected);
-            if suffix == "_hi" {
+            if suffix == finest {
                 wheel = current;
             }
             assert_eq!(current, wheel, "steering joint index changed in {stem}");

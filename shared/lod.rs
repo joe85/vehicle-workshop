@@ -61,7 +61,8 @@ impl LodMap {
         };
         let map: Self =
             serde_json::from_str(value.trim()).map_err(|_| "Invalid body LOD mapping")?;
-        if entries.next().is_some() || map.0[0] != Lod::Hi {
+        // Older shared packages used only _hi. New ones use the base model.
+        if entries.next().is_some() || map.0[0] == Lod::Mid {
             return Err("Invalid body LOD mapping");
         }
         Ok(map)
@@ -88,7 +89,11 @@ mod tests {
         assert_eq!(map.slots(), ["_hi"; 3]);
         assert_eq!(serde_json::to_string(&map).unwrap(), r#"["hi","hi","hi"]"#);
         assert!(LodMap::body(&format!("{ini}\n{ini}")).is_err());
+        let shared = LodMap::body(r#"body_lods = ["base","base","base"]"#).unwrap();
+        assert_eq!(shared.slots(), [""; 3]);
+        assert_eq!(shared.physical().collect::<Vec<_>>(), [""]);
         for bad in [
+            r#"["mid","mid","base"]"#,
             r#"["hi","base","mid"]"#,
             r#"["hi","hi","mid"]"#,
             r#"["hi","../bad","base"]"#,

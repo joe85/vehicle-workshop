@@ -129,12 +129,12 @@ impl BodySources {
     }
 
     /// Plan physical files before rig preparation, fragment clones or level workers.
-    pub(super) fn lod_map(
+    pub(super) fn plan_workshop(
         &self,
-        plan: &[LevelSpec],
+        plan: &mut Vec<LevelSpec>,
         options: &ConvertOptions,
     ) -> Result<LodMap, String> {
-        let [hi, mid, base] = plan else {
+        let [hi, mid, base] = plan.as_slice() else {
             return Err("Invalid body level plan".into());
         };
         let same = |a: &LevelSpec, b: &LevelSpec| -> Result<bool, String> {
@@ -155,7 +155,10 @@ impl BodySources {
                 b.lods[0],
             ))
         };
-        let low = if same(hi, base)? { Lod::Hi } else { Lod::Base };
+        // The game needs a resource under the vehicle's unsuffixed name.
+        // When it doubles as the high body, keep the high conversion job
+        // (including lamp and wheel measurements) and drop the far job.
+        let high = if same(hi, base)? { Lod::Base } else { Lod::Hi };
         // A reduced YFT with one slot can still produce a real two-mesh
         // transition. Keep that job when fill_near_slot can add finer geometry.
         let indices = |spec: &LevelSpec| -> Result<usize, String> {
@@ -170,15 +173,21 @@ impl BodySources {
             if super::pipeline::blend_middle(hi, mid, options) && indices(hi)? > indices(mid)? {
                 Lod::Mid
             } else if mid.source == base.source && mid.lods.iter().all(|i| i == &base.lods[0]) {
-                low
+                Lod::Base
             } else if same(hi, mid)? {
-                Lod::Hi
+                high
             } else if same(base, mid)? {
-                low
+                Lod::Base
             } else {
                 Lod::Mid
             };
-        Ok(LodMap::try_from([Lod::Hi, middle, low])?)
+        if high == Lod::Base {
+            plan.pop();
+        }
+        if middle != Lod::Mid {
+            plan.remove(1);
+        }
+        Ok(LodMap::try_from([high, middle, Lod::Base])?)
     }
 
     /// Planning has inspected every file. Give the last consumer the original
@@ -246,8 +255,8 @@ mod tests {
             Ok((0..sources.fragment(p)?.drawable.lods.len()).collect())
         })
         .unwrap();
-        let map = sources.lod_map(&plan, &ConvertOptions::default()).unwrap();
-        plan.retain(|spec| map.physical().any(|s| s == spec.level));
+        let map = sources.plan_workshop(&mut plan, &ConvertOptions::default()).unwrap();
+        assert_eq!(plan[0].level, "_hi");
         let jobs = sources.into_jobs(plan).unwrap();
         assert_eq!(jobs.len(), map.physical().count());
         map
@@ -257,9 +266,13 @@ mod tests {
     fn fallback_slots_schedule_only_distinct_body_jobs() {
         let hi = || fixture("test_hi.yft", &[0]);
         let base = |ids: &[i64]| fixture("test.yft", ids);
-        assert_eq!(mapping(vec![hi()]).slots(), ["_hi"; 3]);
-        assert_eq!(mapping(vec![base(&[0])]).slots(), ["_hi"; 3]);
-        assert_eq!(mapping(vec![hi(), base(&[0])]).slots(), ["_hi"; 3]);
+        assert_eq!(mapping(vec![hi()]).slots(), [""; 3]);
+        assert_eq!(mapping(vec![base(&[0])]).slots(), [""; 3]);
+        assert_eq!(mapping(vec![hi(), base(&[0])]).slots(), [""; 3]);
+        assert_eq!(
+            mapping(vec![hi(), fixture("test_mid.yft", &[1]), base(&[0])]).slots(),
+            ["", "_mid", ""]
+        );
         assert_eq!(
             mapping(vec![hi(), base(&[0, 1])]).slots(),
             ["_hi", "_hi", ""]

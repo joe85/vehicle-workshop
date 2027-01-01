@@ -1108,7 +1108,7 @@ mod tests {
             let output = converter::package(&root, app, &model, action, None).unwrap()
                 .env("PATH", r"C:\Windows\System32").output().unwrap();
             assert!(output.status.success(), "{action}: {}", String::from_utf8_lossy(&output.stderr));
-            assert_eq!(root.join(&model).join("addon").join(format!("{model}_hi.zft")).is_file(), action=="install");
+            assert_eq!(root.join(&model).join("addon").join(format!("{model}.zft")).is_file(), action=="install");
             assert_eq!(root.parent().unwrap().join("rvr_generated/lights_and_vehicleinfo.zmt").is_file(), action=="install");
         }
         assert!(!library.join(&name).exists());

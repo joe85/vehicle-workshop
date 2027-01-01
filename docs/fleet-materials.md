@@ -60,6 +60,9 @@ comparison logic on synthetic data without local imports or game references.
 Workshop stores three distance references even when an asset uses fewer files.
 For example, `body_lods = ["hi","hi","base"]` in `rvr-package.ini` means the
 first two slots use the high body and the last uses the unsuffixed body.
+When all three match, Workshop converts the high body once and writes only
+the unsuffixed `<model>.zft`, which the game needs to register the vehicle.
+All three slots then use `body_lods = ["base","base","base"]`.
 Each rim and tyre can have its own `lods` array in `rvr-wheels.txt`. Packages
 without a mapping use three separate files. Rebuild to apply sharing to an
 existing vehicle.

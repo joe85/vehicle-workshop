@@ -678,7 +678,7 @@ fn stamp_with(
         hash.update(b"native-engine-v2");
     }
     hash.update(b"native-windows-2");
-    hash.update(b"shared-lods-1");
+    hash.update(b"shared-lods-2");
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -1713,17 +1713,23 @@ mod tests {
         assert!(verified(path, name, &layouts).is_err());
         fs::write(&ini, &compact)?;
         assert_eq!(verified(path, name, &layouts)?, "banshee");
-        fs::write(&ini, format!("{compact}\nsingle_gta5.zft = {}\n", digest(b"body")))?;
+        let compact = compact.replace(r#"["hi","hi","hi"]"#, r#"["base","base","base"]"#)
+            .replace("single_gta5_hi.zft", "single_gta5.zft");
+        fs::write(&ini, &compact)?;
+        assert!(verified(path, name, &layouts).is_err());
+        fs::rename(path.join("addon/single_gta5_hi.zft"), path.join("addon/single_gta5.zft"))?;
+        assert_eq!(verified(path, name, &layouts)?, "banshee");
+        fs::write(&ini, format!("{compact}\nsingle_gta5_hi.zft = {}\n", digest(b"body")))?;
         assert!(verified(path, name, &layouts).is_err());
         fs::write(&ini, &compact)?;
-        fs::write(path.join("addon/single_gta5_hi.zft"), "bad")?;
+        fs::write(path.join("addon/single_gta5.zft"), "bad")?;
         assert!(verified(path, name, &layouts).is_err());
         Ok(())
     }
 
     #[test]
     fn remapping_the_three_slots_preserves_vehicle_identity_for_every_donor() -> Result<()> {
-        let map = LodMap::body(r#"body_lods = ["hi","hi","hi"]"#)?;
+        let map = LodMap::body(r#"body_lods = ["base","base","base"]"#)?;
         for (name, mut layout) in donors::all() {
             let original = layout.blocks.clone();
             layout.body_lods(map)?;
@@ -1731,7 +1737,7 @@ mod tests {
             for (before, after) in original.iter().zip(&layout.blocks) {
                 if before != after {
                     assert_eq!(after.2, 24);
-                    assert!(after.3.iter().all(|(_, op)| op == "name_hi"));
+                    assert!(after.3.iter().all(|(_, op)| op == "name"));
                     changed += 1;
                 }
             }

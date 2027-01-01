@@ -690,7 +690,7 @@ pub fn build(
     let mut popup = false;
     // Prepare the animation channels on the far resource first, even when
     // all three distances use the high model.
-    let far = body_lods.slots()[2];
+    let [high, _, far] = body_lods.slots();
     for s in std::iter::once(far).chain(body_lods.physical().filter(|&s| s != far)) {
         let stem = format!("{name}{s}");
         let level = levels.remove(s).ok_or_else(|| format!("Missing body {stem}"))?;
@@ -782,7 +782,7 @@ pub fn build(
         if !report["glowing_lamps"].is_null() {
             lamps.glowing.extend(serde_json::from_value::<lights::Glowing>(report["glowing_lamps"].clone())?);
         }
-        if s == "_hi" {
+        if s == high {
             right_hand_drive = report["right_hand_drive"] == true;
             lamps.positions = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
             if options.cabin_light.is_none() {

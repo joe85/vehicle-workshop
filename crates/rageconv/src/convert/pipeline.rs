@@ -999,7 +999,7 @@ fn share_rig(
 
 /// Convert one GTA V body file into one GTA VI detail-level resource (`convert`).
 pub fn convert(yft: &str, ytds: &[String], o: &ConvertOptions) -> Result<ConversionResult, String> {
-    convert_level(yft, Body::read(Path::new(yft))?, ytds, o, &mut BodyLevels::default())
+    convert_level(yft, Body::read(Path::new(yft))?, ytds, o, &mut BodyLevels::default(), None)
 }
 
 /// The converted body of the finest level and its textures.
@@ -1145,7 +1145,7 @@ mod near_slot_tests {
 
 fn convert_level<R: LevelOutput>(
     yft: &str, body: Body, ytds: &[String], o: &ConvertOptions,
-    levels: &mut BodyLevels,
+    levels: &mut BodyLevels, resource_suffix: Option<&str>,
 ) -> Result<ConversionResult<R>, String> {
     use std::time::Instant;
     if o.textures != "pack" && o.textures != "embedded" {
@@ -1169,6 +1169,7 @@ fn convert_level<R: LevelOutput>(
     let mut report = ConversionReport::default();
     let mut t_: Vec<(String, f64)> = vec![];
     let suffix = o.level.clone().unwrap_or_else(|| level_suffix(yft));
+    let resource_suffix = resource_suffix.unwrap_or(&suffix);
     if let Some(a) = &o.approximation {
         report.add("approximation", "levels", a.clone());
     }
@@ -1458,7 +1459,7 @@ fn convert_level<R: LevelOutput>(
     t_.push(("translate".into(), t.elapsed().as_secs_f64()));
     let mut external: Vec<(String, String)> = vec![];
     if let Some(name) = &o.name {
-        let lvl = format!("{name}{suffix}");
+        let lvl = format!("{name}{resource_suffix}");
         frag.name = Some(lvl.clone());
         frag.drawable.name = Some(format!("{lvl}.#ft"));
         report.add("info", "metadata", format!("resource named {lvl} (add-on model {name})"));
@@ -1561,7 +1562,7 @@ fn convert_level<R: LevelOutput>(
     stats.set("derived_bones", frag.extras.get("derived_bones").cloned().unwrap_or(Value::None));
     if let Some(name) = &o.name {
         stats.set("model_name", name.as_str());
-        stats.set("resource_name", format!("{name}{suffix}"));
+        stats.set("resource_name", format!("{name}{resource_suffix}"));
         let mut ext = Dict::new();
         for (k, v) in &external {
             ext.set(k.as_str(), v.as_str());
@@ -1667,7 +1668,7 @@ pub fn convert_levels(
 ) -> Result<Vec<(String, ConversionResult, LevelSpec)>, String> {
     let bodies = BodySources::new(sources);
     let plan = body_plan(sources, keep_unmapped_lods, &bodies)?;
-    convert_levels_for(plan, ytds, base, bodies)
+    convert_levels_for(plan, ytds, base, bodies, LodMap::DISTINCT)
 }
 
 fn body_plan(sources: &[String], keep: bool, bodies: &BodySources) -> Result<Vec<LevelSpec>, String> {
@@ -1675,7 +1676,7 @@ fn body_plan(sources: &[String], keep: bool, bodies: &BodySources) -> Result<Vec
 }
 
 fn convert_levels_for<R: LevelOutput>(
-    plan: Vec<LevelSpec>, ytds: &[String], base: &ConvertOptions, bodies: BodySources,
+    plan: Vec<LevelSpec>, ytds: &[String], base: &ConvertOptions, bodies: BodySources, mapping: LodMap,
 ) -> Result<Vec<(String, ConversionResult<R>, LevelSpec)>, String> {
     let mut out = vec![];
     // plan_levels emits the highest-detail body first. Scope its joint
@@ -1719,7 +1720,9 @@ fn convert_levels_for<R: LevelOutput>(
             approximation: sp.approximation.clone(),
             ..base.clone()
         };
-        let mut res = convert_level(&sp.source, body, ytds, &o, levels)?;
+        // The logical high pass can supply the unsuffixed streaming resource.
+        let output = if sp.level == "_hi" { mapping.slots()[0] } else { &sp.level };
+        let mut res = convert_level(&sp.source, body, ytds, &o, levels, Some(output))?;
         if sp.level == "_mid" {
             if let Some((path, slot)) = &levels.near {
                 sp.lods[0] = *slot;
@@ -1736,7 +1739,7 @@ fn convert_levels_for<R: LevelOutput>(
             res.report.add("info", "levels", n.clone());
         }
         res.stats.set("level_plan", sp.as_dict());
-        Ok((sp.level.clone(), res, sp))
+        Ok((output.to_owned(), res, sp))
     };
 
     let mut plan_iter = bodies.into_jobs(plan)?.into_iter();
@@ -2039,10 +2042,9 @@ pub fn workshop_levels(
 ) -> Result<(LodMap, BTreeMap<String, WorkshopLevel>), String> {
     let opts = command_options(a, movers);
     let mut plan = body_plan(&a.sources, a.keep_unmapped_lods, &models)?;
-    let mapping = models.lod_map(&plan, &opts)?;
-    plan.retain(|sp| mapping.physical().any(|s| s == sp.level));
+    let mapping = models.plan_workshop(&mut plan, &opts)?;
     let mut out = BTreeMap::new();
-    let levels = convert_levels_for::<Built>(plan, &a.ytd, &opts, models)?;
+    let levels = convert_levels_for::<Built>(plan, &a.ytd, &opts, models, mapping)?;
     for (suffix, res, spec) in levels {
         let validation = res.validation.as_ref().ok_or("Missing vehicle validation")?;
         print_level(&format!("{}{suffix}", a.name.as_deref().unwrap_or_default()), &spec, Some(validation));
