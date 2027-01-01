@@ -237,6 +237,20 @@ fn list_repr(v: &[usize]) -> String {
     format!("[{}]", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "))
 }
 
+fn has_ancestor(src: &Skeleton, mut node: i64, ancestor: usize) -> bool {
+    while node >= 0 {
+        let parent = src.bones[node as usize].parent;
+        if parent < 0 {
+            return false;
+        }
+        if parent as usize == ancestor {
+            return true;
+        }
+        node = parent;
+    }
+    false
+}
+
 /// Fold GTA V bones that share a name ("shadowed" by the tag lookup) into their parents.
 /// Returns (skeleton without shadowed bones, map source index -> index in that skeleton).
 pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionReport>)
@@ -258,23 +272,38 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
     }
     let walk = tag_resolution_order(src);
     let mut shadowed: Vec<usize> = Vec::new();
+    let mut survivor = vec![None; n];
     for (name, idx) in dups {
         let hits: Vec<usize> = match &walk {
             Some(w) => w.iter().copied().filter(|i| idx.contains(i)).collect(),
             None => vec![],
         };
-        let (keep, how) = if let Some(&h) = hits.first() {
+        let (mut keep, mut how) = if let Some(&h) = hits.first() {
             (h, "first in the GTA V tag table chain")
         } else {
             add(&mut report, "approximation",
                 format!("bone name {}: survivor chosen without tag-table evidence", py_repr_str(name)));
             (*idx.iter().max().unwrap(), "highest index (no GTA V tag table available)")
         };
+        // Folding an ancestor into a descendant would reparent it to itself and
+        // create a cycle. Prefer the root-most member of the duplicate group.
+        if idx.iter().any(|&other| other != keep && has_ancestor(src, keep as i64, other)) {
+            if let Some(top) = idx.iter().copied().find(|&candidate| {
+                !idx.iter().any(|&other| other != candidate && has_ancestor(src, candidate as i64, other))
+            }) {
+                keep = top;
+                how = "root-most duplicate in the hierarchy (avoids a parent cycle)";
+                add(&mut report, "approximation", format!(
+                    "bone name {}: tag-table survivor is below another duplicate; keeping bone {keep} instead",
+                    py_repr_str(name)));
+            }
+        }
         let others: Vec<usize> = idx.iter().copied().filter(|&i| i != keep).collect();
         for &i in &others {
             if !shadowed.contains(&i) {
                 shadowed.push(i);
             }
+            survivor[i] = Some(keep);
         }
         add(&mut report, "approximation", format!(
             "bone name {} is used by {} source bones {}; GTA V resolves it to bone {keep} ({how}). Shadowed bone(s) \
@@ -285,8 +314,17 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
     let mut eff_parent = Vec::with_capacity(n);
     for b in &src.bones {
         let mut p = b.parent;
+        let mut last_shadowed = None;
         while p >= 0 && shadowed.contains(&(p as usize)) {
+            last_shadowed = Some(p as usize);
             p = src.bones[p as usize].parent;
+        }
+        if p < 0 {
+            // A shadowed root has no surviving ancestor; its children belong to
+            // the surviving bone with the same name, never to a negative index.
+            if let Some(s) = last_shadowed.and_then(|i| survivor[i]) {
+                p = s as i64;
+            }
         }
         eff_parent.push(p);
     }
@@ -323,7 +361,14 @@ pub fn fold_shadowed_bones(src: &Skeleton, mut report: Option<&mut ConversionRep
         }
         let p = eff_parent[i];
         if p < 0 {
-            return Err(format!("shadowed bone {} has no surviving ancestor", src.bones[i].name));
+            let Some(keep) = survivor[i] else {
+                return Err(format!("shadowed bone {} has no surviving ancestor", src.bones[i].name));
+            };
+            add(&mut report, "approximation", format!(
+                "shadowed bone {} has no surviving ancestor; folded into its surviving same-named bone {}",
+                py_repr_str(&src.bones[i].name), py_repr_str(&src.bones[keep].name)));
+            fold[i] = new_of[keep];
+            continue;
         }
         let p = p as usize;
         fold[i] = new_of[p];
@@ -441,6 +486,51 @@ fn bone_controls_are_removed_before_hashing_and_collisions_still_fail() {
     assert!(translate_skeleton(&src, None, None).unwrap_err().contains("tags collide"));
 }
 
+
+#[test]
+fn duplicate_ancestor_stays_topmost_instead_of_cycling() {
+    let src = Skeleton {
+        bones: vec![
+            named_bone("chassis", -1),
+            named_bone("chassis", 0),
+            named_bone("wheel_lf", 1),
+        ],
+        ..Default::default()
+    };
+    let (out, _) = fold_shadowed_bones(&src, None).unwrap();
+    assert_eq!(out.bones.len(), 2);
+    let wheel = out.bones.iter().find(|b| b.name == "wheel_lf").unwrap();
+    assert!(wheel.parent >= 0);
+    assert_eq!(out.bones[wheel.parent as usize].name, "chassis");
+}
+
+#[test]
+fn child_of_shadowed_root_attaches_to_its_survivor() {
+    let src = Skeleton {
+        bones: vec![
+            named_bone("chassis", -1),
+            named_bone("chassis", -1),
+            named_bone("wheel_lf", 1),
+        ],
+        ..Default::default()
+    };
+    let (out, _) = fold_shadowed_bones(&src, None).unwrap();
+    assert_eq!(out.bones.len(), 2);
+    let wheel = out.bones.iter().find(|b| b.name == "wheel_lf").unwrap();
+    assert!(wheel.parent >= 0);
+    assert_eq!(out.bones[wheel.parent as usize].name, "chassis");
+}
+
+#[test]
+fn parentless_shadowed_bone_folds_into_its_survivor() {
+    let src = Skeleton {
+        bones: vec![named_bone("chassis", -1), named_bone("chassis", -1)],
+        ..Default::default()
+    };
+    let (out, fold) = fold_shadowed_bones(&src, None).unwrap();
+    assert_eq!(out.bones.len(), 1);
+    assert_eq!(fold[0], 0);
+}
 
 #[cfg(test)]
 fn named_bone(name: &str, parent: i64) -> crate::ir::Bone {
