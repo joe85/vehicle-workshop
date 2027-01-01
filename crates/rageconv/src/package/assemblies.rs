@@ -717,16 +717,21 @@ fn shader(
 fn apply_wheel_override(
     model: &str,
     src: &Shader,
+    is_tyre: bool,
+    paint: RimPaint,
     ov: &rageconv::convert::material_overrides::MaterialOverrideEntry,
     sh: &mut Shader,
     textures: &BTreeMap<String, Texture>,
     used: &mut BTreeMap<String, Texture>,
 ) -> Result<()> {
+    let diff_name = rageconv::convert::material_overrides::shader_tex_name(src, "DiffuseSampler")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let existing = (!diff_name.is_empty()).then(|| textures.get(&diff_name)).flatten();
+
+    let mut custom_colour_tex: Option<Texture> = None;
     if let Some(rgb) = ov.color {
         let replace = ov.color_mode.as_deref() == Some("replace");
-        let diff_name = rageconv::convert::material_overrides::shader_tex_name(src, "DiffuseSampler")
-            .map(|s| s.to_ascii_lowercase());
-        let existing = diff_name.as_deref().and_then(|n| textures.get(n));
         let tex = if !replace {
             if let Some(orig) = existing {
                 super::rim_paint::custom_tinted_texture(model, orig, rgb)?
@@ -739,7 +744,8 @@ fn apply_wheel_override(
         if let Some(slots) = texture_slots("DiffuseSampler") {
             bind_texture(sh, slots, tex.key64, tex.name_hash);
         }
-        used.insert(tex.name.clone().unwrap_or_default(), tex);
+        used.insert(tex.name.clone().unwrap_or_default(), tex.clone());
+        custom_colour_tex = Some(tex);
     }
 
     let chrome = ov.chrome == Some(true) || ov.preset.as_deref() == Some("chrome");
@@ -748,7 +754,28 @@ fn apply_wheel_override(
         let [pm, pr] = if chrome { [255, 0] } else { preset_resp.unwrap_or([220, 48]) };
         let metal = if chrome { 255 } else { ov.metalness.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(pm) };
         let rough = if chrome { 0 } else { ov.roughness.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(pr) };
-        let map = super::rim_paint::custom_finish_map(model, metal, rough)?;
+
+        let stand_in;
+        let colour = if let Some(ref c) = custom_colour_tex {
+            c
+        } else if let Some(orig) = existing {
+            orig
+        } else if is_tyre {
+            stand_in = rageconv::textures::solid::solid_texture(model, "rubber", [28; 3]);
+            &stand_in
+        } else if let Some(white) = textures.get("white") {
+            white
+        } else {
+            stand_in = rageconv::textures::solid::solid_texture(model, "plain", [180; 3]);
+            &stand_in
+        };
+        let surface = if chrome {
+            Surface::Chrome
+        } else {
+            let mean = super::rim_paint::tones(colour)?.0;
+            Surface::of(&diff_name, mean, is_tyre)
+        };
+        let map = surface.finish_map_with(model, colour, paint, metal, rough)?;
         bind_texture(sh, FINISH_SLOTS, map.key64, map.name_hash);
         used.insert(map.name.clone().unwrap_or_default(), map);
     }
@@ -1112,6 +1139,13 @@ fn draw_part(
                     ov.find_for_shader(id.0 as usize, v_name, diff.as_deref(), spec.as_deref())
                         .filter(|m| m.has_edits())
                 });
+                let paint = if mat_ov.is_some_and(|o| o.color.is_some() || o.chrome == Some(true) || o.preset.as_deref() == Some("chrome")) {
+                    RimPaint::Chrome
+                } else if is_tyre {
+                    whole_wheel::PAINT
+                } else {
+                    RimPaint::of(material)
+                };
                 if !ids.contains_key(&id) {
                     ids.insert(id, d.shaders.len() as i64);
                     let mut sh = if is_tyre {
@@ -1120,18 +1154,11 @@ fn draw_part(
                         shader(name, material, &reference.sh, &textures, &mut used)?
                     };
                     if let Some(ov) = mat_ov {
-                        apply_wheel_override(name, material, ov, &mut sh, &textures, &mut used)?;
+                        apply_wheel_override(name, material, is_tyre, paint, ov, &mut sh, &textures, &mut used)?;
                     }
                     d.shaders.push(sh);
                 }
                 let mut v = vertices(g, Units::new(size.outer, size.width()), &reference)?;
-                let paint = if mat_ov.is_some_and(|o| o.color.is_some() || o.chrome == Some(true) || o.preset.as_deref() == Some("chrome")) {
-                    RimPaint::Chrome
-                } else if is_tyre {
-                    whole_wheel::PAINT
-                } else {
-                    RimPaint::of(material)
-                };
                 paint.apply(&mut v);
                 whole_wheel::encode(&mut model, v, g, ids[&id], &reference.formats)?;
             }
