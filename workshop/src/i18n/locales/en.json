@@ -672,7 +672,7 @@
       "viewRight": "Right",
       "hideBody": "Hide body",
       "showBody": "Show body",
-      "hint": "Drag to orbit · Scroll to zoom · Click any glowing part ({{count}} parts)",
+      "hint": "Left-drag to orbit · Right-drag or Shift-drag to pan · Scroll to zoom · Click any glowing part ({{count}} parts)",
       "selected": "Selected lamp part",
       "detected": "Auto-detected",
       "typeLabel": "Light role",

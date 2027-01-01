@@ -672,7 +672,7 @@
       "viewRight": "Direita",
       "hideBody": "Ocultar carroceria",
       "showBody": "Mostrar carroceria",
-      "hint": "Arraste para girar · Role para zoom · Clique em uma luz ({{count}} partes)",
+      "hint": "Arraste esq. girar · Dir. ou Shift mover · Role zoom · Clique na luz ({{count}} partes)",
       "selected": "Parte de luz selecionada",
       "detected": "Detectado",
       "typeLabel": "Tipo de luz",

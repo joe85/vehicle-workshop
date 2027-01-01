@@ -672,7 +672,7 @@
       "viewRight": "右侧",
       "hideBody": "隐藏车身",
       "showBody": "显示车身",
-      "hint": "左键拖拽旋转 · 滚轮缩放 · 点击高亮部件进行编辑（共 {{count}} 个发光部件）",
+      "hint": "左键拖拽旋转 · 右键或 Shift+左键平移 · 滚轮缩放 · 点击高亮部件进行编辑（共 {{count}} 个发光部件）",
       "selected": "已选中发光部件",
       "detected": "自动识别",
       "typeLabel": "灯光类型",

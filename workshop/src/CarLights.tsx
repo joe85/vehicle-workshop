@@ -214,10 +214,12 @@ const VS_SRC = `#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aPos;
 uniform mat4 uMvp;
+uniform vec2 uOutlineOffset;
 out vec3 vWorldPos;
 void main() {
   vWorldPos = aPos;
   gl_Position = uMvp * vec4(aPos, 1.0);
+  gl_Position.xy += uOutlineOffset * gl_Position.w;
 }
 `
 
@@ -306,9 +308,16 @@ export function CarLights({ lights, busy }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [xrayBody, setXrayBody] = useState(true)
   const camRef = useRef({ yaw: Math.PI * 0.35, pitch: 0.25, dist: 5.0, target: [0, 0, 0.2] as [number, number, number] })
+  const homeTargetRef = useRef<[number, number, number]>([0, 0, 0.2])
   const drawRef = useRef<(() => void) | null>(null)
   const pickRef = useRef<((clientX: number, clientY: number) => void) | null>(null)
-  const dragRef = useRef<{ active: boolean; x: number; y: number; moved: number }>({ active: false, x: 0, y: 0, moved: 0 })
+  const dragRef = useRef<{ active: boolean; mode: "orbit" | "pan"; x: number; y: number; moved: number }>({
+    active: false,
+    mode: "orbit",
+    x: 0,
+    y: 0,
+    moved: 0,
+  })
 
   const overrideMap = useMemo(() => {
     const m = new Map<string, LightOverrideEntry>()
@@ -335,6 +344,7 @@ export function CarLights({ lights, busy }: Props) {
     }
     const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5
     const radius = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) * 0.5 || 2.5
+    homeTargetRef.current = [cx, cy, cz]
     camRef.current = { yaw: Math.PI * 0.35, pitch: 0.25, dist: radius * 1.45, target: [cx, cy, cz] }
     setSelectedId(null)
   }, [lights.report])
@@ -344,12 +354,13 @@ export function CarLights({ lights, busy }: Props) {
     const canvas = canvasRef.current
     const report = lights.report
     if (!canvas || !report) return
-    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true })
+    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, stencil: true })
     if (!gl) return
     const prog = compileProgram(gl)
     if (!prog) return
 
     const uMvp = gl.getUniformLocation(prog, "uMvp")
+    const uOutlineOffset = gl.getUniformLocation(prog, "uOutlineOffset")
     const uColor = gl.getUniformLocation(prog, "uColor")
     const uCamPos = gl.getUniformLocation(prog, "uCamPos")
     const uMode = gl.getUniformLocation(prog, "uMode")
@@ -395,7 +406,8 @@ export function CarLights({ lights, busy }: Props) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, w, h)
       gl.clearColor(0.07, 0.08, 0.1, 1.0)
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+      gl.stencilMask(0xff)
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT)
       gl.useProgram(prog)
 
       const { eye, target } = getCam()
@@ -403,6 +415,7 @@ export function CarLights({ lights, busy }: Props) {
       const view = mat4LookAt(eye, target, [0, 0, 1])
       const mvp = mat4Mul(proj, view)
       gl.uniformMatrix4fv(uMvp, false, mvp)
+      gl.uniform2f(uOutlineOffset, 0, 0)
       gl.uniform3f(uCamPos, eye[0], eye[1], eye[2])
 
       // 1. Draw lamp islands solid first with depth write
@@ -410,6 +423,7 @@ export function CarLights({ lights, busy }: Props) {
       gl.enable(gl.DEPTH_TEST)
       gl.depthMask(true)
       gl.uniform1i(uMode, 1)
+      let selectedGpu: GpuMesh | null = null
       for (const { island, gpu } of islandGpus) {
         if (!gpu) continue
         const ov = overrideMap.get(island.id)
@@ -418,13 +432,19 @@ export function CarLights({ lights, busy }: Props) {
         const [r, g, b] = roleColor(role)
         const isSel = island.id === selectedId
         if (isSel) {
+          selectedGpu = gpu
+          gl.enable(gl.STENCIL_TEST)
+          gl.stencilFunc(gl.ALWAYS, 1, 0xff)
+          gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
           gl.uniform4f(uColor, Math.min(1, r * 1.2 + 0.25), Math.min(1, g * 1.2 + 0.25), Math.min(1, b * 1.2 + 0.25), 1.0)
         } else {
+          gl.disable(gl.STENCIL_TEST)
           gl.uniform4f(uColor, Math.min(1, r * intensity), Math.min(1, g * intensity), Math.min(1, b * intensity), 1.0)
         }
         gl.bindVertexArray(gpu.vao)
         gl.drawElements(gl.TRIANGLES, gpu.count, gl.UNSIGNED_INT, 0)
       }
+      gl.disable(gl.STENCIL_TEST)
 
       // 2. Draw semi-transparent body silhouette
       if (xrayBody && bodyGpu) {
@@ -437,6 +457,29 @@ export function CarLights({ lights, busy }: Props) {
         gl.drawElements(gl.TRIANGLES, bodyGpu.count, gl.UNSIGNED_INT, 0)
         gl.depthMask(true)
         gl.disable(gl.BLEND)
+      }
+
+      // 3. Draw crisp stencil outline around the selected lamp island
+      if (selectedGpu) {
+        gl.enable(gl.STENCIL_TEST)
+        gl.stencilFunc(gl.NOTEQUAL, 1, 0xff)
+        gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+        gl.stencilMask(0x00)
+        gl.disable(gl.DEPTH_TEST)
+        gl.uniform1i(uMode, 2)
+        gl.uniform4f(uColor, 1.0, 0.95, 0.65, 1.0)
+        gl.bindVertexArray(selectedGpu.vao)
+        const pxX = (2.5 * 2) / w
+        const pxY = (2.5 * 2) / h
+        for (let k = 0; k < 8; k++) {
+          const a = (k * Math.PI) / 4
+          gl.uniform2f(uOutlineOffset, Math.cos(a) * pxX, Math.sin(a) * pxY)
+          gl.drawElements(gl.TRIANGLES, selectedGpu.count, gl.UNSIGNED_INT, 0)
+        }
+        gl.uniform2f(uOutlineOffset, 0, 0)
+        gl.stencilMask(0xff)
+        gl.disable(gl.STENCIL_TEST)
+        gl.enable(gl.DEPTH_TEST)
       }
       gl.bindVertexArray(null)
     }
@@ -463,6 +506,7 @@ export function CarLights({ lights, busy }: Props) {
       gl.depthMask(true)
       gl.useProgram(prog)
       gl.uniformMatrix4fv(uMvp, false, pickMat)
+      gl.uniform2f(uOutlineOffset, 0, 0)
       gl.uniform1i(uMode, 2)
 
       islandGpus.forEach(({ gpu }, idx) => {
@@ -513,6 +557,7 @@ export function CarLights({ lights, busy }: Props) {
   const setPreset = (yaw: number, pitch = 0.18) => {
     camRef.current.yaw = yaw
     camRef.current.pitch = pitch
+    camRef.current.target = [...homeTargetRef.current]
     drawRef.current?.()
   }
 
@@ -640,9 +685,11 @@ export function CarLights({ lights, busy }: Props) {
       <div className="lightsCanvasWrap">
         <canvas
           ref={canvasRef}
+          onContextMenu={(e) => e.preventDefault()}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId)
-            dragRef.current = { active: true, x: e.clientX, y: e.clientY, moved: 0 }
+            const mode = e.button === 2 || e.button === 1 || e.shiftKey ? "pan" : "orbit"
+            dragRef.current = { active: true, mode, x: e.clientX, y: e.clientY, moved: 0 }
           }}
           onPointerMove={(e) => {
             if (!dragRef.current.active) return
@@ -651,12 +698,27 @@ export function CarLights({ lights, busy }: Props) {
             dragRef.current.x = e.clientX
             dragRef.current.y = e.clientY
             dragRef.current.moved += Math.hypot(dx, dy)
-            camRef.current.yaw -= dx * 0.008
-            camRef.current.pitch = Math.max(-1.45, Math.min(1.45, camRef.current.pitch + dy * 0.008))
+            if (dragRef.current.mode === "pan") {
+              const { yaw, pitch, dist, target } = camRef.current
+              const scale = (dist * 2 * Math.tan((21 * Math.PI) / 180)) / (e.currentTarget.clientHeight || 500)
+              const sy = Math.sin(yaw), cy = Math.cos(yaw)
+              const sp = Math.sin(pitch), cp = Math.cos(pitch)
+              // Screen right = (-sin(yaw), cos(yaw), 0); screen up = (-sp*cos(yaw), -sp*sin(yaw), cp).
+              const rx = -sy, ry = cy
+              const ux = -sp * cy, uy = -sp * sy, uz = cp
+              camRef.current.target = [
+                target[0] + (-rx * dx + ux * dy) * scale,
+                target[1] + (-ry * dx + uy * dy) * scale,
+                target[2] + uz * dy * scale,
+              ]
+            } else {
+              camRef.current.yaw -= dx * 0.008
+              camRef.current.pitch = Math.max(-1.45, Math.min(1.45, camRef.current.pitch + dy * 0.008))
+            }
             drawRef.current?.()
           }}
           onPointerUp={(e) => {
-            if (dragRef.current.active && dragRef.current.moved < 4) {
+            if (dragRef.current.active && dragRef.current.mode === "orbit" && dragRef.current.moved < 4) {
               pickRef.current?.(e.clientX, e.clientY)
             }
             dragRef.current.active = false
