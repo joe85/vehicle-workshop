@@ -466,6 +466,7 @@ pub struct PrepareOptions {
     pub livery_bg: Option<[u8; 3]>,
     /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
     pub extra_shader_records: Vec<ShaderRecord>,
+    pub material_overrides: Option<crate::convert::material_overrides::MaterialOverridesFile>,
 }
 
 /// `rgb / 255` to linear (sRGB EOTF), as numpy computes it.
@@ -1812,7 +1813,17 @@ fn translate_drawable(
             let tex = assets.get(&diffuse)?;
             (!tex.mips.is_empty() && tex.depth <= 1).then_some((Some(diffuse), paint))
         });
-        let finish = if factory_chrome {
+        let mat_ov = o.material_overrides.as_ref().and_then(|ov| {
+            let v_name = source.and_then(|s| s.name.as_deref()).unwrap_or("");
+            if crate::convert::material_overrides::is_emissive_shader(v_name) {
+                return None;
+            }
+            let diff = source.and_then(|s| crate::convert::material_overrides::shader_tex_name(s, "DiffuseSampler"));
+            let spec = source.and_then(|s| crate::convert::material_overrides::shader_tex_name(s, "SpecSampler"));
+            ov.find_for_shader(index, v_name, diff.as_deref(), spec.as_deref())
+        });
+        let ov_chrome = mat_ov.is_some_and(|m| m.chrome == Some(true) || m.preset.as_deref() == Some("chrome"));
+        let finish = if factory_chrome || ov_chrome {
             Some(mapping::TrimFinish::Chrome)
         } else if trim.is_some() || plate || o.matte_trim.contains(&index) {
             Some(mapping::TrimFinish::Textured)
@@ -2147,6 +2158,34 @@ fn translate_drawable(
                 ),
             ); }
         }
+        if let Some(ov) = mat_ov.filter(|m| m.has_edits() && !chrome) {
+            let is_2lyr = mat.as_ref().and_then(|m| m.schema.name.as_deref())
+                .is_some_and(|n| matches!(n, "standard_vehicle_2lyr" | "standard_vehicle_2lyr_lod"));
+            let needs_single = ov.color.is_some()
+                || ov.metalness.is_some()
+                || ov.roughness.is_some()
+                || ov.specular_intensity.is_some()
+                || ov.fresnel.is_some()
+                || ov.bumpiness.is_some()
+                || ov.preset.as_deref().is_some_and(|p| p != "auto");
+            if is_2lyr && needs_single && reg.contains("standard_vehicle") {
+                let mut fixed = reg.instantiate("standard_vehicle", Some(3))?;
+                fixed.set_texture("BumpTex", Some("AD54F974B44DD962"), "flat normal", Some(0x89AE2DD8))?;
+                fixed.set_texture("SpecularTex", Some("C519947BDA597C29"), "native specular", Some(0xF16081FC))?;
+                fixed.set_texture("DiffuseTex", Some("5D7A3A87CC19967D"), "native white", Some(0x5C74C225))?;
+                if ov.color.is_none() {
+                    if let (Some(rgb), Some(namespace), Some(assets)) = (
+                        o.primary_color.filter(|_| has_list_prefix(&plan, [2.0, 1.0, 1.0])),
+                        &o.finish_namespace,
+                        assets,
+                    ) {
+                        crate::materials::finish::bind_colour(&mut fixed, namespace, assets, finishes, rgb, "custom_mat")?;
+                    }
+                }
+                mat = Some(fixed);
+                white_modulation.insert(here);
+            }
+        }
         let mut mat = mat.ok_or_else(|| format!(
             "shader {} has no compatible native material: {}", plan.v_shader, plan.evidence
         ))?;
@@ -2213,6 +2252,87 @@ fn translate_drawable(
                     crate::materials::finish::apply(&mut plan, &mut mat, namespace, assets, finishes, &mut extras)?;
                 }
             }
+        }
+        if let Some(ov) = mat_ov.filter(|m| m.has_edits()) {
+            let schema_name = mat.schema.name.clone().unwrap_or_default();
+            let schema_name = schema_name.as_str();
+            if let Some(rgb) = ov.color {
+                if schema_name == "standard_vehicle_glass" || schema_name == "standard_vehicle_alpha" {
+                    let mut lin = srgb_linear(rgb);
+                    lin.push(ov.opacity.unwrap_or(if schema_name == "standard_vehicle_glass" { 0.28 } else { 1.0 }) as f64);
+                    mat.set_value("TintOverride", &lin, "user material color")?;
+                } else if schema_name == "standard_vehicle" {
+                    let replace = ov.color_mode.as_deref() == Some("replace");
+                    if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+                        let existing_tex = mat.texture("DiffuseTex").ok().flatten()
+                            .and_then(|t| t.get("source_texture"))
+                            .and_then(Value::as_str)
+                            .map(str::to_lowercase)
+                            .filter(|n| assets.contains_key(n));
+                        if !replace {
+                            if let Some(src_tex) = existing_tex {
+                                crate::materials::finish::bind_colour_texture(
+                                    &mut mat, namespace, assets, finishes, &src_tex, rgb,
+                                    crate::materials::finish::ColourOp::Tint,
+                                )?;
+                            } else {
+                                crate::materials::finish::bind_colour(&mut mat, namespace, assets, finishes, rgb, "custom_mat")?;
+                            }
+                        } else {
+                            crate::materials::finish::bind_colour(&mut mat, namespace, assets, finishes, rgb, "custom_mat")?;
+                        }
+                    } else {
+                        let mut lin = srgb_linear(rgb);
+                        lin.push(ov.opacity.unwrap_or(0.0) as f64);
+                        mat.set_value("TintOverride", &lin, "user material color")?;
+                    }
+                } else if mat.schema.param_by_label("TintOverride").is_some() {
+                    let mut lin = srgb_linear(rgb);
+                    lin.push(ov.opacity.unwrap_or(0.0) as f64);
+                    mat.set_value("TintOverride", &lin, "user material color")?;
+                }
+            } else if let Some(opacity) = ov.opacity {
+                if mat.schema.param_by_label("TintOverride").is_some() {
+                    mat.set_value("TintOverride", &[1.0, 1.0, 1.0, opacity as f64], "user material opacity")?;
+                }
+            }
+            let preset_resp = ov.preset.as_deref().and_then(crate::convert::material_overrides::preset_response);
+            if schema_name == "standard_vehicle" && (ov.metalness.is_some() || ov.roughness.is_some() || preset_resp.is_some()) {
+                if let (Some(namespace), Some(assets)) = (&o.finish_namespace, assets) {
+                    let [pm, pr] = preset_resp.unwrap_or([36, 60]);
+                    let metal = ov.metalness.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(pm);
+                    let rough = ov.roughness.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(pr);
+                    crate::materials::finish::bind_custom_finish(
+                        &mut mat, namespace, assets, finishes, metal, rough, "user material finish", &mut extras,
+                    )?;
+                }
+            }
+            if let Some(spec) = ov.specular_intensity {
+                if mat.schema.param_by_label("specMapIntMask").is_some() {
+                    let s = spec.clamp(0.0, 2.0) as f64;
+                    mat.set_value("specMapIntMask", &[s, s, s], "user material specular")?;
+                }
+            }
+            if let Some(fres) = ov.fresnel {
+                if mat.schema.param_by_label("fresnel").is_some() {
+                    mat.set_value("fresnel", &[fres.clamp(0.0, 5.0) as f64], "user material fresnel")?;
+                }
+            }
+            if let Some(bump) = ov.bumpiness {
+                if mat.schema.param_by_label("bumpiness").is_some() {
+                    mat.set_value("bumpiness", &[bump.clamp(0.0, 3.0) as f64], "user material bumpiness")?;
+                }
+            }
+            if let Some(dirt) = ov.dirt_intensity {
+                let d = dirt.clamp(0.0, 2.0) as f64;
+                if mat.schema.param_by_label("maxdirtintensity").is_some() {
+                    mat.set_value("maxdirtintensity", &[d], "user material dirt")?;
+                }
+                if mat.schema.param_by_label("maxmudintensity").is_some() {
+                    mat.set_value("maxmudintensity", &[d], "user material mud")?;
+                }
+            }
+            plan.approximations.push("Applied user material override".into());
         }
         for t in mat.textures.iter_mut().flatten() {
             let key_none = t.get("key64").map(|v| v.is_none()).unwrap_or(true);

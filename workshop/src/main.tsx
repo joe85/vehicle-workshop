@@ -629,9 +629,9 @@ function Workshop(){
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
     const modsChanged=!!(changes?.mods||changes?.wheels)
-    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged||changes.lights?"Handling and design":"Handling"):
-      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint&&!changes.lights?"Apply mods":
-      changes.identifier||changes.paint||modsChanged||changes.lights?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged||changes.lights||changes.materials?"Handling and design":"Handling"):
+      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint&&!changes.lights&&!changes.materials?"Apply mods":
+      changes.identifier||changes.paint||modsChanged||changes.lights||changes.materials?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")

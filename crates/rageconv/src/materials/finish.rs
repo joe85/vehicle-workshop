@@ -103,6 +103,13 @@ pub(crate) fn bind_factory_finish(
     generated: &mut Vec<Texture>, paint: crate::preview_style::Paint, extras: &mut Dict,
 ) -> Result<(), String> {
     let [metal, rough] = paint.finish.response();
+    bind_custom_finish(mat, namespace, assets, generated, metal, rough, &format!("estimated factory {:?}", paint.finish), extras)
+}
+
+pub(crate) fn bind_custom_finish(
+    mat: &mut MaterialInstance, namespace: &str, assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>, metal: u8, rough: u8, method: &str, extras: &mut Dict,
+) -> Result<(), String> {
     let pixel = [metal, rough, 255, 255];
     let name = format!("rvc_paint_finish_{metal:02x}{rough:02x}");
     let name = solid(namespace, name, pixel.repeat(16), 28, assets, generated)?;
@@ -111,7 +118,7 @@ pub(crate) fn bind_factory_finish(
     let slot = mat.schema.param(SPEC)?.slot.ok_or("Missing paint finish slot")? as usize;
     mat.textures[slot].as_mut().ok_or("Missing paint finish")?.set("source_texture", name.as_str());
     let mut details = Dict::new();
-    details.set("method", format!("estimated factory {:?}", paint.finish));
+    details.set("method", method);
     details.set("binding", name);
     extras.set("finish", Value::Dict(details));
     Ok(())

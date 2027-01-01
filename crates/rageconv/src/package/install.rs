@@ -609,6 +609,7 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
 }
 
 pub(super) fn stamp(src: &Path) -> Result<String> {
+    let saved_materials = rageconv::convert::material_overrides::MaterialOverridesFile::load(src)?;
     stamp_with(
         src,
         &tuning::load(src)?,
@@ -617,6 +618,7 @@ pub(super) fn stamp(src: &Path) -> Result<String> {
         &mods::load_selection(&src.join(mods::FILE))?,
         wheels::choice(src)?,
         saved_paint(src)?,
+        saved_materials.as_ref(),
     )
 }
 
@@ -636,6 +638,7 @@ fn stamp_with(
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
+    materials: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
@@ -706,6 +709,10 @@ fn stamp_with(
     if paint != PaintChoice::Original {
         hash.update(paint_choice::FILE.as_bytes());
         hash.update(paint.text().as_bytes());
+    }
+    if let Some(mats) = materials.filter(|m| !m.is_empty()) {
+        hash.update(rageconv::convert::material_overrides::FILE.as_bytes());
+        hash.update(serde_json::to_vec(mats)?);
     }
     let width_scale = wheels::width_scale();
     if (width_scale - 1.0).abs() > f64::EPSILON {
@@ -879,6 +886,25 @@ fn stage_lights(
     Ok(())
 }
 
+fn stage_materials(
+    src: &Path,
+    temp: &Path,
+    materials: &rageconv::convert::material_overrides::MaterialOverridesFile,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let file = src.join(rageconv::convert::material_overrides::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-materials")));
+    }
+    if !materials.is_empty() {
+        let staged = temp.join("new-materials");
+        fs::write(&staged, serde_json::to_vec(materials)?)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 /// Conversion that is ready to install, inside of a vehicle's cache folder.
 const READY: &str = "rust-ready";
 
@@ -988,6 +1014,7 @@ fn prepare(
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
     lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
+    materials_edit: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -1005,7 +1032,10 @@ fn prepare(
     let saved_lights = rageconv::convert::light_overrides::LightOverridesFile::load(src)
         .map_err(|e| format!("{name}: {e}"))?;
     let active_lights = lights_edit.or(saved_lights.as_ref());
-    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
+    let saved_materials = rageconv::convert::material_overrides::MaterialOverridesFile::load(src)
+        .map_err(|e| format!("{name}: {e}"))?;
+    let active_materials = materials_edit.or(saved_materials.as_ref());
+    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, active_materials)?;
     let temp;
     let (work, cache) = match output {
         Output::Rebuild(work) => (work, None),
@@ -1019,8 +1049,9 @@ fn prepare(
         }
     };
     let customized = customized(src, tune, active, id, selected_mods, active_wheels, colours)
-        || active_lights.is_some_and(|l| !l.is_empty());
-    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized, active_lights)?;
+        || active_lights.is_some_and(|l| !l.is_empty())
+        || active_materials.is_some_and(|m| !m.is_empty());
+    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized, active_lights, active_materials)?;
     if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
         fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
     }
@@ -1028,7 +1059,7 @@ fn prepare(
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, active_materials)? != key || tuning::load(src)? != saved
         || saved_paint(src)? != prior_paint
         || Identifier::current(src)? != saved_id
         || plate::load(&src.join(plate::FILE))? != saved_plate
@@ -1124,6 +1155,7 @@ pub fn change(
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
     lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
+    materials_edit: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
     force: bool,
 ) -> Result<()> {
     let base = imported_base(name)?;
@@ -1157,8 +1189,8 @@ pub fn change(
             }
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some() || lights_edit.is_some();
-        prepare(vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some() || lights_edit.is_some() || materials_edit.is_some();
+        prepare(vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit, materials_edit)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -1182,6 +1214,9 @@ pub fn change(
             }
             if let Some(lights) = lights_edit {
                 stage_lights(&src, temp.path(), lights, &mut moves)?;
+            }
+            if let Some(materials) = materials_edit {
+                stage_materials(&src, temp.path(), materials, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -1276,7 +1311,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
+            let ready = prepare(vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit, materials_edit)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -1297,6 +1332,9 @@ pub fn change(
             }
             if let Some(lights) = lights_edit {
                 stage_lights(&src, trash.path(), lights, &mut moves)?;
+            }
+            if let Some(materials) = materials_edit {
+                stage_materials(&src, trash.path(), materials, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             stage_package(&ready, replacing.then_some(old.as_path()), &active, &dst)?;
@@ -1436,7 +1474,7 @@ pub fn reconvert(
     if !has_source(&src, base) {
         return Err(REIMPORT.into());
     }
-    let incoming = prepare(vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None, None)?;
+    let incoming = prepare(vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None, None, None)?;
     verify_rebuilt(&active, &incoming, name, layouts)
 }
 
@@ -2098,7 +2136,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, None)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -2177,7 +2215,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, None)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));

@@ -559,6 +559,7 @@ pub fn build(
     paint: PaintChoice,
     customized: bool,
     light_overrides: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
+    material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -619,6 +620,9 @@ pub fn build(
         .into_iter().map(|p| p.display().to_string()).collect();
     options.light_overrides = light_overrides
         .filter(|l| !l.is_empty())
+        .cloned();
+    options.material_overrides = material_overrides
+        .filter(|m| !m.is_empty())
         .cloned();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
