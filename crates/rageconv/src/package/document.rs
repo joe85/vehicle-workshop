@@ -38,6 +38,30 @@ pub struct Doc {
     schemas: Vec<Schema>,
     known: HashSet<u32>,
 }
+impl Layout {
+    /// Only the ordered resource triplet is remapped. Other occurrences of
+    /// "name" identify the vehicle itself and must keep its original hash.
+    pub(super) fn body_lods(&mut self, lods: LodMap) -> Result<()> {
+        if lods == LodMap::DISTINCT {
+            return Ok(());
+        }
+        let mut found = false;
+        for (_, _, size, fix) in &mut self.blocks {
+            if *size == 24 && fix.len() == 3 && fix.iter().zip(["name_hi", "name_mid", "name"])
+                .enumerate().all(|(i, ((at, op), expected))| *at == i * 8 && op == expected) {
+                for ((_, op), suffix) in fix.iter_mut().zip(lods.slots()) {
+                    *op = format!("name{suffix}");
+                }
+                found = true;
+            }
+        }
+        if !found {
+            return Err("Missing vehicle LOD registry block".into());
+        }
+        Ok(())
+    }
+}
+
 impl Doc {
     pub fn stock(data: Vec<u8>) -> Result<Self> {
         if digest(&data) != "717a52e0b179bbf69d17e1f9d8a330000bc6868a20069e616e0f0629a556d83b" {

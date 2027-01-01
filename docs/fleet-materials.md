@@ -32,7 +32,8 @@ the run even if both builds rejected the same vehicle.
 
 ## Read the results
 
-The test compares material rows by shader ID for high, middle and base models.
+The test reports changes to the mapping from high, middle and base slots to
+body files. It compares material rows by shader ID once per physical model.
 It reports added or removed shaders, changed fields and before/after texture
 bindings. It ignores report notes and package cache stamps. When rows match,
 it checks the model bytes to catch changes such as new pixels under an existing
@@ -53,3 +54,18 @@ $env:WORKSHOP_FIXTURES = $null
 
 Run `cargo test --test workshop_fleet` without `--ignored` to exercise the
 comparison logic on synthetic data without local imports or game references.
+
+## Shared detail levels
+
+Workshop stores three distance references even when an asset uses fewer files.
+For example, `body_lods = ["hi","hi","base"]` in `rvr-package.ini` means the
+first two slots use the high body and the last uses the unsuffixed body.
+Each rim and tyre can have its own `lods` array in `rvr-wheels.txt`. Packages
+without a mapping use three separate files. Rebuild to apply sharing to an
+existing vehicle.
+
+The converter resolves fallback meshes before creating conversion jobs. A
+base YFT can contain multiple authored meshes. Workshop also keeps a separate
+middle file when it combines a finer near mesh with a reduced far mesh.
+Shared bodies use the chosen model's materials at every mapped distance.
+Check the transitions and lights in game when reviewing a changed mapping.

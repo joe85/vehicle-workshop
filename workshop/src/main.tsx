@@ -449,7 +449,7 @@ function Workshop(){
   function packageProgress(message:string){
     // Native workers emit English progress lines. Keep unknown diagnostics intact.
     if(message==="Checking local GTA VI resources")return t("queue.checking")
-    if(message==="Converting all three levels")return t("queue.convert")
+    if(message==="Converting vehicle detail levels"||message==="Converting all three levels")return t("queue.convert")
     if(message==="Ready to install")return t("vehicle.readyToInstall")
     if(message==="Publishing verified files")return t("queue.publish")
     if(message==="Keeping native wheel models from previous installation")return t("queue.wheels")
@@ -460,7 +460,7 @@ function Workshop(){
     if(checking)return t("queue.checkVehicle",{current:checking[1],total:checking[2]})
     const register=message.match(/^Registering ([0-9]+) vehicles$/)
     if(register)return t("queue.register",{count:Number(register[1])})
-    const materials=message.match(/^Review ([0-9]+) material bindings across three levels in rvr-materials[.]json$/)
+    const materials=message.match(/^Review ([0-9]+) material bindings(?: across three levels)? in rvr-materials[.]json$/)
     if(materials)return t("queue.materials",{count:Number(materials[1])})
     const collision=message.match(/^Review collision for ([0-9]+) bones in rvr-collision[.]json$/)
     if(collision)return t("queue.collisions",{count:Number(collision[1])})

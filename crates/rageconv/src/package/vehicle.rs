@@ -594,7 +594,7 @@ pub fn build(
         None => Default::default(),
     };
     let movers = if car { windows.movers() } else { vec![] };
-    println!("workshop:Converting all three levels");
+    println!("workshop:Converting vehicle detail levels");
     options.mods = mods::resolve(source, base, selected_mods)?;
     options.popup_pods = pods.filter(|plan| car && !options.mods.iter().any(|m|
         m.turn_off_bones.iter().any(|n| n.eq_ignore_ascii_case(&plan.bone))));
@@ -662,7 +662,7 @@ pub fn build(
             None => rageconv::convert::wheels::TyreFit { widths: None, scale },
         });
     }
-    let mut levels = pipeline::workshop_levels(&options, movers, bodies)
+    let (body_lods, mut levels) = pipeline::workshop_levels(&options, movers, bodies)
         .map_err(|e| format!("{name}: conversion failed ({e})"))?;
     println!("workshop:Using native {t} registration");
     let folder = tmp.join("vehicle");
@@ -688,10 +688,13 @@ pub fn build(
     let mut flagged = 0;
     let mut roof_channels = Vec::new();
     let mut popup = false;
-    for s in ["", "_hi", "_mid"] {
+    // Prepare the animation channels on the far resource first, even when
+    // all three distances use the high model.
+    let far = body_lods.slots()[2];
+    for s in std::iter::once(far).chain(body_lods.physical().filter(|&s| s != far)) {
         let stem = format!("{name}{s}");
         let level = levels.remove(s).ok_or_else(|| format!("Missing body {stem}"))?;
-        // The game addresses the joints of all three files by number and crashes when a number does not exist.
+        // The game addresses the joints of every body by number and crashes when a number does not exist.
         let mut body = level.cpu;
         let (own, table) = joints(&body)?;
         // Never bind a controller to a missing or authored nonstandard mover.
@@ -701,7 +704,7 @@ pub fn build(
                 *track = None;
             }
         }
-        if car && s.is_empty() {
+        if car && s == far {
             if let Some(src) = &roof {
                 let dict = format!("va_{name}");
                 match src.convert(&dict, &own, &body, table) {
@@ -742,7 +745,7 @@ pub fn build(
             if !["headlight_l", "headlight_r"].iter().all(|k| own.iter().any(|j| j.0 == *k && j.2 == pivot)) {
                 return Err(format!("Detached pop-up headlights in {stem}").into());
             }
-            if s.is_empty() {
+            if s == far {
                 println!("workshop:Converted {angle:.2} degree pop-up headlights on the rear-left door for {name}");
             }
         }
@@ -821,7 +824,7 @@ pub fn build(
         println!("workshop:Review collision for {} bones in rvr-collision.json", review.len());
     }
     if flagged > 0 {
-        println!("workshop:Review {flagged} material bindings across three levels in rvr-materials.json");
+        println!("workshop:Review {flagged} material bindings in rvr-materials.json");
     }
     if t == "maverick"
         && sockets[0].is_object()
@@ -850,6 +853,9 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    if body_lods != LodMap::DISTINCT {
+        ini += &format!("body_lods = {}\n", serde_json::to_string(&body_lods)?);
+    }
     if d.group == "motorbikes" {
         ini += &format!("{}\n", install::RIDER);
     }
@@ -931,7 +937,8 @@ pub(super) fn armament(folder: &Path, name: &str, t: &str) -> Result<Option<[u32
         return Ok(None);
     }
     let turret = !tank && read_json(&pilot)?.get("turret_1barrel").is_some();
-    for s in ["", "_mid", "_hi"] {
+    let lods = LodMap::body(&fs::read_to_string(folder.join("rvr-package.ini"))?)?;
+    for s in lods.physical() {
         let data = fs::read(folder.join(format!("addon/{name}{s}.zft")))?;
         let b = native(&data[16..])?;
         let valid = |k: &str, parent: &str| {

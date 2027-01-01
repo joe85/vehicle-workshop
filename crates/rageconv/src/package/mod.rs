@@ -41,6 +41,7 @@ mod family;
 mod family_graph;
 use document::*;
 use rageconv::hashes::{joaat as j, name_hash as h};
+use rageconv::lod::LodMap;
 use rageconv::paint_choice::{self, PaintChoice};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

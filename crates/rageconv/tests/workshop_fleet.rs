@@ -397,7 +397,8 @@ fn rebuild_vehicle_fixtures() {
         };
         let mut wheel = None;
         let mut grip = None;
-        for suffix in ["_hi", "_mid", ""] {
+        let manifest = fs::read_to_string(pkg.join("rvr-package.ini")).unwrap();
+        for suffix in rageconv::lod::LodMap::body(&manifest).unwrap().physical() {
             let stem = format!("{name}{suffix}");
             let body = fs::read(pkg.join(format!("addon/{stem}.zft"))).unwrap();
             let expected = counts.map(|(high, base)| match suffix {

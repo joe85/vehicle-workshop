@@ -605,7 +605,9 @@ mod tests {
         let model = PathBuf::from(std::env::var_os("WORKSHOP_TEST_VEHICLE").unwrap());
         let name = model.file_name().unwrap().to_str().unwrap();
         fs::create_dir_all(root.join(name).join("addon")).unwrap();
-        for file in ["rvr-package.ini".to_string(), format!("addon/{name}.zft")] {
+        let ini = fs::read_to_string(model.join("rvr-package.ini")).unwrap();
+        let far = launcher::lod::LodMap::body(&ini).unwrap().slots()[2];
+        for file in ["rvr-package.ini".to_string(), format!("addon/{name}{far}.zft")] {
             fs::copy(model.join(&file), root.join(name).join(file)).unwrap();
         }
         let dest = runner.join("plugins/workshop-browser.asi");

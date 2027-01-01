@@ -28,10 +28,10 @@ fn workshop_pages_match_stored_levels() {
     args.out = temp.path().display().to_string();
 
     let bodies = BodySources::new(&args.sources);
-    let mut levels = pipeline::workshop_levels(&args, vec![], bodies).unwrap();
+    let (mapping, mut levels) = pipeline::workshop_levels(&args, vec![], bodies).unwrap();
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     assert_eq!(pipeline::convert_command(&args).unwrap(), 0);
-    for suffix in pipeline::LEVEL_ORDER {
+    for suffix in mapping.physical() {
         let stem = temp.path().join(format!("{name}{suffix}"));
         let bytes = fs::read(stem.with_extension("#ft")).unwrap();
         let stored = Rsc8::parse(&bytes).unwrap();

@@ -489,7 +489,7 @@ pub(crate) fn place_geometry(geo: &mut Geometry, xform: &[[f64; 4]; 4], rigid: O
     }
 }
 
-fn level_mod_path(base_yft: &str, mod_yft: &Path) -> PathBuf {
+pub(super) fn level_mod_path(base_yft: &str, mod_yft: &Path) -> PathBuf {
     if super::pipeline::level_suffix(base_yft) == "_hi" {
         if let Some(stem) = mod_yft.file_stem().and_then(|s| s.to_str()) {
             if !stem.to_ascii_lowercase().ends_with("_hi") {

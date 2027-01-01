@@ -337,6 +337,30 @@ fn models(f: &Fragment) -> Result<Models> {
     }
     Ok(models)
 }
+#[test]
+fn rim_and_hidden_tyre_plan_independently() -> Result<()> {
+    let mut file = Fragment::default();
+    file.drawable.shaders.push(Default::default());
+    let sample = |index| Split {
+        parts: [vec![Geometry { shader_index: index, ..Default::default() }], vec![]],
+        radius: 1., outer: 2.,
+    };
+    let high = [sample(0)];
+    let mut far = vec![sample(0)];
+    let plan = |far: &[Split], k| Design { near: (&file, &high), far: (&file, far) }.lods(k);
+    assert_eq!(plan(&far, 0)?.slots(), [""; 3]);
+    far[0] = sample(1);
+    assert_eq!(plan(&far, 0)?.slots(), ["_hi", "", ""]);
+    far.push(sample(2));
+    assert_eq!(plan(&far, 0)?, LodMap::DISTINCT);
+    assert_eq!(plan(&far, TYRE)?.slots(), [""; 3]);
+    let mut different = file.clone();
+    different.drawable.shaders[0].name = Some("other".into());
+    let design = Design { near: (&file, &high), far: (&different, &high) };
+    assert_eq!(design.lods(0)?.slots(), ["_hi", "", ""]);
+    Ok(())
+}
+
 /// One wheel design of a car: its levels of detail in the near and in the far file, each with the file they are from.
 struct Design<'a> {
     near: (&'a Fragment, &'a [Split]),
@@ -355,6 +379,42 @@ impl<'a> Design<'a> {
     }
     fn size(&self) -> WheelSize {
         WheelSize::of(&self.near.1[0])
+    }
+
+    fn lods(&self, part: usize) -> Result<LodMap> {
+        use rageconv::lod::Lod::{Base, Hi, Mid};
+        use rageconv::pyobj::ToValue;
+        // The visible tyre is drawn with the rim. The separate tyre uses
+        // the same hidden model and outer radius for this whole design.
+        if part == TYRE {
+            return Ok(LodMap::try_from([Base; 3])?);
+        }
+        let ((near, high), (far, lower)) = (self.near, self.far);
+        let same = |a: &Fragment, x: &Split, b: &Fragment, y: &Split| {
+            std::ptr::eq(x, y) && std::ptr::eq(a, b) ||
+            x.parts.iter().zip(&y.parts).all(|(left, right)| {
+                left.len() == right.len() && left.iter().zip(right).all(|(g, h)| {
+                    if !g.same_source(h) { return false }
+                    let i = g.shader_index as usize;
+                    std::ptr::eq(a, b) || match (a.drawable.shaders.get(i), b.drawable.shaders.get(i)) {
+                        (Some(s), Some(t)) => s.to_value() == t.to_value(),
+                        _ => false,
+                    }
+                })
+            })
+        };
+        let last = lower.last().ok_or("No far wheel model")?;
+        let hi = if same(near, &high[0], far, last) { Base } else { Hi };
+        let middle = if lower.len() > 1 && !same(far, &lower[0], far, &lower[1]) {
+            Mid
+        } else if same(far, &lower[0], far, last) {
+            Base
+        } else if same(near, &high[0], far, &lower[0]) {
+            hi
+        } else {
+            Mid
+        };
+        Ok(LodMap::try_from([hi, middle, Base])?)
     }
 }
 pub(super) struct Reference {
@@ -815,8 +875,8 @@ fn generate(
     let own = |f: &Fragment| if addon.is_some() { Ok(models(f).unwrap_or_default()) } else { models(f) };
     let high = own(f)?;
     let low = if hi.is_file() && path.is_file() { bodies.fragment(path)? } else { f };
-    let lower = own(low)?;
-    let mut designs = [0, 1].map(|axle| Design::new([(f, &high), (low, &lower)], axle));
+    let lower = (!std::ptr::eq(f, low)).then(|| own(low)).transpose()?;
+    let mut designs = [0, 1].map(|axle| Design::new([(f, &high), (low, lower.as_ref().unwrap_or(&high))], axle));
     let shapes = LEFT_WHEELS.map(|wheel| shape_size(low, wheel).or_else(|| shape_size(f, wheel)));
     let mut models = designs.each_ref().map(|d| d.as_ref().map(Design::size));
     if let Some(wheel) = &mut addon {
@@ -924,12 +984,17 @@ fn draw_part(
     }
     let reference = reference(vi, template, k)?;
     report["resources"][stem]["reference"] = json!(template);
+    let lods = design.lods(k)?;
+    if lods != LodMap::DISTINCT {
+        report["resources"][stem]["lods"] = json!(lods);
+    }
     let ((near, high), (far, lower)) = (design.near, design.far);
-    for (suffix, src, samples) in [
-        ("_hi", near, &high[..1]),
-        ("_mid", far, &lower[..lower.len().min(2)]),
-        ("", far, &lower[lower.len() - 1..]),
-    ] {
+    for suffix in lods.physical() {
+        let (src, samples) = match suffix {
+            "_hi" => (near, &high[..1]),
+            "_mid" => (far, &lower[..lower.len().min(2)]),
+            _ => (far, &lower[lower.len() - 1..]),
+        };
         let mut d = Drawable {
             skeleton: Some(reference.sk.clone()),
             ..Default::default()

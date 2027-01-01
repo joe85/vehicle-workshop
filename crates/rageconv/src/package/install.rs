@@ -73,6 +73,11 @@ pub(super) fn dir(p: &Path) -> Result<()> {
     }
     plain(p)
 }
+fn model_files(name: &str, lods: LodMap) -> Vec<String> {
+    lods.physical().map(|s| format!("{name}{s}.zft"))
+        .chain(std::iter::once(format!("{name}_vehicleinfostr.zmt"))).collect()
+}
+
 fn template(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Result<String> {
     plain(path)?;
     let raw = fs::read_to_string(path.join("rvr-package.ini"))?;
@@ -94,8 +99,7 @@ fn template(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
         return Err(format!("Invalid Workshop package {name}").into());
     }
     plain(&path.join("addon"))?;
-    for suf in [".zft", "_hi.zft", "_mid.zft", "_vehicleinfostr.zmt"] {
-        let f = format!("{name}{suf}");
+    for f in model_files(name, LodMap::body(&raw)?) {
         if !path.join("addon").join(&f).is_file() || get(&f).len() != 64 {
             return Err(format!("Incomplete package {name}").into());
         }
@@ -106,12 +110,7 @@ fn verified(path: &Path, name: &str, layouts: &BTreeMap<String, Layout>) -> Resu
     let t = template(path, name, layouts)?;
     let raw = fs::read_to_string(path.join("rvr-package.ini"))?;
     let convertible = has_convertible_roof(&raw);
-    let mut expected = vec![
-        format!("{name}.zft"),
-        format!("{name}_hi.zft"),
-        format!("{name}_mid.zft"),
-        format!("{name}_vehicleinfostr.zmt"),
-    ];
+    let mut expected = model_files(name, LodMap::body(&raw)?);
     if path.join(GROUND).is_file() {
         expected.push(format!("{name}_handlinginfo.zmt"));
     }
@@ -345,12 +344,14 @@ fn generate(
             return Err(format!("Unexpected flight handling family for {n}").into());
         }
         let lamps = lights::Lamps::from_manifest(&ini)?;
+        let mut layout = layouts[t].clone();
+        layout.body_lods(LodMap::body(&ini)?)?;
         register(
             &mut d,
             vi,
             n,
             t,
-            &layouts[t],
+            &layout,
             ground.contains_key(n) || flights.contains_key(n),
             private_family || flight_family,
             &lamps,
@@ -677,6 +678,7 @@ fn stamp_with(
         hash.update(b"native-engine-v2");
     }
     hash.update(b"native-windows-2");
+    hash.update(b"shared-lods-1");
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -1690,6 +1692,51 @@ mod tests {
             "[package]\nname = {name}\ntitle_build = 1.0.2.1\nconverter = rageconv\ntemplate = banshee\nclass = {}\nworkshop_version = {}\n[files]\n{files}",
             layouts["banshee"].group, workshop_version()?))?;
         fs::write(path.join("rvr-source.txt"), source)?;
+        Ok(())
+    }
+
+    #[test]
+    fn shared_bodies_require_exactly_the_declared_physical_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path();
+        let name = "single_gta5";
+        let layouts = layouts();
+        write_package(path, name, "body", "source")?;
+        let ini = path.join("rvr-package.ini");
+        let legacy = fs::read_to_string(&ini)?;
+        let compact = legacy.lines().filter(|l| !l.starts_with("single_gta5.zft")
+            && !l.starts_with("single_gta5_mid.zft")).collect::<Vec<_>>().join("\n")
+            .replace("[files]", "body_lods = [\"hi\",\"hi\",\"hi\"]\n[files]");
+        for file in ["single_gta5.zft", "single_gta5_mid.zft"] {
+            fs::remove_file(path.join("addon").join(file))?;
+        }
+        assert!(verified(path, name, &layouts).is_err());
+        fs::write(&ini, &compact)?;
+        assert_eq!(verified(path, name, &layouts)?, "banshee");
+        fs::write(&ini, format!("{compact}\nsingle_gta5.zft = {}\n", digest(b"body")))?;
+        assert!(verified(path, name, &layouts).is_err());
+        fs::write(&ini, &compact)?;
+        fs::write(path.join("addon/single_gta5_hi.zft"), "bad")?;
+        assert!(verified(path, name, &layouts).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remapping_the_three_slots_preserves_vehicle_identity_for_every_donor() -> Result<()> {
+        let map = LodMap::body(r#"body_lods = ["hi","hi","hi"]"#)?;
+        for (name, mut layout) in donors::all() {
+            let original = layout.blocks.clone();
+            layout.body_lods(map)?;
+            let mut changed = 0;
+            for (before, after) in original.iter().zip(&layout.blocks) {
+                if before != after {
+                    assert_eq!(after.2, 24);
+                    assert!(after.3.iter().all(|(_, op)| op == "name_hi"));
+                    changed += 1;
+                }
+            }
+            assert_eq!(changed, 1, "{name}");
+        }
         Ok(())
     }
 

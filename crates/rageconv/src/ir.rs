@@ -26,6 +26,7 @@ pyobj! {
 }
 
 pyobj! {
+    #[derive(PartialEq)]
     pub struct VertexData = "VertexData" {
         pub positions: NdArray,
         pub normals: Option<NdArray>,
@@ -58,6 +59,19 @@ pub struct Geometry {
     pub extras: Dict,
 }
 impl NotByte for Geometry {}
+
+impl Geometry {
+    /// Compare parsed source streams in place, before allocating any encoded geometry.
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.shader_index == other.shader_index
+            && self.indices == other.indices
+            && self.bone_palette == other.bone_palette
+            && self.vertices == other.vertices
+            && self.aabb_min == other.aabb_min && self.aabb_max == other.aabb_max
+            && self.extras == other.extras
+            && self.encoded.is_none() && other.encoded.is_none()
+    }
+}
 
 impl FromValue for Geometry {
     fn from_value(v: &Value) -> Result<Self, String> {
@@ -229,6 +243,7 @@ pyobj! {
 }
 
 pyobj! {
+    #[derive(PartialEq)]
     pub struct Texture = "Texture" {
         pub name: Option<String>,
         pub width: i64,

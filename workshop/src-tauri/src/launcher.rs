@@ -10,6 +10,9 @@ use std::{
 
 #[path = "../../../shared/vehicle_limit.rs"]
 pub mod vehicle_limit;
+#[path = "../../../shared/lod.rs"]
+pub(crate) mod lod;
+use lod::LodMap;
 #[path = "../../../shared/vehicle_labels.rs"]
 mod vehicle_labels;
 #[path = "../../../shared/vehicle_scripts.rs"]
@@ -334,6 +337,7 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
             fs::write(out.join(super::time_machine::PACK), audio)?;
         }
         let ini = fs::read_to_string(out.join("rvr-package.ini"))?;
+        let lods = LodMap::body(&ini).map_err(invalid)?;
         if info["records"][name]["clean_spawn"] == true {
             clean_models.push(name);
         }
@@ -386,6 +390,9 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
                     } else if !safe_name(stem) || !stem.starts_with(name) || !matches!(ext, "zft" | "zmt") {
                         return Err(invalid("Unexpected add-on resource"));
                     }
+                    if ext == "zft" && !stem.strip_prefix(name).is_some_and(|s| lods.slots().contains(&s)) {
+                        return Err(invalid("Unexpected body resource"));
+                    }
                     let file = rel.join("addon").join(k);
                     if mods.join(&file).to_string_lossy().len() > 250 {
                         return Err(invalid("VISE path too long"));
@@ -403,25 +410,33 @@ fn stage(src: &Path, tmp: &Path, mods: &Path) -> io::Result<usize> {
         if !identity || !supported || !converted {
             return Err(invalid("Package name mismatch"));
         }
-        for suffix in [".zft", "_hi.zft", "_mid.zft", "_vehicleinfostr.zmt"] {
-            if !out.join("addon").join(format!("{name}{suffix}")).is_file() {
+        for file in lods.physical().map(|s| format!("{name}{s}.zft"))
+            .chain(std::iter::once(format!("{name}_vehicleinfostr.zmt"))) {
+            if !out.join("addon").join(file).is_file() {
                 return Err(invalid("Incomplete package"));
             }
         }
         // The converter's names for a car's own wheels (`stems` in its package/wheels.rs).
+        let wheel_file = out.join("rvr-wheels.txt");
+        let wheels = if wheel_file.is_file() { json(&wheel_file)? } else { Value::Null };
         for stem in [
             format!("rim_{name}"),
             format!("tyre_{name}"),
             format!("rim_{name}_rear"),
             format!("tyre_{name}_rear"),
         ] {
-            for suffix in ["", "_mid", "_hi"] {
-                let file = rel.join("addon").join(format!("{stem}{suffix}.zdr"));
-                if src.join(&file).try_exists()? {
+            let resource = &wheels["resources"][&stem];
+            for suffix in LodMap::wheel(resource).map_err(invalid)?.physical() {
+                let part = format!("{stem}{suffix}.zdr");
+                let file = rel.join("addon").join(&part);
+                if !resource.is_null() || src.join(&file).try_exists()? {
                     if mods.join(&file).to_string_lossy().len() > 250 {
                         return Err(invalid("VISE path too long"));
                     }
                     copy_file(&src.join(&file), &tmp.join(&file))?;
+                    if !resource.is_null() {
+                        check(&tmp.join(&file), &wheels["hashes"][&part])?;
+                    }
                 }
             }
         }
@@ -866,6 +881,37 @@ mod tests {
         let clean = runner.join("scripts").join(vehicle_scripts::CLEAN_SCRIPT);
         assert_eq!(fs::read_to_string(&clean).unwrap(), vehicle_scripts::clean_spawn(&[name]).unwrap());
         check(&clean, &info[vehicle_scripts::CLEAN_DIGEST]).unwrap();
+    }
+
+    #[test]
+    fn collection_import_checks_shared_bodies_and_wheels_once() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let src = temp.path().join("source");
+        let root = temp.path().join("runner/mods/stream/vehicles");
+        fs::create_dir(temp.path().join("runner"))?;
+        let model = src.join("stream/vehicles/demo");
+        fs::create_dir_all(model.join("addon"))?;
+        fs::create_dir_all(src.join("stream/rvr_generated"))?;
+        fs::write(src.join(MASTER), b"demo")?;
+        let sum: String = hash(&src.join(MASTER))?.iter().map(|b| format!("{b:02x}")).collect();
+        fs::write(src.join(REPORT), serde_json::json!({"addons":["demo"],"sha256":sum}).to_string())?;
+        let ini = format!("[package]\nname=demo\nconverter=rageconv\ntitle_build=1.0.2.1\n\
+            body_lods=[\"hi\",\"hi\",\"hi\"]\n[files]\ndemo_hi.zft={sum}\ndemo_vehicleinfostr.zmt={sum}\n");
+        fs::write(model.join("rvr-package.ini"), ini)?;
+        for file in ["demo_hi.zft", "demo_vehicleinfostr.zmt"] {
+            fs::write(model.join("addon").join(file), b"demo")?;
+        }
+        fs::write(model.join("rvr-wheels.txt"), serde_json::json!({
+            "resources":{"rim_demo":{"lods":["base","base","base"]}},
+            "hashes":{"rim_demo.zdr":sum}
+        }).to_string())?;
+        assert!(publish(&src, &root).is_err());
+        fs::write(model.join("addon/rim_demo.zdr"), b"bad")?;
+        assert!(publish(&src, &root).is_err());
+        fs::write(model.join("addon/rim_demo.zdr"), b"demo")?;
+        assert_eq!(publish(&src, &root)?, 1);
+        assert_eq!(fs::read_dir(root.join("demo/addon"))?.count(), 3);
+        Ok(())
     }
 
     #[test]
