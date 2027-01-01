@@ -23,6 +23,15 @@ class Spawn {
     Lightning lightning_;
     Transporter transporter_;
     vise::NativeHandle matched_{};
+    struct AccessCheck {
+        vise::NativeHandle vehicle, player;
+        uint64_t model;
+        double age{}, nextPoll{.25};
+        int unlocks{};
+        bool started{};
+    };
+    std::vector<AccessCheck> access_;
+    void checkAccess(const vise_host_api_v1* host, double seconds);
     float heading_{};
     double started_{-1}, detailAt_{-1}, revealAt_{-1};
     void restoreAppearance(const vise_host_api_v1* host);

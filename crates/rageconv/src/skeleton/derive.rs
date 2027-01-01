@@ -856,7 +856,8 @@ pub fn lamp_points(source: &Drawable, rig: &Skeleton) -> Result<Vec<(String, [f6
         // Lens children select a surface in the drawable, not a new light source.
         if name.ends_with("_glass") || !has_light(&name) { continue; }
         if blinks && FRONT.contains(&name.as_str()) { continue; }
-        if !name.contains("light") && !name.starts_with("indicator_") && !name.starts_with("marker_") {
+        if !name.contains("light") && !name.starts_with("indicator_") && !name.starts_with("marker_")
+            && crate::convert::emergency::light_type(&name).is_none() {
             continue;
         }
         let mut p = la::trans(world);

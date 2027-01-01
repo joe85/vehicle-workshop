@@ -37,14 +37,17 @@ fn donors_get_the_light_types_of_the_lamps() {
 /// Gives the body `part` its own lamp levels and light types, because those of the donor suit the lamps of the donor.
 /// Returns the new rows.
 fn lamp_levels(d: &mut Doc, part: &mut [u8], name: &str, lamps: &lights::Lamps) -> Result<Vec<u64>> {
+    let emergency = police::light_types(lamps);
     let lamps = lights::lighting(&lamps.glowing);
     let mut features = d.ids(part, 48);
     let found = d.rows(LAMP_LINK, 80).find(|(_, r)| features.contains(&u(r, 8))).map(|(i, r)| (i, r.to_vec()));
-    let Some((link_block, mut link)) = found.filter(|_| !lamps.levels.is_empty()) else {
+    let Some((link_block, mut link)) = found.filter(|_| !lamps.levels.is_empty() || !emergency.is_empty()) else {
+        if !emergency.is_empty() { return Err(format!("{name}: missing emergency lamp link").into()); }
         return Ok(vec![]);
     };
     let donor = d.rows(LAMP_LEVELS, 32).find(|(_, r)| u(r, 8) == u(&link, 64)).map(|(i, r)| (i, r.to_vec()));
     let Some((level_block, mut levels)) = donor else {
+        if !emergency.is_empty() { return Err(format!("{name}: missing lamp levels").into()); }
         return Ok(vec![]);
     };
     let mut list: Vec<(u32, f32)> =
@@ -68,11 +71,19 @@ fn lamp_levels(d: &mut Doc, part: &mut [u8], name: &str, lamps: &lights::Lamps) 
     let mut own = light_types(types.clone(), &lamps.types);
     own.iter_mut().for_each(|id| *id = lamps.headlight(*id));
     own.retain(|id| !lamps.unwanted.contains(id));
+    for &id in &emergency {
+        if !own.contains(&id) { own.push(id); }
+    }
     if own != types {
         d.replace(&mut link, 16, 0x4a, 4, 4, &pack(own));
     }
     let known = d.ids(&link, 48);
-    let entries = lamps.blinking.map_or_else(|| known.clone(), |b| b.apply(known.clone()));
+    let mut entries = lamps.blinking.map_or_else(|| known.clone(), |b| b.apply(known.clone()));
+    if emergency.contains(&rageconv::convert::emergency::ROOF_TYPE) {
+        for id in police::ROOF_PATTERNS {
+            if !entries.contains(&id) { entries.push(id); }
+        }
+    }
     if entries != known {
         d.replace(&mut link, 48, 0x4a, 4, 4, &pack(entries));
     }
@@ -347,6 +358,11 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
     let cat = filtered(d.ids(&group, 40));
     d.replace(&mut group, 40, 0x4a, 4, 4, &cat);
     remap(d, &mut group, &[56, 72, 88, 144, 168], &map);
+    let equipment = if lamps.police {
+        Some(police::equip(d, &mut group)?)
+    } else {
+        None
+    };
     let variants: Ids = children.iter().map(|(_, row)| {
         let id = u(row, 8);
         (id, map[&id])
@@ -361,6 +377,9 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
             put(r, 124, v)
         }
         choices(d, r, old, new, &visual, &variants);
+        if let Some(choices) = &equipment {
+            police::equip_body_variant(d, r, new, choices);
+        }
         remap(d, r, &[32, 64, 160, 176], &map);
     }
     for (_, r) in &mut profiles {
@@ -370,6 +389,9 @@ pub fn clone(d: &mut Doc, template: &str, name: &str, private_handling: bool, la
         handling(r, 20, keys);
         let items = filtered(d.ids(r, 32));
         d.replace(r, 32, 0x4a, 4, 4, &items);
+        if lamps.police {
+            police::equip_profile(d, r);
+        }
         remap(d, r, &[48], &map)
     }
     for (i, r) in profiles.iter().chain(&children) {

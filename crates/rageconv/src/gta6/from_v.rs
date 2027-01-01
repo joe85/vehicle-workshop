@@ -2342,6 +2342,7 @@ fn translate_drawable(
         _ => None,
     };
     let mut cabin_variants = std::collections::HashMap::new();
+    let mut emergency_variant = None;
     let low = |b: &crate::ir::Bone| b.name.to_lowercase();
     let stream_bones: Vec<i64> = bones
         .iter()
@@ -2353,6 +2354,7 @@ fn translate_drawable(
                 .any(|p| n.starts_with(p))
                 || n.starts_with("wiper_")
                 || lamp_lenses::is_lamp_joint(&n)
+                || crate::convert::emergency::light_type(&n).is_some()
                 || n == "steeringwheel"
                 || n == "bonnet"
                 || n == "boot"
@@ -2513,7 +2515,22 @@ fn translate_drawable(
                                 let q = crate::skeleton::derive::cabin_emitter(d5, &g3)?;
                                 (0..3).all(|k| (q[k]-p[k]).abs() < 0.005).then_some(target)
                             });
-                            if mount.is_some() {
+                            if g3.extras.get("emergency_reflector").is_some() {
+                                let si = match emergency_variant {
+                                    Some(index) => index,
+                                    None => {
+                                        let index = shaders.len() as i64;
+                                        shaders.push(lamp_lenses::emergency_lamp(reg)?);
+                                        emergency_variant = Some(index);
+                                        index
+                                    }
+                                };
+                                g3.shader_index = si;
+                                let roof = g3.bone_palette.as_deref().and_then(|p| p.first())
+                                    .and_then(|&b| v5_bones.get(b as usize))
+                                    .is_some_and(|b| b.name.starts_with("roof_siren"));
+                                super::lamp_reflector::siren_pattern(&mut g3, roof);
+                            } else if mount.is_some() {
                                 let si = g3.shader_index;
                                 if let std::collections::hash_map::Entry::Vacant(e) = cabin_variants.entry(si) {
                                     let variant = lamp_lenses::reflector(&shaders[si as usize], reg)?;

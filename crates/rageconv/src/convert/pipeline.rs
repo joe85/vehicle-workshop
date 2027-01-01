@@ -409,6 +409,7 @@ pub struct ConvertArgs {
     pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
+    pub emergency: super::emergency::Layout,
     pub paint: crate::paint_choice::PaintChoice,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
     pub plate: Option<crate::ir::Texture>,
@@ -665,6 +666,7 @@ pub struct ConvertOptions {
     pub driver_seat: Option<super::driver::Seat>,
     pub popup_door: Option<f32>,
     pub popup_pods: Option<super::popup::Pods>,
+    pub emergency: super::emergency::Layout,
     pub paint: crate::paint_choice::PaintChoice,
     pub plate_mounts: super::plates::Mounts,
     pub aircraft_entries: Option<crate::convert::entry::AircraftEntries>,
@@ -726,6 +728,7 @@ impl Default for ConvertOptions {
             high_beams: None,
             popup_door: None,
             popup_pods: None,
+            emergency: Default::default(),
             beams: Default::default(),
             aircraft_entries: None,
             validate: true,
@@ -801,6 +804,10 @@ fn prepare_body(mut g5: Body, yft: &str, o: &ConvertOptions, report: &mut Conver
     let raised = crate::convert::lamp_glass::raise_glass_off_panels(&mut g5.fragment);
     if raised > 0 {
         report.add("approximation", "geometry", format!("Raised {raised} glass triangles off the panel they lie on"));
+    }
+    let count = o.emergency.bind(&mut g5.fragment.drawable)?;
+    if count > 0 {
+        report.add("info", "lights", format!("Bound {count} emergency lamp triangles"));
     }
     if o.derived_bones == "native" {
         if let Some(seat) = o.driver_seat {
@@ -2002,6 +2009,7 @@ fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_colli
         rider: a.rider,
         popup_door: a.popup_door,
         popup_pods: a.popup_pods.clone(),
+        emergency: a.emergency.clone(),
         group_draw_buckets: a.group_draw_buckets,
         recover_physics: a.recover_physics,
         door_hinges: a.door_hinges,

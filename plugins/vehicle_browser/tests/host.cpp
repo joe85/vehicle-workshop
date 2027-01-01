@@ -60,6 +60,8 @@ struct Host {
     uint64_t playerGeneration = 7;
     std::string log;
     int sets{}, destroyedSets{}, warps{}, vehicles = 1;
+    int unlocks{}, keys{}, neverUnlocks{}, hotwires{}, owned{}, notStolen{}, ignitions{};
+    bool stolen{};
     bool occupied{}, seated{}, lookupFailed{}, road{}, wet{};
     int grounded{}, hiddenCars{}, restoredCars{};
     bool highDetail=true;
@@ -218,7 +220,33 @@ struct Host {
             call.return_count = 2;
             call.returns[0] = seated ? 1 : occupied ? 9 : 0;
             call.returns[1] = seated ? playerGeneration : 0;
+        } else if (native == VEHICLE::SET_VEHICLE_ENGINE_ON) {
+            valid &= seated && call.arg_count == 5 && call.args[0] == 42 && call.args[1] == 102;
+            valid &= call.args[2] && call.args[3] && !call.args[4];
+            ++ignitions;
+            stolen = true;
+        } else if (native == VEHICLE::IS_VEHICLE_STOLEN) {
+            call.returns[0] = stolen;
+        } else if (native == VEHICLE::SET_VEHICLE_DOORS_LOCKED ||
+                   native == VEHICLE::_SET_VEHICLE_NEEDS_KEYS ||
+                   native == VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS ||
+                   native == VEHICLE::SET_VEHICLE_NEEDS_TO_BE_HOTWIRED ||
+                   native == VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER ||
+                   native == VEHICLE::SET_VEHICLE_IS_STOLEN) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102;
+            valid &= call.args[2] == uint64_t(native == VEHICLE::SET_VEHICLE_DOORS_LOCKED ||
+                                               native == VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER);
+            if (native == VEHICLE::SET_VEHICLE_DOORS_LOCKED) ++unlocks;
+            if (native == VEHICLE::_SET_VEHICLE_NEEDS_KEYS) ++keys;
+            if (native == VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS) ++neverUnlocks;
+            if (native == VEHICLE::SET_VEHICLE_NEEDS_TO_BE_HOTWIRED) ++hotwires;
+            if (native == VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER) ++owned;
+            if (native == VEHICLE::SET_VEHICLE_IS_STOLEN) {
+                ++notStolen;
+                stolen = false;
+            }
         } else if (native == TASK::TASK_WARP_PED_INTO_VEHICLE) {
+            valid &= hotwires > 0 && owned <= notStolen && hotwires == keys;
             valid &= call.arg_count == 5 && call.args[0] == 1 && call.args[1] == playerGeneration
                 && call.args[2] == 42 && call.args[3] == 102 && int32_t(call.args[4]) == -1;
             ++warps;
@@ -866,30 +894,37 @@ int wmain(int argc, wchar_t** argv) try {
     host.until([]{ return selector().handle; });
     selectVehicle(5);
     CHECK(row("Position").info_text == "6 / 66" && row("Preview unavailable").handle);
-    CHECK(!host.sets && !host.warps && !row("Spawn inside").toggle_state);
+    // Even instant outside spawns now take a pre-create handle snapshot.
+    const auto beforeEntry = host.sets;
+    CHECK(beforeEntry > 0 && beforeEntry == host.destroyedSets && !host.warps && !row("Spawn inside").toggle_state);
     CHECK(registry.invoke_toggle(row("Spawn inside").handle, true));
     action("Refresh vehicles");
     host.until([]{ return selector().handle; });
-    CHECK(row("Spawn inside").toggle_state && !host.sets);
+    CHECK(row("Spawn inside").toggle_state && host.sets == beforeEntry);
     const auto released = host.releases;
     host.result = 1;
     selectVehicle(5);
     CHECK(registry.invoke_toggle(row("Spawn inside").handle, false));
     host.frame();
     host.frame();
-    CHECK(host.sets == 1 && !host.warps);
+    CHECK(host.sets == beforeEntry + 1 && !host.warps);
     host.vehicles = 2; // existing vehicle plus unrelated new vehicle
     host.frame(.2);
-    CHECK(!host.warps);
+    CHECK(!host.warps && !host.hotwires && !host.owned);
     host.vehicles = 3;
     host.frame(.2);
     host.frame(.2);
     CHECK(host.warps == 1 && row("Spawn").info_text.starts_with("Entering "));
+    CHECK(host.owned == 1 && host.notStolen == 1 && host.hotwires == 1);
+    CHECK(host.unlocks == 1 && host.keys == 1 && host.neverUnlocks == 1);
     host.seated = true;
     host.frame(.2);
     CHECK(row("Spawn").info_text == "Entered fixture_105");
     host.frame(3.1);
     CHECK(host.sets == host.destroyedSets && host.releases == released + 1);
+    host.frame(1.2);
+    CHECK(host.hotwires == 3 && host.keys == 3 && host.owned == 1);
+    CHECK(host.ignitions == 1 && !host.stolen && host.notStolen == 2);
     host.seated = false;
     CHECK(registry.invoke_toggle(row("Spawn inside").handle, true));
     auto beginSpawn = [&](int index) {
@@ -923,6 +958,7 @@ int wmain(int argc, wchar_t** argv) try {
     beginSpawn(10);
     CHECK(row("Spawn").info_text.starts_with("Vehicle lookup unavailable"));
     CHECK(host.warps == 1 && host.sets == host.destroyedSets && host.releases == released + 6);
+    CHECK(host.owned == 1 && host.hotwires == 3);
     CHECK(host.grounded==0);
     host.lookupFailed=false;
     host.road=true;

@@ -29,6 +29,15 @@ std::optional<T> read(const NativeInvoker& game, uint64_t native, Args... args) 
 
 using Vehicle = vise::NativeHandle;
 
+// VISE menu's unlock_and_clear_hotwire clears both key restrictions.
+// The ignition requirement is independent of the door lock on 1.0.2.1.
+void giveKeys(const NativeInvoker& game, Vehicle vehicle) {
+    game.invoke_void(VEHICLE::SET_VEHICLE_DOORS_LOCKED, vehicle, int32_t{1});
+    game.invoke_void(VEHICLE::_SET_VEHICLE_NEEDS_KEYS, vehicle, false);
+    game.invoke_void(VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS, vehicle, false);
+    game.invoke_void(VEHICLE::SET_VEHICLE_NEEDS_TO_BE_HOTWIRED, vehicle, false);
+}
+
 bool roadVehicle(const NativeInvoker& game, uint64_t model) {
     return game.call<bool>(VEHICLE::IS_THIS_MODEL_A_CAR,model)
         || game.call<bool>(VEHICLE::IS_THIS_MODEL_A_BIKE,model)
@@ -166,6 +175,41 @@ void Spawn::finish(const vise_host_api_v1* host, const char* message) {
     status_ = message ? std::string(message) + id_ : std::string{};
 }
 
+// Creation scripts may reapply locks after streaming. Follow the VISE
+// menu's two delayed unlocks, retaining the full handle across requests.
+void Spawn::checkAccess(const vise_host_api_v1* host, double seconds) {
+    if (access_.empty() || !std::isfinite(seconds) || seconds <= 0) return;
+    NativeInvoker game(host);
+    std::erase_if(access_, [&](AccessCheck& check) {
+        check.age += seconds;
+        if (check.age < check.nextPoll) return false;
+        check.nextPoll = check.age + .25;
+        const auto v = check.vehicle;
+        if (game.call<Vehicle>(PLAYER::PLAYER_PED_ID) != check.player ||
+            !game.call<bool>(ENTITY::DOES_ENTITY_EXIST, v) ||
+            game.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, v) != check.model) return true;
+        auto driver = read<Vehicle>(game, VEHICLE::GET_PED_IN_VEHICLE_SEAT, v, -1);
+        if (!driver || (driver->valid() && *driver != check.player)) return true;
+        if (check.unlocks < 2 && check.age >= (check.unlocks ? 4.5 : 1.2)) {
+            giveKeys(game, v);
+            check.unlocks = check.age >= 4.5 ? 2 : 1;
+        }
+        // Match VISE's ignition on entry, including when the player walks
+        // over later. Starting the engine can mark even an unlocked car as
+        // stolen. Clear it after ignition, then leave the controls alone.
+        if (*driver == check.player) {
+            if (!check.started) {
+                game.invoke_void(VEHICLE::SET_VEHICLE_ENGINE_ON, v, true, true, false);
+                check.started = true;
+                return false; // Theft state is applied on the following game tick.
+            }
+            if (game.call<bool>(VEHICLE::IS_VEHICLE_STOLEN, v))
+                game.invoke_void(VEHICLE::SET_VEHICLE_IS_STOLEN, v, false);
+        }
+        return (check.started && check.unlocks == 2 && check.age >= 4.75) || check.age >= 120.;
+    });
+}
+
 void Spawn::finalizeVehicle(const vise_host_api_v1* host) {
     NativeInvoker game(host);
     auto stop = [&](const char* message) {
@@ -209,6 +253,11 @@ void Spawn::finalizeVehicle(const vise_host_api_v1* host) {
     if (driver->valid()) return stop("Seat occupied: ");
     if (!matched_.valid()) {
         matched_=match;
+        game.invoke_void(VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, match, true);
+        game.invoke_void(VEHICLE::SET_VEHICLE_IS_STOLEN, match, false);
+        giveKeys(game, match);
+        if (access_.size() >= 8) access_.erase(access_.begin());
+        access_.push_back({match, player_, model_});
         game.invoke_void(VEHICLE::REQUEST_VEHICLE_HIGH_DETAIL_MODEL,match);
     }
     if (settle_ && !placed_ && (!faded_ || elapsed_<.85))
@@ -261,6 +310,7 @@ void Spawn::finalizeVehicle(const vise_host_api_v1* host) {
 }
 
 void Spawn::tick(const vise_host_api_v1* host, double seconds) {
+    checkAccess(host, seconds);
     if (phase_ == Phase::Idle) return;
     if (std::isfinite(seconds) && seconds > 0) elapsed_ += seconds;
     if (phase_ == Phase::Notice || phase_ == Phase::Submitted) {
@@ -380,8 +430,8 @@ void Spawn::tick(const vise_host_api_v1* host, double seconds) {
         transporter_.update(host,std::min(age,Transporter::charge),float(seconds)*Transporter::rate);
         if (age<Transporter::charge-detailSettle*Transporter::rate) return;
     }
-    watching_=inside_ || settle_ || effect_!=SpawnEffect::Instant;
-    if (watching_) {
+    watching_=true;
+    {
         auto before = nearby(game, spawnPoint_);
         if (!before) return finish(host, "Vehicle lookup unavailable: ");
         existing_ = std::move(*before);

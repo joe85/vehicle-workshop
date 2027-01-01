@@ -2,6 +2,7 @@
 //! of the drawable skeleton. Both copies of the registry need the same data.
 use super::*;
 use rageconv::convert::signals::Beams;
+use rageconv::convert::emergency::light_type;
 type Point = [f32; 3];
 pub(super) type Positions = BTreeMap<String, Point>;
 /// Points in front of the lamps that have a surface.
@@ -13,6 +14,7 @@ pub(super) type Glowing = std::collections::BTreeSet<String>;
 /// Everything a package says about its lamps.
 #[derive(Default)]
 pub(super) struct Lamps {
+    pub(super) police: bool,
     pub(super) positions: Positions,
     pub(super) strips: Strips,
     pub(super) glowing: Glowing,
@@ -20,10 +22,12 @@ pub(super) struct Lamps {
 
 impl Lamps {
     pub(super) fn from_manifest(ini: &str) -> Result<Self> {
-        let positions = from_manifest(ini)?;
+        let mut positions = from_manifest(ini)?;
+        let police = ini.lines().take_while(|line| *line != "[files]").any(|line| line == "police = true");
+        positions.retain(|name, _| police || light_type(name).is_none());
         let strips = strips_from_manifest(ini, &positions)?;
         let glowing = glowing_from_manifest(ini, &positions)?;
-        Ok(Self { positions, strips, glowing })
+        Ok(Self { positions, strips, glowing, police })
     }
 }
 
@@ -122,6 +126,7 @@ pub(super) fn high_beams(
 pub(super) fn resolve(mut src: Positions) -> Positions {
     src.retain(|name, p| {
         let light = name == "interiorlight"
+            || light_type(name).is_some()
             || name.starts_with("platelight")
             || name.starts_with("marker_")
             || name.starts_with("foglight_")
@@ -297,7 +302,8 @@ pub(super) fn lighting(glowing: &Glowing) -> Lighting<'_> {
     };
     // The game would put them into the headlights.
     let unwanted = if blinking == Some(Blinking::Daytime) { FRONT_SIGNALS } else { &[] };
-    let levels = glowing.iter().map(|name| (name.as_str(), EVEN_LEVEL)).collect();
+    // Keep the timing and intensity of the common siren controller.
+    let levels = glowing.iter().filter(|n| light_type(n).is_none()).map(|name| (name.as_str(), EVEN_LEVEL)).collect();
     let beams = if any(&["headlight_hi_l", "headlight_hi_r"]) {
         Beams::LowAndHigh
     } else if any(&["headlight_l", "headlight_r"]) {
@@ -440,7 +446,8 @@ fn relocate(
     }
     let original = entries.len();
     if road {
-        for &name in ROAD {
+        let emergency = lamps.keys().map(String::as_str).filter(|n| light_type(n).is_some());
+        for name in ROAD.iter().copied().chain(emergency) {
             // Every stock car has tail lamps. Without any, use the place of the brake lamps.
             let shared = || name.starts_with("taillight_").then(|| lamps.get(*wanted.get(&j(name))?)).flatten();
             let Some(&p) = lamps.get(name).or_else(shared) else { continue };
@@ -752,6 +759,23 @@ mod tests {
         assert_eq!((&data, &map), (&old.0, &old.1));
         map[26] = 80;
         assert!(relocate(&mut data, &mut map, &lamps, &Strips::new(), true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn emergency_positions_require_a_police_package_and_a_native_channel() -> Result<()> {
+        let ini = r#"lamp_positions = {"roof_siren1":[0.3,0.1,1.0],"emg_int_r_bar2_siren1":[0.4,-1.3,0.7]}"#;
+        assert!(Lamps::from_manifest(&ini.replace("roof_siren1", "roof_siren99")).is_err());
+        assert!(Lamps::from_manifest(ini)?.positions.is_empty());
+        let lamps = Lamps::from_manifest(&format!("[package]\npolice = true\n{ini}"))?;
+        assert_eq!(lamps.positions.len(), 2);
+        let (mut map, mut data) = (vec![0; BANK], vec![]);
+        map[..16].fill(0x80);
+        assert_eq!(relocate(&mut data, &mut map, &lamps.positions, &lamps.strips, true)?, 2);
+        for (name, point) in lamps.positions {
+            let values: Vec<_> = words(slot(&data, &map, &name)).into_iter().map(f32::from_bits).collect();
+            assert_eq!(values[..3], point);
+        }
         Ok(())
     }
 

@@ -541,6 +541,15 @@ fn switched_lamp(sh: &Shader, registry: &ShaderRegistry, authored: bool) -> Resu
     Ok(shader_from_material(mat, 0, v_shader(sh)))
 }
 
+/// Neutral reflector and palette used by the common roof bar. The joint
+/// supplies the colour on each flash, even on lenses that alternate colours.
+pub(super) fn emergency_lamp(registry: &ShaderRegistry) -> Result<Shader, String> {
+    let mut mat = registry.instantiate(REFLECTOR, Some(0))?;
+    mat.set_texture("TintPaletteTex", Some("E2A94FEC5FCBCEB5"), "siren palette", Some(0xECE40A20))?;
+    mat.set_texture("DiffuseTex", Some("5D7A3A87CC19967D"), "native white", Some(0x5C74C225))?;
+    Ok(shader_from_material(mat, 0, "vehicle_lightsemissive"))
+}
+
 // Coquette and Coquette D10 use bucket 0 on the actual running-light
 // strips, skinned to the parent light joint. The transparent outer covers
 // have a separate material and *_glass joint (see RearLenses).

@@ -623,7 +623,11 @@ pub(crate) fn glow_areas(d: &Drawable, levels: usize, textures: &[Texture]) -> V
         let [seen, left] = alike.fold([0.; 2], |sum, x| [sum[0] + x[0], sum[1] + x[1]]);
         if seen > 0. && !name.starts_with(TAIL) { (left / seen).max(LEAST_LIGHT) } else { 1. }
     };
-    let listed = |((joint, _), name, _): &((usize, usize), String, f64)| {
+    let listed = |((joint, _), name, area): &((usize, usize), String, f64)| {
+        if let Some(face) = super::emergency::emitting_area(name, *area as f32) {
+            // Each channel flashes independently, even within the same bar.
+            return Some((*joint, face * levels as f32));
+        }
         let [low, high] = range(name)?;
         Some((*joint, average(name).clamp(low, high) * through_glass(name) * levels as f32))
     };
@@ -884,6 +888,18 @@ mod tests {
     /// The same for lamps without a back.
     fn surface(rows: &[(usize, usize, f64)]) -> Value {
         two_sided(&rows.iter().map(|&(light, lamp, area)| (light, lamp, [area; 2])).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn emergency_reflectors_get_independent_skeleton_areas() {
+        let mut frag = car(&[(0, 0)]);
+        let d = &mut frag.drawable;
+        let names = ["chassis", "roof_siren1", "roof_siren_m", "emg_grill_bar1_siren1", "roof_siren1_glass"];
+        for (b,n) in d.skeleton.as_mut().unwrap().bones.iter_mut().zip(names) { b.name = n.into(); }
+        let rows = surface(&[(1,1,0.02), (2,2,0.08), (3,3,0.02), (4,4,0.008)]);
+        d.lods[0].as_mut().unwrap().models[0].geometries[0].extras.set(GLOW_FACES, rows);
+        assert_eq!(glow_areas(d, 1, &[]), [(1,0.0012),(2,0.0025),(3,0.001314)]);
+        assert_eq!(glow_areas(d, 2, &[]), [(1,0.0024),(2,0.005),(3,0.002628)]);
     }
 
     #[test]

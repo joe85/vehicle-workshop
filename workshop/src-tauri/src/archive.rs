@@ -400,6 +400,9 @@ impl Package {
             }
             attachments.extend(&group.attachments);
             for (file, bytes) in &group.files {
+                if file.strip_suffix(".xml").is_some_and(|owner| owner != name) {
+                    continue;
+                }
                 if model(file).is_some_and(|owner| owner != name && !self.mod_parts.contains(owner)) {
                     continue;
                 }
@@ -606,6 +609,7 @@ impl Import {
         let name = base(raw)?;
         self.has_map |= name.ends_with(".ymap");
         if (!wanted(&name) && !name.ends_with(".zip") && !name.ends_with(".oiv")
+            && !(name.ends_with(".xml") && size <= 1024 * 1024)
             && !(name.ends_with(".wav") && size < 3_000_000 && dmc_sound(raw).is_some()))
             || (audio_source(&name) && (size == 0 || size > MAX_ENGINE_BYTES as u64)) {
             return Ok(None);
@@ -626,6 +630,15 @@ impl Import {
     }
 
     fn ingest(&mut self, raw: &str, name: String, data: Vec<u8>) -> Result<()> {
+        // ELS puts the vehicle configuration beside the DLC or in an
+        // ElsXml folder. Ignore other XML, including installer scripts.
+        if name.ends_with(".xml") {
+            let config = std::str::from_utf8(&data).ok()
+                .and_then(|s| roxmltree::Document::parse(s).ok())
+                .is_some_and(|doc| doc.root_element().has_tag_name("vcfroot")
+                    && doc.root_element().children().any(|n| n.has_tag_name("EOVERRIDE")));
+            if !config { return Ok(()); }
+        }
         if name.ends_with(".wav") {
             if let Some(sound) = dmc_sound(raw) {
                 if self.sources.sounds.insert(sound, data).is_some() {
@@ -1071,7 +1084,7 @@ fn collect_path(
             return Err("Too many files selected.".into());
         }
         let lower = label.to_ascii_lowercase();
-        if !asset(&lower) && !lower.ends_with(".rpf") && !lower.ends_with(".ymap") {
+        if !asset(&lower) && !lower.ends_with(".rpf") && !lower.ends_with(".ymap") && !lower.ends_with(".xml") {
             return Ok(());
         }
         let mut file = fs::File::open(path).map_err(err)?;
@@ -1167,6 +1180,25 @@ mod tests {
         }
         zip.finish().unwrap();
         dir
+    }
+
+    #[test]
+    fn imports_only_the_matching_els_configuration() {
+        let vcf = b"<vcfroot><EOVERRIDE><Extra01 IsElsControlled='true'/></EOVERRIDE></vcfroot>";
+        let bundle = pack(&[
+            ("Model/sheriff2.yft", b"car"),
+            ("Model/van.yft", b"van"),
+            ("ElsXml/Sheriff2.XML", vcf),
+            ("ElsXml/other.xml", vcf),
+            ("van.xml", b"<installer/>"),
+        ]);
+        let catalog = inspect(&bundle.path().join("vehicles.zip")).unwrap();
+        assert_eq!(catalog.files("sheriff2").unwrap()["sheriff2.xml"], vcf);
+        for model in ["sheriff2", "van"] {
+            let files = catalog.files(model).unwrap();
+            assert!(!files.contains_key("other.xml") && !files.contains_key("van.xml"));
+        }
+        assert!(!catalog.files("van").unwrap().contains_key("sheriff2.xml"));
     }
 
     #[test]

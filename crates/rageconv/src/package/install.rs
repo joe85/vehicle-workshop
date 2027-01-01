@@ -360,6 +360,9 @@ fn generate(
             id.register(&mut d, n, &mut labels)?;
         }
         report["records"][n] = json!({"template":t});
+        if lamps.police {
+            report["records"][n]["police"] = json!(true);
+        }
         if flight_family {
             report["records"][n]["family_handling"] = json!("flight");
         }
@@ -640,7 +643,7 @@ fn stamp_with(
         let p = f?.path();
         if matches!(
             p.extension().and_then(|s| s.to_str()),
-            Some("yft" | "ytd" | "ycd" | "meta" | "awc" | "rel")
+            Some("yft" | "ytd" | "ycd" | "meta" | "xml" | "awc" | "rel")
         ) {
             plain(&p)?;
             files.push(p)
