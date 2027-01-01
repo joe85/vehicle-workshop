@@ -276,7 +276,17 @@
     "registering": "正在向游戏注册…",
     "installed": "已安装 {{count}} 个轮毂，下次启动游戏时生效。",
     "uninstalled": "已卸载 {{count}} 个轮毂。",
-    "dropPrompt": "将轮毂包拖放到此处（ZIP、7z、RAR、文件夹或 .ydr 文件）"
+    "dropPrompt": "将轮毂包拖放到此处（ZIP、7z、RAR、文件夹或 .ydr 文件）",
+    "delete": "删除",
+    "deleteCount": "删除 ({{count}})",
+    "deleting": "正在删除轮毂…",
+    "deleted": "已从轮毂库删除 {{count}} 个轮毂。",
+    "tabOverview": "概览",
+    "savingMaterials": "正在保存轮毂材质…",
+    "saveMaterials": "保存材质",
+    "applyMaterials": "保存并更新到游戏",
+    "materialsSaved": "已保存 {{name}} 的材质设置。",
+    "materialsInGame": "已更新 {{name}} 的游戏内材质。"
   },
   "stock": {
     "title": "原版载具",

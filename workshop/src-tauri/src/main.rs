@@ -1160,7 +1160,10 @@ fn main() {
             wheels::choose_wheel_files,
             wheels::import_wheels,
             wheels::change_wheels,
+            wheels::delete_wheels,
             wheels::color_wheel,
+            wheels::wheel_materials,
+            wheels::save_wheel_materials,
             jobs::cancel_vehicle_jobs,
             gallery_image
         ])

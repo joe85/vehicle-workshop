@@ -1208,6 +1208,7 @@ pub(super) fn shared_rim(
     path: &Path,
     stem: &str,
     colour: RimColour,
+    material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<(BTreeMap<String, Vec<u8>>, Value)> {
     let mut wheel = AddonWheel::load(path, stem)?;
     let count = super::rim_paint::recolour(&mut wheel.file.drawable.shaders, &wheel.textures, colour)?;
@@ -1219,7 +1220,7 @@ pub(super) fn shared_rim(
     add_solids(stem, &mut textures);
     let mut report = json!({"resources":{},"hashes":{}});
     let mut files = BTreeMap::new();
-    draw_part(vi, stem, stem, 0, &design, &textures, &mut report, &mut files, None)?;
+    draw_part(vi, stem, stem, 0, &design, &textures, &mut report, &mut files, material_overrides)?;
     Ok((files, report))
 }
 

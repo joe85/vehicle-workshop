@@ -276,7 +276,17 @@
     "registering": "Registrando en el juego…",
     "installed": "Rines instalados: {{count}}. Inicia el juego para usarlos.",
     "uninstalled": "Rines desinstalados: {{count}}.",
-    "dropPrompt": "Suelta aquí un paquete de rines (ZIP, 7z, RAR, carpeta o archivos .ydr)"
+    "dropPrompt": "Suelta aquí un paquete de rines (ZIP, 7z, RAR, carpeta o archivos .ydr)",
+    "delete": "Delete",
+    "deleteCount": "Delete ({{count}})",
+    "deleting": "Deleting wheels…",
+    "deleted": "Deleted {{count}} wheel(s) from library.",
+    "tabOverview": "Overview",
+    "savingMaterials": "Saving wheel materials…",
+    "saveMaterials": "Save materials",
+    "applyMaterials": "Save & update in game",
+    "materialsSaved": "Saved materials for {{name}}.",
+    "materialsInGame": "Updated materials for {{name}} in game."
   },
   "stock": {
     "title": "Vehículos originales",

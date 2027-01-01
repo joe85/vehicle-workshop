@@ -297,189 +297,111 @@ fn load_assets(source_dir: &Path, frag: &Fragment) -> HashMap<String, Texture> {
     assets
 }
 
-/// Inspect all LOD0 material parts of a vehicle for the 3D Material Editor.
-pub fn inspect_vehicle(
-    source_dir: &Path,
-    mods: &[super::mods::ModAttachment],
-    hidden_extras: &BTreeSet<String>,
-    shells: &[PathBuf],
-) -> Result<MaterialsInspectReport, String> {
-    let base = source_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .ok_or("Invalid vehicle folder")?;
-    let hi_path = source_dir.join(format!("{base}_hi.yft"));
-    let base_path = source_dir.join(format!("{base}.yft"));
-    let primary_path = if hi_path.is_file() { &hi_path } else { &base_path };
-    if !primary_path.is_file() {
-        return Err(format!("Missing vehicle model in {}", source_dir.display()));
-    }
+struct PartBucket {
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    uvs: Vec<f32>,
+    indices: Vec<u32>,
+    tris: usize,
+}
 
-    let mut report = crate::ir::ConversionReport::default();
-    let mut frag = crate::gta5::read_yft(primary_path)
-        .map_err(|e| format!("{e:?}"))?
-        .fragment;
-
-    if !mods.is_empty() {
-        super::mods::apply_mods(&mut frag, &primary_path.to_string_lossy(), mods, None, &mut report)?;
+fn push_geom(
+    g: &crate::ir::Geometry,
+    offset: [f32; 3],
+    mirror_x: bool,
+    buckets: &mut HashMap<usize, PartBucket>,
+) {
+    let si = g.shader_index.max(0) as usize;
+    let pos = g.vertices.positions.to_f32();
+    let vcount = g.vertices.count();
+    if vcount == 0 {
+        return;
     }
-    if !hidden_extras.is_empty() {
-        super::mods::hide_bones(&mut frag, hidden_extras);
+    let faces = tris(&g.indices);
+    if faces.is_empty() {
+        return;
     }
-    if !shells.is_empty() {
-        super::shell::attach_shells(&mut frag, shells, primary_path, &mut report);
-    }
+    let norm = g.vertices.normals.as_ref().map(|n| n.to_f32());
+    let norm_stride = g.vertices.normals.as_ref().and_then(|n| n.shape.get(1).copied()).unwrap_or(3);
+    let uv0 = g.vertices.uvs.first().and_then(|u| u.as_ref()).map(|u| u.to_f32());
+    let uv_stride = g.vertices.uvs.first().and_then(|u| u.as_ref()).and_then(|u| u.shape.get(1).copied()).unwrap_or(2);
 
-    let assets = load_assets(source_dir, &frag);
-    let palette = preview_style::factory_palette(source_dir, base);
-    let auto_paint = palette.automatic(&source_dir, base);
-    let saved_overrides = MaterialOverridesFile::load(source_dir)?.unwrap_or_default();
+    let entry = buckets.entry(si).or_insert_with(|| PartBucket {
+        positions: Vec::new(),
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        indices: Vec::new(),
+        tris: 0,
+    });
+    let base_v = (entry.positions.len() / 3) as u32;
+    let sx = if mirror_x { -1.0 } else { 1.0 };
+    for vi in 0..vcount {
+        entry.positions.push(((pos[vi * 3] * sx + offset[0]) * 1000.0).round() / 1000.0);
+        entry.positions.push(((pos[vi * 3 + 1] + offset[1]) * 1000.0).round() / 1000.0);
+        entry.positions.push(((pos[vi * 3 + 2] + offset[2]) * 1000.0).round() / 1000.0);
 
-    let d = &frag.drawable;
-    let lod = d.lods.iter().flatten().next().ok_or("Vehicle has no LOD0 geometry")?;
-
-    // Group LOD0 geometries + stock wheel child drawables by shader_index.
-    struct Bucket {
-        positions: Vec<f32>,
-        normals: Vec<f32>,
-        uvs: Vec<f32>,
-        indices: Vec<u32>,
-        tris: usize,
-    }
-    let push_geom = |g: &crate::ir::Geometry, offset: [f32; 3], mirror_x: bool, buckets: &mut HashMap<usize, Bucket>| {
-        let si = g.shader_index.max(0) as usize;
-        let pos = g.vertices.positions.to_f32();
-        let vcount = g.vertices.count();
-        if vcount == 0 {
-            return;
+        if let Some(n) = &norm {
+            let nx = n.get(vi * norm_stride).copied().unwrap_or(0.0) * sx;
+            let ny = n.get(vi * norm_stride + 1).copied().unwrap_or(0.0);
+            let nz = n.get(vi * norm_stride + 2).copied().unwrap_or(1.0);
+            entry.normals.push((nx * 1000.0).round() / 1000.0);
+            entry.normals.push((ny * 1000.0).round() / 1000.0);
+            entry.normals.push((nz * 1000.0).round() / 1000.0);
+        } else {
+            entry.normals.extend_from_slice(&[0.0, 0.0, 1.0]);
         }
-        let faces = tris(&g.indices);
-        if faces.is_empty() {
-            return;
+
+        if let Some(u) = &uv0 {
+            entry.uvs.push(u.get(vi * uv_stride).copied().unwrap_or(0.0));
+            entry.uvs.push(u.get(vi * uv_stride + 1).copied().unwrap_or(0.0));
+        } else {
+            entry.uvs.extend_from_slice(&[0.0, 0.0]);
         }
-        let norm = g.vertices.normals.as_ref().map(|n| n.to_f32());
-        let norm_stride = g.vertices.normals.as_ref().and_then(|n| n.shape.get(1).copied()).unwrap_or(3);
-        let uv0 = g.vertices.uvs.first().and_then(|u| u.as_ref()).map(|u| u.to_f32());
-        let uv_stride = g.vertices.uvs.first().and_then(|u| u.as_ref()).and_then(|u| u.shape.get(1).copied()).unwrap_or(2);
-
-        let entry = buckets.entry(si).or_insert_with(|| Bucket {
-            positions: Vec::new(),
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            indices: Vec::new(),
-            tris: 0,
-        });
-        let base_v = (entry.positions.len() / 3) as u32;
-        let sx = if mirror_x { -1.0 } else { 1.0 };
-        for vi in 0..vcount {
-            entry.positions.push(((pos[vi * 3] * sx + offset[0]) * 1000.0).round() / 1000.0);
-            entry.positions.push(((pos[vi * 3 + 1] + offset[1]) * 1000.0).round() / 1000.0);
-            entry.positions.push(((pos[vi * 3 + 2] + offset[2]) * 1000.0).round() / 1000.0);
-
-            if let Some(n) = &norm {
-                let nx = n.get(vi * norm_stride).copied().unwrap_or(0.0) * sx;
-                let ny = n.get(vi * norm_stride + 1).copied().unwrap_or(0.0);
-                let nz = n.get(vi * norm_stride + 2).copied().unwrap_or(1.0);
-                entry.normals.push((nx * 1000.0).round() / 1000.0);
-                entry.normals.push((ny * 1000.0).round() / 1000.0);
-                entry.normals.push((nz * 1000.0).round() / 1000.0);
-            } else {
-                entry.normals.extend_from_slice(&[0.0, 0.0, 1.0]);
-            }
-
-            if let Some(u) = &uv0 {
-                entry.uvs.push(u.get(vi * uv_stride).copied().unwrap_or(0.0));
-                entry.uvs.push(u.get(vi * uv_stride + 1).copied().unwrap_or(0.0));
-            } else {
-                entry.uvs.extend_from_slice(&[0.0, 0.0]);
-            }
+    }
+    for f in &faces {
+        if mirror_x {
+            entry.indices.push(base_v + f[0] as u32);
+            entry.indices.push(base_v + f[2] as u32);
+            entry.indices.push(base_v + f[1] as u32);
+        } else {
+            entry.indices.push(base_v + f[0] as u32);
+            entry.indices.push(base_v + f[1] as u32);
+            entry.indices.push(base_v + f[2] as u32);
         }
+    }
+    entry.tris += faces.len();
+
+    if norm.is_none() {
         for f in &faces {
-            if mirror_x {
-                entry.indices.push(base_v + f[0] as u32);
-                entry.indices.push(base_v + f[2] as u32);
-                entry.indices.push(base_v + f[1] as u32);
-            } else {
-                entry.indices.push(base_v + f[0] as u32);
-                entry.indices.push(base_v + f[1] as u32);
-                entry.indices.push(base_v + f[2] as u32);
-            }
-        }
-        entry.tris += faces.len();
-
-        if norm.is_none() {
-            for f in &faces {
-                let i0 = (base_v as usize + f[0]) * 3;
-                let i1 = (base_v as usize + (if mirror_x { f[2] } else { f[1] })) * 3;
-                let i2 = (base_v as usize + (if mirror_x { f[1] } else { f[2] })) * 3;
-                let ax = entry.positions[i1] - entry.positions[i0];
-                let ay = entry.positions[i1 + 1] - entry.positions[i0 + 1];
-                let az = entry.positions[i1 + 2] - entry.positions[i0 + 2];
-                let bx = entry.positions[i2] - entry.positions[i0];
-                let by = entry.positions[i2 + 1] - entry.positions[i0 + 1];
-                let bz = entry.positions[i2 + 2] - entry.positions[i0 + 2];
-                let nx = ay * bz - az * by;
-                let ny = az * bx - ax * bz;
-                let nz = ax * by - ay * bx;
-                let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
-                for idx in [i0, i1, i2] {
-                    entry.normals[idx] = nx / len;
-                    entry.normals[idx + 1] = ny / len;
-                    entry.normals[idx + 2] = nz / len;
-                }
-            }
-        }
-    };
-
-    let mut buckets: HashMap<usize, Bucket> = HashMap::new();
-    for model in &lod.models {
-        for g in &model.geometries {
-            push_geom(g, [0.0, 0.0, 0.0], false, &mut buckets);
-        }
-    }
-
-    // Include stock wheel child drawables placed at wheel bones.
-    if let Some(sk) = &d.skeleton {
-        if let Ok(worlds) = crate::skeleton::derive::worlds_any(&sk.bones) {
-            let mut wheels = Vec::new();
-            for ch in &frag.children {
-                let Some(draw) = &ch.drawable else { continue };
-                let has_tire = draw.lods.iter().flatten().next().is_some_and(|l| {
-                    l.models.iter().flat_map(|m| &m.geometries).any(|g| {
-                        d.shaders
-                            .get(g.shader_index as usize)
-                            .and_then(|s| s.name.as_deref())
-                            .is_some_and(|n| n.contains("tire"))
-                    })
-                });
-                if has_tire {
-                    if let Some(bi) = sk.bones.iter().position(|b| b.tag == ch.bone_tag) {
-                        wheels.push((sk.bones[bi].name.as_str(), draw));
-                    }
-                }
-            }
-            for (b, w) in sk.bones.iter().zip(&worlds) {
-                let n = b.name.as_str();
-                if !(n.starts_with("wheel_l") || n.starts_with("wheel_r")) || n.len() < 8 {
-                    continue;
-                }
-                if let Some((key, draw)) = wheels.iter().min_by_key(|(key, _)| {
-                    if *key == n { 0 } else if key.get(7..) == n.get(7..) { 1 } else { 2 }
-                }) {
-                    let pos = [w[0][3] as f32, w[1][3] as f32, w[2][3] as f32];
-                    let mirror_x = n.as_bytes().get(6) != key.as_bytes().get(6);
-                    if let Some(wlod) = draw.lods.iter().flatten().next() {
-                        for m in &wlod.models {
-                            for g in &m.geometries {
-                                push_geom(g, pos, mirror_x, &mut buckets);
-                            }
-                        }
-                    }
-                }
+            let i0 = (base_v as usize + f[0]) * 3;
+            let i1 = (base_v as usize + (if mirror_x { f[2] } else { f[1] })) * 3;
+            let i2 = (base_v as usize + (if mirror_x { f[1] } else { f[2] })) * 3;
+            let ax = entry.positions[i1] - entry.positions[i0];
+            let ay = entry.positions[i1 + 1] - entry.positions[i0 + 1];
+            let az = entry.positions[i1 + 2] - entry.positions[i0 + 2];
+            let bx = entry.positions[i2] - entry.positions[i0];
+            let by = entry.positions[i2 + 1] - entry.positions[i0 + 1];
+            let bz = entry.positions[i2 + 2] - entry.positions[i0 + 2];
+            let nx = ay * bz - az * by;
+            let ny = az * bx - ax * bz;
+            let nz = ax * by - ay * bx;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+            for idx in [i0, i1, i2] {
+                entry.normals[idx] = nx / len;
+                entry.normals[idx + 1] = ny / len;
+                entry.normals[idx + 2] = nz / len;
             }
         }
     }
+}
 
+fn build_parts(
+    shaders: &[Shader],
+    assets: &HashMap<String, Texture>,
+    mut buckets: HashMap<usize, PartBucket>,
+    auto_paint: Option<&preview_style::FactoryRow>,
+    dash_paint: Option<[u8; 3]>,
+) -> Vec<InspectedMaterialPart> {
     let mut tex_cache: HashMap<String, (u32, String, [u8; 3])> = HashMap::new();
     let mut parts = Vec::new();
     let mut indices_sorted: Vec<usize> = buckets.keys().copied().collect();
@@ -487,7 +409,7 @@ pub fn inspect_vehicle(
 
     for si in indices_sorted {
         let Some(bucket) = buckets.remove(&si) else { continue };
-        let shader = d.shaders.get(si);
+        let shader = shaders.get(si);
         let shader_name = shader
             .and_then(|s| s.name.clone())
             .unwrap_or_else(|| format!("shader_{si}"));
@@ -535,7 +457,6 @@ pub fn inspect_vehicle(
             }
         }
 
-        // Apply paint slot defaults for paint shaders when DiffuseSampler is a white placeholder.
         let mut default_metalness = 0.0f32;
         let mut default_roughness = 0.45f32;
         if let Some(mapping::TrimFinish::Calibrated(swatch)) = trim {
@@ -578,7 +499,7 @@ pub fn inspect_vehicle(
             if let Some(tint) = preview_style::mesh_tint(
                 s,
                 auto_paint.map(|r| r.secondary.rgb),
-                preview_style::dashboard_paint(source_dir, base),
+                dash_paint,
             ) {
                 default_color = tint;
             }
@@ -636,6 +557,133 @@ pub fn inspect_vehicle(
             indices: bucket.indices,
         });
     }
+    parts
+}
+
+/// Inspect a standalone `.ydr` wheel for the 3D Material Editor.
+pub fn inspect_wheel(
+    ydr_path: &Path,
+    saved_overrides: Option<&MaterialOverridesFile>,
+) -> Result<MaterialsInspectReport, String> {
+    let d = crate::gta5::read_ydr(ydr_path).map_err(|e| format!("{e:?}"))?;
+    let mut assets = HashMap::new();
+    for t in &d.embedded_textures {
+        if let Some(name) = &t.name {
+            assets.insert(name.to_ascii_lowercase(), t.clone());
+        }
+    }
+    crate::textures::embedded::insert_shared_assets(&mut assets);
+    let lod = d.lods.iter().flatten().next().ok_or("Wheel has no LOD0 geometry")?;
+    let mut buckets: HashMap<usize, PartBucket> = HashMap::new();
+    for model in &lod.models {
+        for g in &model.geometries {
+            push_geom(g, [0.0, 0.0, 0.0], false, &mut buckets);
+        }
+    }
+    let parts = build_parts(&d.shaders, &assets, buckets, None, None);
+    Ok(MaterialsInspectReport {
+        parts,
+        overrides: saved_overrides.map(|o| o.overrides.clone()).unwrap_or_default(),
+    })
+}
+
+/// Inspect all LOD0 material parts of a vehicle (including stock wheels) for the 3D Material Editor.
+pub fn inspect_vehicle(
+    source_dir: &Path,
+    mods: &[super::mods::ModAttachment],
+    hidden_extras: &BTreeSet<String>,
+    shells: &[PathBuf],
+) -> Result<MaterialsInspectReport, String> {
+    let base = source_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Invalid vehicle folder")?;
+    let hi_path = source_dir.join(format!("{base}_hi.yft"));
+    let base_path = source_dir.join(format!("{base}.yft"));
+    let primary_path = if hi_path.is_file() { &hi_path } else { &base_path };
+    if !primary_path.is_file() {
+        return Err(format!("Missing vehicle model in {}", source_dir.display()));
+    }
+
+    let mut report = crate::ir::ConversionReport::default();
+    let mut frag = crate::gta5::read_yft(primary_path)
+        .map_err(|e| format!("{e:?}"))?
+        .fragment;
+
+    if !mods.is_empty() {
+        super::mods::apply_mods(&mut frag, &primary_path.to_string_lossy(), mods, None, &mut report)?;
+    }
+    if !hidden_extras.is_empty() {
+        super::mods::hide_bones(&mut frag, hidden_extras);
+    }
+    if !shells.is_empty() {
+        super::shell::attach_shells(&mut frag, shells, primary_path, &mut report);
+    }
+
+    let assets = load_assets(source_dir, &frag);
+    let palette = preview_style::factory_palette(source_dir, base);
+    let auto_paint = palette.automatic(&source_dir, base);
+    let saved_overrides = MaterialOverridesFile::load(source_dir)?.unwrap_or_default();
+
+    let d = &frag.drawable;
+    let lod = d.lods.iter().flatten().next().ok_or("Vehicle has no LOD0 geometry")?;
+
+    let mut buckets: HashMap<usize, PartBucket> = HashMap::new();
+    for model in &lod.models {
+        for g in &model.geometries {
+            push_geom(g, [0.0, 0.0, 0.0], false, &mut buckets);
+        }
+    }
+
+    // Include stock wheel child drawables placed at wheel bones.
+    if let Some(sk) = &d.skeleton {
+        if let Ok(worlds) = crate::skeleton::derive::worlds_any(&sk.bones) {
+            let mut wheels = Vec::new();
+            for ch in &frag.children {
+                let Some(draw) = &ch.drawable else { continue };
+                let has_tire = draw.lods.iter().flatten().next().is_some_and(|l| {
+                    l.models.iter().flat_map(|m| &m.geometries).any(|g| {
+                        d.shaders
+                            .get(g.shader_index as usize)
+                            .and_then(|s| s.name.as_deref())
+                            .is_some_and(|n| n.contains("tire"))
+                    })
+                });
+                if has_tire {
+                    if let Some(bi) = sk.bones.iter().position(|b| b.tag == ch.bone_tag) {
+                        wheels.push((sk.bones[bi].name.as_str(), draw));
+                    }
+                }
+            }
+            for (b, w) in sk.bones.iter().zip(&worlds) {
+                let n = b.name.as_str();
+                if !(n.starts_with("wheel_l") || n.starts_with("wheel_r")) || n.len() < 8 {
+                    continue;
+                }
+                if let Some((key, draw)) = wheels.iter().min_by_key(|(key, _)| {
+                    if *key == n { 0 } else if key.get(7..) == n.get(7..) { 1 } else { 2 }
+                }) {
+                    let pos = [w[0][3] as f32, w[1][3] as f32, w[2][3] as f32];
+                    let mirror_x = n.as_bytes().get(6) != key.as_bytes().get(6);
+                    if let Some(wlod) = draw.lods.iter().flatten().next() {
+                        for m in &wlod.models {
+                            for g in &m.geometries {
+                                push_geom(g, pos, mirror_x, &mut buckets);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let parts = build_parts(
+        &d.shaders,
+        &assets,
+        buckets,
+        auto_paint,
+        preview_style::dashboard_paint(source_dir, base),
+    );
 
     Ok(MaterialsInspectReport {
         parts,

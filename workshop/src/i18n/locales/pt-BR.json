@@ -276,7 +276,17 @@
     "registering": "Registrando no jogo…",
     "installed": "Rodas instaladas: {{count}}. Inicie o jogo para usá-las.",
     "uninstalled": "Rodas desinstaladas: {{count}}.",
-    "dropPrompt": "Solte aqui um pacote de rodas (ZIP, 7z, RAR, pasta ou arquivos .ydr)"
+    "dropPrompt": "Solte aqui um pacote de rodas (ZIP, 7z, RAR, pasta ou arquivos .ydr)",
+    "delete": "Delete",
+    "deleteCount": "Delete ({{count}})",
+    "deleting": "Deleting wheels…",
+    "deleted": "Deleted {{count}} wheel(s) from library.",
+    "tabOverview": "Overview",
+    "savingMaterials": "Saving wheel materials…",
+    "saveMaterials": "Save materials",
+    "applyMaterials": "Save & update in game",
+    "materialsSaved": "Saved materials for {{name}}.",
+    "materialsInGame": "Updated materials for {{name}} in game."
   },
   "stock": {
     "title": "Veículos originais",

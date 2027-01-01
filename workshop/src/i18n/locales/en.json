@@ -276,7 +276,17 @@
     "registering": "Registering with the game…",
     "installed": "Wheels installed: {{count}}. Start the game to use them.",
     "uninstalled": "Wheels uninstalled: {{count}}.",
-    "dropPrompt": "Drop a wheel pack here (ZIP, 7z, RAR, folder or .ydr files)"
+    "dropPrompt": "Drop a wheel pack here (ZIP, 7z, RAR, folder or .ydr files)",
+    "delete": "Delete",
+    "deleteCount": "Delete ({{count}})",
+    "deleting": "Deleting wheels…",
+    "deleted": "Deleted {{count}} wheel(s) from library.",
+    "tabOverview": "Overview",
+    "savingMaterials": "Saving wheel materials…",
+    "saveMaterials": "Save materials",
+    "applyMaterials": "Save & update in game",
+    "materialsSaved": "Saved materials for {{name}}.",
+    "materialsInGame": "Updated materials for {{name}} in game."
   },
   "stock": {
     "title": "Stock Vehicles",

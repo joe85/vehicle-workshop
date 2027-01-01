@@ -200,6 +200,97 @@ export function useMaterials(name: string, busy: boolean, enabled: boolean, queu
   }
 }
 
+export function useWheelMaterials(id: string, busy: boolean, enabled: boolean) {
+  const [report, setReport] = useState<MaterialsInspectReport | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [overrides, setOverrides] = useState<MaterialOverrideEntry[]>([])
+  const [dirty, setDirty] = useState(false)
+  const loadedIdRef = useRef<string | null>(null)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+
+  useEffect(() => {
+    if (!id) {
+      loadedIdRef.current = null
+      setReport(null)
+      setOverrides([])
+      setDirty(false)
+      return
+    }
+    if (!enabled || loadedIdRef.current === id) return
+    let dead = false
+    setLoading(true)
+    setError(null)
+    invoke<MaterialsInspectReport>("wheel_materials", { id })
+      .then((res) => {
+        if (dead) return
+        loadedIdRef.current = id
+        setReport(res)
+        if (!dirtyRef.current) {
+          setOverrides(res.overrides ?? [])
+          setDirty(false)
+        }
+      })
+      .catch((e) => {
+        if (!dead) setError(String(e))
+      })
+      .finally(() => {
+        if (!dead) setLoading(false)
+      })
+    return () => { dead = true }
+  }, [id, enabled])
+
+  const updateOverride = (part: InspectedMaterialPart, patch: Partial<MaterialOverrideEntry>) => {
+    setOverrides((prev) => {
+      const idx = prev.findIndex((o) => o.shader_index === part.shader_index)
+      const base: MaterialOverrideEntry = idx >= 0
+        ? { ...prev[idx] }
+        : {
+            shader_index: part.shader_index,
+            shader_name: part.shader_name,
+            diffuse_tex: part.diffuse_tex ?? undefined,
+            specular_tex: part.specular_tex ?? undefined,
+          }
+      const nextEntry: MaterialOverrideEntry = { ...base, ...patch }
+      for (const k of Object.keys(nextEntry) as (keyof MaterialOverrideEntry)[]) {
+        if (nextEntry[k] === undefined) delete nextEntry[k]
+      }
+      const filtered = prev.filter((o) => o.shader_index !== part.shader_index)
+      if (hasAnyEdit(nextEntry)) {
+        filtered.push(nextEntry)
+      }
+      return filtered
+    })
+    setDirty(true)
+  }
+
+  const resetPart = (part: InspectedMaterialPart) => {
+    setOverrides((prev) => prev.filter((o) => o.shader_index !== part.shader_index))
+    setDirty(true)
+  }
+
+  const resetAll = () => {
+    setOverrides([])
+    setDirty(true)
+  }
+
+  const markSaved = () => setDirty(false)
+
+  return {
+    report,
+    loading,
+    error,
+    overrides,
+    dirty: !busy && dirty,
+    value: { overrides } as MaterialsConfig,
+    updateOverride,
+    resetPart,
+    resetAll,
+    markSaved,
+  }
+}
+
 // --- Minimal column-major 4x4 matrix math (zero external dependencies) ---
 function mat4Mul(a: Float32Array, b: Float32Array): Float32Array {
   const out = new Float32Array(16)
