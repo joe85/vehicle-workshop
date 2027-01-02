@@ -70,10 +70,10 @@ impl Windows {
                     shell_bones.push(i as i64);
                 }
             }
-            let mut glass = vec![];
+            let mut outer = vec![];
+            let mut inner = vec![];
             let mut paint = vec![];
             let mut shell = vec![];
-            let mut samples = vec![];
             for g in lod.models.iter().flat_map(|m| &m.geometries) {
                 let Some(shader) = d
                     .shaders
@@ -82,9 +82,13 @@ impl Windows {
                 else {
                     continue;
                 };
-                let is_glass = shader == "vehicle_vehglass";
+                let mut layer = match shader {
+                    "vehicle_vehglass" => Some(&mut outer),
+                    "vehicle_vehglass_inner" => Some(&mut inner),
+                    _ => None,
+                };
                 let glass_bone = [pane as i64];
-                let bones = if is_glass {
+                let bones = if layer.is_some() {
                     &glass_bone[..]
                 } else {
                     &shell_bones[..]
@@ -117,13 +121,8 @@ impl Windows {
                     if !tri.iter().flatten().all(|x| x.is_finite()) {
                         continue;
                     }
-                    if is_glass {
-                        glass.extend(tri);
-                        for j in 0..3 {
-                            samples
-                                .push([0, 1, 2].map(|k| (tri[j][k] + tri[(j + 1) % 3][k]) * 0.5));
-                        }
-                        samples.push([0, 1, 2].map(|k| (tri[0][k] + tri[1][k] + tri[2][k]) / 3.));
+                    if let Some(points) = &mut layer {
+                        points.extend(tri);
                     } else {
                         shell.push(tri);
                         if shader.starts_with("vehicle_paint") {
@@ -131,6 +130,17 @@ impl Windows {
                         }
                     }
                 }
+            }
+            // Some exporters use only the inner material on a moving pane.
+            // Choose per pane, after checking the skin weights. Combining the
+            // two layers would shift the sill and distort the clearance sweep.
+            let mut glass = if outer.is_empty() { inner } else { outer };
+            let mut samples = Vec::with_capacity(4 * glass.len() / 3);
+            for tri in glass.chunks_exact(3) {
+                for j in 0..3 {
+                    samples.push([0, 1, 2].map(|k| (tri[j][k] + tri[(j + 1) % 3][k]) * 0.5));
+                }
+                samples.push([0, 1, 2].map(|k| (tri[0][k] + tri[1][k] + tri[2][k]) / 3.));
             }
             glass.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
             glass.dedup();
@@ -298,6 +308,55 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefer_outer_glass_but_fall_back_to_inner_per_moving_pane() {
+        use crate::{
+            ir::Geometry,
+            skeleton::derive::plate_tests::{bone, car},
+            value::NdArray,
+        };
+        let face = |shader, joint, x: f32, bottom| {
+            let mut g = Geometry {
+                shader_index: shader,
+                bone_palette: Some(vec![joint]),
+                ..Default::default()
+            };
+            let points = [[x, -0.5, bottom], [x, 0.25, bottom], [x, -0.5, 0.8]];
+            g.vertices.positions = NdArray::from_f32(vec![3, 3], points.as_flattened());
+            g.vertices.blend_indices = Some(NdArray::from_u8(vec![3, 1], &[0; 3]));
+            g.vertices.blend_weights = Some(NdArray::from_u8(vec![3, 1], &[255; 3]));
+            g.indices = NdArray::from_u16(vec![3], &[0, 1, 2]);
+            g
+        };
+        let mut d = car(
+            vec![
+                face(0, 2, -0.8, 0.4),
+                face(0, 4, 0.74, 0.36),
+                face(1, 4, 0.8, 0.4),
+                face(0, 5, -0.8, 0.4), // fixed to the rear door
+            ],
+            vec![
+                bone("chassis", -1, [0.; 3]),
+                bone("door_dside_f", 0, [0.; 3]),
+                bone("window_lf", 1, [0.; 3]),
+                bone("door_pside_f", 0, [0.; 3]),
+                bone("window_rf", 3, [0.; 3]),
+                bone("door_dside_r", 0, [0.; 3]),
+                bone("window_lr", 5, [0.; 3]),
+            ],
+        );
+        d.shaders[0].name = Some("vehicle_vehglass_inner".into());
+        d.shaders[1].name = Some("vehicle_vehglass".into());
+        let [left, right, rear, _] = Windows::measure(&d, [false; 2]).0;
+        let (left, right) = (left.unwrap(), right.unwrap());
+        assert_eq!(left.closed, [-0.8, -0.125, 0.4]);
+        assert_eq!(right.closed, [0.8, -0.125, 0.4]);
+        assert_eq!(left.delta, right.delta);
+        assert!(left.delta[2] < -0.4);
+        assert!(rear.is_none());
+    }
+
     #[test]
     fn both_sides_clear_the_sill_and_stay_inside_the_skin() {
         for side in [-1., 1.] {
