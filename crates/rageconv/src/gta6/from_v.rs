@@ -412,6 +412,11 @@ use crate::textures::material_colour;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+mod native_livery;
+pub use native_livery::NativeLivery;
+mod wrap;
+use wrap::{has_wrap_uv, record_wrap, wrap_candidate, wrap_panel, wrap_vertices};
+
 /// Options of `prepare_from_gta5` (Python keyword arguments).
 #[derive(Clone, Default)]
 pub struct PrepareOptions {
@@ -462,6 +467,7 @@ pub struct PrepareOptions {
     pub alpha_badges: bool,
     pub livery_bindings: HashMap<usize, String>,
     pub livery: Option<String>,
+    pub native_livery: Option<NativeLivery>,
     pub livery_paintable: Option<bool>,
     pub livery_bg: Option<[u8; 3]>,
     /// Raw shader-group records of attached body shells, in the order their parsed shaders were appended.
@@ -490,11 +496,15 @@ fn decode_rgba_bytes(data: &[u8], w: i64, h: i64, fmt: i64) -> Result<Vec<u8>, S
 
 // Read the effective binding after Workshop applies the livery selection.
 // The original drawable still names the model's default skin.
-fn secondary_diffuse(rec: &ShaderRecord) -> Option<&str> {
+fn bound_texture(rec: &ShaderRecord, hash: u32) -> Option<&str> {
     let slot = rec.descriptor.params.iter()
-        .find(|p| p.kind() == 0 && p.hash == mapping::SECOND_DIFFUSE)?
+        .find(|p| p.kind() == 0 && p.hash == hash)?
         .index();
     rec.textures.get(slot)?.as_ref()?.name.as_deref()
+}
+
+fn secondary_diffuse(rec: &ShaderRecord) -> Option<&str> {
+    bound_texture(rec, mapping::SECOND_DIFFUSE)
 }
 
 #[test]
@@ -1748,6 +1758,12 @@ fn translate_drawable(
         }
     }
     let skins = mapping::opaque_liveries(&sg.shaders, assets, &decode_rgba_bytes);
+    // A prepared native decal owns a separate coverage map. On compatible
+    // panels it can supply colour exactly like a full skin. Keep the ordinary
+    // alpha compositing path for every other surface, including Fixed.
+    let authored = o.native_livery.as_ref().is_some_and(NativeLivery::uses_source_artwork);
+    let decal = o.livery.as_deref().filter(|_| authored && !o.motorcycle)
+        .map(str::to_ascii_lowercase).filter(|s| !skins.contains(s));
     let streams = crate::gta6::vertex_requirements::stream_masks(d5, o.lods.as_deref());
     for (index, rec) in sg.shaders.iter().enumerate() {
         let custom = d5.shaders.get(index).is_some_and(|s| crate::convert::plates::source(s).is_some());
@@ -1790,13 +1806,13 @@ fn translate_drawable(
         };
         let chrome = finish == Some(mapping::TrimFinish::Chrome);
         let tinted = trim.is_some();
-        let mut plan = mapping::translate_with_streams(
+        let translate = |skins: &HashSet<String>| mapping::translate_with_streams(
             rec,
             &names,
             reg,
             o.lowest_detail,
             o.available_textures.as_ref(),
-            &skins,
+            skins,
             o.tank,
             masked,
             streams.get(index).copied().unwrap_or_default(),
@@ -1805,7 +1821,24 @@ fn translate_drawable(
                 mapping::primary_paint_skin(s, assets, &decode_rgba_bytes).is_some()),
             body_atlas,
             finish,
-        )?;
+        );
+        let mut decal_skins;
+        let mut plan = translate(&skins)?;
+        let mut panel_skins = &skins;
+        if let Some(sign) = decal.as_ref().filter(|s| {
+            !o.matte_trim.contains(&index)
+                && secondary_diffuse(rec).is_some_and(|t| t.eq_ignore_ascii_case(s))
+                && has_wrap_uv(d5, o.lods.as_deref(), index)
+        }) {
+            decal_skins = skins.clone();
+            decal_skins.insert(sign.clone());
+            let candidate = translate(&decal_skins)?;
+            if wrap_candidate(rec, &candidate, true) {
+                panel_skins = &decal_skins;
+                plan = candidate;
+            }
+        }
+        let skins = panel_skins;
         let here = shaders.len() as i64;
         if chrome_candidate(&plan, assets)? {
             chrome_candidates.insert(here);
@@ -2128,7 +2161,27 @@ fn translate_drawable(
             if let Some(power) = source.and_then(|s| crate::preview_style::wheel_reflection(s, &d5.shaders)) {
                 extras.set("wheel_reflection", power as f64);
             }
-            if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index), o.primary_color) {
+            let target = if o.lowest_detail { "standard_vehicle_2lyr_lod" } else { "standard_vehicle_2lyr" };
+            // A native item supplies all RGB channels directly. The neutral-body
+            // restriction is specific to the fallback's coloured detail pass.
+            let wrap = !o.motorcycle && !o.matte_trim.contains(&index)
+                && livery_uv.contains(&here) && wrap_candidate(rec, &plan, authored)
+                && reg.contains(target) && reg.contains("standard_vehicle_alpha")
+                && has_wrap_uv(d5, o.lods.as_deref(), index)
+                && mat.texture("DiffuseTex")?.is_some_and(|t| {
+                    t.get("source_texture").and_then(|s| s.as_str())
+                        .is_some_and(|name| {
+                            let name = name.to_ascii_lowercase();
+                            skins.contains(&name) && if authored {
+                                o.livery.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&name))
+                            } else {
+                                assets.get(&name).is_some_and(wrap::neutral_body)
+                            }
+                        })
+                });
+            // A resolved opaque skin already supplies all of the colour. Do
+            // not blend it with the underlying paint a second time.
+            if let (Some(layer), Some(mut paint)) = (o.paint_layers.get(&index).filter(|_| !wrap), o.primary_color) {
                 if plan.target.as_deref() == Some("standard_vehicle") {
                     if matches!(plan.v_shader.as_str(), "vehicle_paint3" | "vehicle_paint4") {
                         if let Some(pearl) = source.and_then(|s| crate::preview_style::pearl_finish(s, o.pearl)) {
@@ -2161,7 +2214,31 @@ fn translate_drawable(
                     }
                     crate::materials::finish::bind_opaque_trim(source, &mut mat, namespace, assets, finishes)?;
                 }
-                if let Some(paint) = panel.filter(|_| mat.schema.name.as_deref() == Some("standard_vehicle")
+                if let Some(layout) = o.native_livery.filter(|_| wrap) {
+                    mat = reg.instantiate(target, Some(0))?;
+                    mapping::_panel_defaults(&mut mat)?;
+                    plan.approximations.retain(|s| *s != plan.evidence);
+                    plan.target = Some(target.into());
+                    plan.evidence = if layout.uses_source_artwork() {
+                        NativeLivery::SOURCE_RULE
+                    } else {
+                        "native paint and game livery items on donor UV2"
+                    }.into();
+                    plan.approximations.push(plan.evidence.clone());
+                    plan.actions.retain(|a| !matches!(a.source.as_str(), "DiffuseTex" | "SpecularTex"));
+                    extras.set("native_livery", true);
+                    white_modulation.remove(&here);
+                    primary_panels.remove(&here);
+                    livery_uv.remove(&here);
+                } else if wrap {
+                    mat = wrap_panel(reg, &mat, target)?;
+                    record_wrap(&mut plan, target);
+                    crate::materials::finish::bind_wrap(
+                        &mut mat, &plan, namespace, assets, finishes, panel, &mut extras,
+                    )?;
+                    extras.set("exterior_wrap", true);
+                    white_modulation.remove(&here);
+                } else if let Some(paint) = panel.filter(|_| mat.schema.name.as_deref() == Some("standard_vehicle")
                     && !o.matte_trim.contains(&index) && extras.get("fixed_pearl").is_none()) {
                     crate::materials::finish::bind_factory_finish(&mut mat, namespace, assets, finishes, paint, &mut extras)?;
                 } else {
@@ -2287,6 +2364,12 @@ fn translate_drawable(
             ..Default::default()
         });
     }
+    let artwork = match (&o.finish_namespace, assets) {
+        (Some(namespace), Some(map)) => wrap::artwork(
+            &mut shaders, map, finishes, namespace, reg, &mut white_modulation,
+        )?,
+        _ => HashMap::new(),
+    };
     // ---- geometry
     let all: Vec<usize> = (0..d5.lods.len()).collect();
     let sel: Vec<usize> = o.lods.clone().unwrap_or(all);
@@ -2652,7 +2735,20 @@ fn translate_drawable(
                                     }
                                 }
                             }
-                            for (part, glass) in parts {
+                            if !artwork.is_empty() {
+                                let overlays: Vec<_> = parts.iter().filter_map(|(part, _)| {
+                                    let decal = artwork.get(&part.shader_index)?.geometry(part)?;
+                                    Some((decal, None))
+                                }).collect();
+                                parts.extend(overlays);
+                            }
+                            for (mut part, glass) in parts {
+                                if let Some(layout) = &o.native_livery {
+                                    if shaders.get(part.shader_index as usize)
+                                        .is_some_and(|s| s.extras.get("native_livery").is_some()) {
+                                        layout.apply(&mut part, v5_bones);
+                                    }
+                                }
                                 for mut ng in geometry_body(
                                     part,
                                     gi,
@@ -2767,7 +2863,10 @@ fn geometry_body(
         None
     };
     if let Some(h) = sh_hash {
-        if livery_uv.contains(&si) && crate::convert::geometry::use_livery_uv(&mut g.vertices) {
+        let wrap = shaders[si as usize].extras.get("exterior_wrap").is_some();
+        if wrap {
+            wrap_vertices(&mut g.vertices);
+        } else if livery_uv.contains(&si) && crate::convert::geometry::use_livery_uv(&mut g.vertices) {
             report.add("approximation", "geometry", format!("{where_}: mapped livery UV1 to diffuse UV0"));
         }
         repair_surface(&mut g, report, &where_);
@@ -2783,7 +2882,7 @@ fn geometry_body(
             g.vertices.colors = vec![Some(NdArray::from_u8(
                 vec![count, 4], &[0u8, 0, 0, 34].repeat(count),
             ))];
-        } else if primary_panels.contains(&si) {
+        } else if primary_panels.contains(&si) && !wrap {
             g.vertices = primary_panel_colors(&g.vertices);
         } else if shaders[si as usize].extras.get("explicit_chrome").is_some() {
             let count = g.vertices.count();

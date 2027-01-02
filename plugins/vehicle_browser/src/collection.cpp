@@ -10,6 +10,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -285,6 +286,32 @@ PromptStyle promptStyle(const fs::path& runner) {
     return selected;
 }
 
+// Use the item ID the converter registered for this exact import. Donor
+// defaults and the current slot on a newly created car can be different.
+static void loadLiveries(Catalog& result, const fs::path& mods) {
+    if (!ordinary(mods / "textures", true)) return;
+    auto data = read_file(mods / "stream/rvr_generated/rvr-generated.txt", 16 * 1024 * 1024);
+    if (data.empty()) return;
+    using namespace winrt::Windows::Data::Json;
+    JsonObject report{nullptr};
+    if (!JsonObject::TryParse(winrt::to_hstring(data), report)) return;
+    auto records = report.GetNamedObject(L"records", nullptr);
+    auto textures = report.GetNamedObject(L"livery_textures", nullptr);
+    if (!records || !textures) return;
+    for (const auto& car : result.cars) {
+        const auto key = winrt::to_hstring(car.id);
+        if (!textures.HasKey(key)) continue;
+        auto record = records.GetNamedObject(key, nullptr);
+        if (!record) continue;
+        auto wrap = record.GetNamedObject(L"livery", nullptr);
+        if (!wrap) continue;
+        const double item = wrap.GetNamedNumber(L"item", 0.0);
+        if (item > 0 && item < UINT32_MAX && item == std::floor(item)
+            && ordinary(mods / "textures" / ("rvr-" + car.id + "-wrap.dgtex")))
+            result.liveries.emplace(car.id, static_cast<uint32_t>(item));
+    }
+}
+
 Catalog catalog(const Sources& sources) {
     Catalog result;
     const auto root = sources.runner / "mods/stream/vehicles";
@@ -296,6 +323,11 @@ Catalog catalog(const Sources& sources) {
         while (saved >> id) if (safe_component(id)) result.favorites.push_back(id);
     }
     result.rims = installedRims(sources);
+    try {
+        loadLiveries(result, sources.runner / "mods");
+    } catch (const winrt::hresult_error&) {
+        // A malformed optional registry must not hide the vehicle list.
+    }
     return result;
 }
 

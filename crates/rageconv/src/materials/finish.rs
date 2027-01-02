@@ -117,6 +117,51 @@ pub(crate) fn bind_factory_finish(
     Ok(())
 }
 
+/// The opaque artwork supplies the entire colour, including black. Use
+/// the linear finish packing from bind_factory_finish, with full coverage
+/// and no metallic contribution from the underlying paint.
+pub(crate) fn bind_wrap(
+    mat: &mut MaterialInstance,
+    plan: &MaterialPlan,
+    namespace: &str,
+    assets: &HashMap<String, Texture>,
+    generated: &mut Vec<Texture>,
+    factory: Option<crate::preview_style::Paint>,
+    extras: &mut Dict,
+) -> Result<(), String> {
+    let roughness = wrap_roughness(factory, scalar(plan, "Specular"));
+    let name = solid(
+        namespace,
+        format!("rvc_wrap_finish_{roughness:02x}"),
+        [0, roughness, 255, 255].repeat(16),
+        28,
+        assets,
+        generated,
+    )?;
+    let key = name_hash(&format!("{namespace}/{name}").to_lowercase());
+    for param in PANEL {
+        mat.set_texture(param, Some(&format!("{key:016X}")), "opaque wrap finish", Some(joaat(&name) as i64))?;
+        let slot = mat.schema.param(param)?.slot.ok_or("Missing wrap finish slot")? as usize;
+        mat.textures[slot].as_mut().ok_or("Missing wrap finish")?.set("source_texture", name.as_str());
+    }
+    let mut details = Dict::new();
+    details.set("method", "two-layer exterior with opaque artwork");
+    details.set("roughness", f64::from(roughness) / 255.);
+    details.set("binding", name);
+    extras.set("finish", Value::Dict(details));
+    Ok(())
+}
+
+fn wrap_roughness(factory: Option<crate::preview_style::Paint>, falloff: Option<f64>) -> u8 {
+    use crate::preview_style::PaintFinish;
+    if let Some(paint) = factory {
+        return paint.finish.response()[1];
+    }
+    // Same Blinn highlight conversion as endpoint(), in linear UNORM8.
+    falloff.map(|power| (255. * (2. / (power + 2.)).sqrt()).round() as u8)
+        .unwrap_or_else(|| PaintFinish::Standard.response()[1])
+}
+
 /// Bind the measured pair together. In particular the finish is already
 /// linear roughness, so it must bypass the ordinary V gloss inversion.
 pub(crate) fn bind_calibrated(
@@ -774,6 +819,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wrap_finish_uses_linear_roughness_and_keeps_both_layers_in_sync() {
+        use crate::preview_style::{Paint, PaintFinish};
+        let reg = ShaderRegistry::load().unwrap();
+        let mut generated = vec![];
+        let src = plan(1., 180.);
+        for target in ["standard_vehicle_2lyr", "standard_vehicle_2lyr_lod"] {
+            let mut mat = reg.instantiate(target, None).unwrap();
+            bind_wrap(&mut mat, &src, "test", &HashMap::new(), &mut generated,
+                None, &mut Dict::new()).unwrap();
+            for param in PANEL {
+                let binding = mat.texture(param).unwrap().unwrap();
+                assert_eq!(binding.get("source_texture").unwrap().as_str(), generated[0].name.as_deref());
+            }
+        }
+        assert_eq!(generated.len(), 1);
+        assert_eq!(generated[0].dxgi_format, 28);
+        assert_eq!(generated[0].mips[0], [0, 27, 255, 255].repeat(16));
+        let paint = Paint { rgb: [0; 3], id: None, finish: PaintFinish::Matte };
+        assert_eq!(wrap_roughness(Some(paint), Some(180.)), PaintFinish::Matte.response()[1]);
+        assert_eq!(wrap_roughness(None, None), PaintFinish::Standard.response()[1]);
     }
 
     #[test]

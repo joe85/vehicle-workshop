@@ -18,6 +18,7 @@ using namespace vise::natives;
 constexpr double detailSettle = .63;
 constexpr double detailTimeout = 2.0;
 constexpr uint64_t createVehicle = 0x5649534543525631ULL;
+constexpr uint32_t liverySlot = vise::game::joaat32("livery");
 
 template<class T, class... Args>
 std::optional<T> read(const NativeInvoker& game, uint64_t native, Args... args) {
@@ -28,6 +29,19 @@ std::optional<T> read(const NativeInvoker& game, uint64_t native, Args... args) 
 }
 
 using Vehicle = vise::NativeHandle;
+
+// Mirror VISE menu's remove_vehicle_trackers. The installed-item query
+// sometimes misses a tracker while the vehicle's mod kit is streaming.
+void removeTrackers(const NativeInvoker& game, Vehicle vehicle) {
+    using Car = vise::game::Vehicle;
+    constexpr uint32_t trackers[] = {Car::kModTrackerBasic, 0x3a402c7eu, Car::kModTrackerAdvanced,
+                                     0x2147f71cu, Car::kModTrackerMilitary, Car::kModSlotTracker};
+    const auto fitted = game.call<uint32_t>(VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE,
+                                             vehicle, Car::kModSlotTracker);
+    if (fitted && fitted != UINT32_MAX && std::ranges::find(trackers, fitted) == std::end(trackers))
+        Car::remove_mod_item(game, vehicle, fitted);
+    for (const auto item : trackers) Car::remove_mod_item(game, vehicle, item);
+}
 
 // VISE menu's unlock_and_clear_hotwire clears both key restrictions.
 // The ignition requirement is independent of the door lock on 1.0.2.1.
@@ -116,9 +130,10 @@ std::optional<std::vector<Vehicle>> nearby(const NativeInvoker& game, vise::Vec3
 }
 }
 
-bool Spawn::request(const std::string& id, bool inside, SpawnEffect effect) {
+bool Spawn::request(const std::string& id, bool inside, SpawnEffect effect, uint32_t livery) {
     if (phase_ != Phase::Idle && phase_ != Phase::Notice) return false;
     id_ = id;
+    livery_ = livery;
     inside_ = inside;
     watching_ = settle_ = placed_ = faded_ = false;
     effect_=effect;
@@ -182,7 +197,9 @@ void Spawn::checkAccess(const vise_host_api_v1* host, double seconds) {
     NativeInvoker game(host);
     std::erase_if(access_, [&](AccessCheck& check) {
         check.age += seconds;
-        if (check.age < check.nextPoll) return false;
+        constexpr double stages[] = {.15, .50, 1.20, 4.50};
+        const bool strip = check.trackerStage < std::size(stages) && check.age >= stages[check.trackerStage];
+        if (!strip && check.age < check.nextPoll) return false;
         check.nextPoll = check.age + .25;
         const auto v = check.vehicle;
         if (game.call<Vehicle>(PLAYER::PLAYER_PED_ID) != check.player ||
@@ -190,6 +207,10 @@ void Spawn::checkAccess(const vise_host_api_v1* host, double seconds) {
             game.call<uint64_t>(ENTITY::GET_ENTITY_MODEL, v) != check.model) return true;
         auto driver = read<Vehicle>(game, VEHICLE::GET_PED_IN_VEHICLE_SEAT, v, -1);
         if (!driver || (driver->valid() && *driver != check.player)) return true;
+        if (strip) {
+            removeTrackers(game, v);
+            ++check.trackerStage;
+        }
         if (check.unlocks < 2 && check.age >= (check.unlocks ? 4.5 : 1.2)) {
             giveKeys(game, v);
             check.unlocks = check.age >= 4.5 ? 2 : 1;
@@ -251,14 +272,22 @@ void Spawn::finalizeVehicle(const vise_host_api_v1* host) {
     if (!driver) return stop("Seat check failed: ");
     if (*driver == player_) return stop("Entered ");
     if (driver->valid()) return stop("Seat occupied: ");
-    if (!matched_.valid()) {
+    const bool firstMatch = !matched_.valid();
+    auto equipWrap = [&] {
+        const auto current = read<uint32_t>(game, VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE, match, liverySlot);
+        if (current && *current != livery_)
+            game.invoke_void(VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE, match, livery_, false);
+    };
+    if (firstMatch) {
         matched_=match;
         game.invoke_void(VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER, match, true);
         game.invoke_void(VEHICLE::SET_VEHICLE_IS_STOLEN, match, false);
         giveKeys(game, match);
+        removeTrackers(game, match);
         if (access_.size() >= 8) access_.erase(access_.begin());
         access_.push_back({match, player_, model_});
         game.invoke_void(VEHICLE::REQUEST_VEHICLE_HIGH_DETAIL_MODEL,match);
+        if (livery_) equipWrap();
     }
     if (settle_ && !placed_ && (!faded_ || elapsed_<.85))
         placed_=game.call<bool>(VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY,match,true,0,true);
@@ -287,6 +316,18 @@ void Spawn::finalizeVehicle(const vise_host_api_v1* host) {
             if (!lightning_.ready(elapsed_)) return;
         }
         revealAt_=elapsed_;
+        // Streaming the HD body can reset the slot. Recheck once before
+        // revealing the car, then leave later mod-shop choices alone.
+        if (livery_) {
+            if (!firstMatch) equipWrap();
+            // Before creation this request can load only the preview mip.
+            // Ask for the full artwork once the new vehicle owns the item.
+            game.invoke_void(VEHICLE::_PRELOAD_MOD_ITEM_ASSET, livery_);
+        } else {
+            const auto item = read<uint32_t>(game, VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE,
+                                             match, liverySlot);
+            if (item && *item && *item != UINT32_MAX) game.invoke_void(VEHICLE::_PRELOAD_MOD_ITEM_ASSET, *item);
+        }
         vise::Host(host).log(VISE_LOG_INFO,std::format("[workshop-browser] Reveal {} at {:.3f}s HD={}",id_,elapsed_,hd));
     }
     const double fadeAge=(elapsed_-revealAt_)*Transporter::rate;
@@ -347,6 +388,8 @@ void Spawn::tick(const vise_host_api_v1* host, double seconds) {
 #endif
         if (!game.invoke_void(STREAMING::REQUEST_MODEL, model_))
             return finish(host, "Request failed: ");
+        if (livery_ && game.call<uint32_t>(VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT, livery_) != liverySlot)
+            livery_ = 0;
         phase_ = Phase::Loading;
 #ifdef WORKSHOP_RESPAWN_TRACE
         trace(host, "stage=request_dispatched");

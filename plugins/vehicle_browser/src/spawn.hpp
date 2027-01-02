@@ -16,6 +16,7 @@ class Spawn {
     Phase phase_ = Phase::Idle;
     double elapsed_{};
     uint64_t model_{};
+    uint32_t livery_{};
     vise::NativeHandle player_{};
     bool watching_{}, inside_{}, settle_{}, placed_{}, faded_{}, hidden_{};
     SpawnEffect effect_=SpawnEffect::Instant;
@@ -28,6 +29,7 @@ class Spawn {
         uint64_t model;
         double age{}, nextPoll{.25};
         int unlocks{};
+        size_t trackerStage{};
         bool started{};
     };
     std::vector<AccessCheck> access_;
@@ -51,7 +53,7 @@ class Spawn {
 
     void finish(const vise_host_api_v1* host, const char* message);
 public:
-    bool request(const std::string& id, bool inside, SpawnEffect effect=SpawnEffect::Instant);
+    bool request(const std::string& id, bool inside, SpawnEffect effect=SpawnEffect::Instant, uint32_t livery=0);
     void draw(const vise_draw_api_v1& draw) const { if (effect_==SpawnEffect::Transporter) transporter_.draw(draw); }
     void tick(const vise_host_api_v1* host, double seconds);
     std::optional<SpawnSound> takeSound() { return std::exchange(sound_,{}); }

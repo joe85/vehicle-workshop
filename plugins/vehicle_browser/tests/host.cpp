@@ -65,6 +65,11 @@ struct Host {
     bool occupied{}, seated{}, lookupFailed{}, road{}, wet{};
     int grounded{}, hiddenCars{}, restoredCars{};
     bool highDetail=true;
+    uint32_t livery{};
+    uint32_t selectedWrap{};
+    int liveryRequests{}, wrapsAdded{};
+    uint32_t tracker{0x8bc8be8d};
+    int trackerRemovals{};
     bool visible=true;
     int alpha=255;
     float sparkle{};
@@ -163,6 +168,28 @@ struct Host {
         } else if (native == VEHICLE::REQUEST_VEHICLE_HIGH_DETAIL_MODEL || native == VEHICLE::IS_VEHICLE_HIGH_DETAIL) {
             valid &= call.arg_count==2 && call.args[0]==42 && call.args[1]==102;
             call.returns[0]=highDetail;
+        } else if (native == VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102;
+            const bool tracking = call.args[2] == vise::game::joaat32("tracker");
+            valid &= tracking || call.args[2] == vise::game::joaat32("livery");
+            call.returns[0] = tracking ? tracker : livery;
+        } else if (native == VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102;
+            const auto item = uint32_t(call.args[2]);
+            valid &= item == tracker || item == 0x8bc8be8d || item == 0x3a402c7e ||
+                     item == 0xbcd8a25f || item == 0x2147f71c || item == 0x6cfddd3e || item == 0x8c570222;
+            if (tracker && item == tracker) { tracker = 0; ++trackerRemovals; }
+        } else if (native == VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT) {
+            valid &= call.arg_count == 1 && call.args[0] != 0;
+            call.returns[0] = call.args[0] == selectedWrap ? vise::game::joaat32("livery") : 0;
+        } else if (native == VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE) {
+            valid &= call.arg_count == 4 && call.args[0] == 42 && call.args[1] == 102
+                && selectedWrap && call.args[2] == selectedWrap && !call.args[3];
+            ++wrapsAdded;
+            livery = selectedWrap;
+        } else if (native == VEHICLE::_PRELOAD_MOD_ITEM_ASSET) {
+            valid &= call.arg_count == 1 && call.args[0] != 0 && call.args[0] == livery;
+            ++liveryRequests;
         } else if (native == ENTITY::SET_ENTITY_VISIBLE) {
             valid &= call.arg_count==3 && call.args[0]==42 && call.args[1]==102;
             visible=call.args[2]!=0;
@@ -469,6 +496,8 @@ void checkTransporter() {
     Host host;
     host.road=true;
     host.highDetail=false;
+    host.selectedWrap = 0xe8ee747e;
+    host.livery = 0x1111; // donor default
     host.draw.draw_line=[](void*,float,float,float,float,float,float,float,float,float){};
     workshop::Spawn spawn;
     auto advance=[&](double dt) {
@@ -479,7 +508,7 @@ void checkTransporter() {
         spawn.draw(host.draw);
         CHECK(host.valid);
     };
-    CHECK(spawn.request("focusrs_gta5",false,workshop::SpawnEffect::Transporter));
+    CHECK(spawn.request("focusrs_gta5",false,workshop::SpawnEffect::Transporter,host.selectedWrap));
     advance(.01);
     advance(.01);
     const auto shimmer=spawn.takeSound();
@@ -489,10 +518,16 @@ void checkTransporter() {
     CHECK(host.creates==0 && !spawn.takeSound());
     advance(.06);
     CHECK(spawn.submitted() && host.creates==1);
+    CHECK(!host.liveryRequests && !host.wrapsAdded);
     host.vehicles=3;
     advance(.1);
     CHECK(!host.visible && host.alpha==0 && host.rectangles>0);
+    CHECK(host.wrapsAdded==1 && host.livery==host.selectedWrap && !host.warps);
+    CHECK(!host.tracker && host.trackerRemovals==1);
+    host.tracker=0x2147f71c; // installed by the streamed kit
+    host.livery=0; // the high detail body lost the initial selection
     advance(.6);
+    CHECK(!host.tracker && host.trackerRemovals==2);
     CHECK(!host.visible && host.alpha==0 && host.rectangles>0);
     const auto sparkle=host.sparkle;
     advance(.1);
@@ -503,6 +538,8 @@ void checkTransporter() {
     CHECK(!host.visible && host.alpha==0);
     advance(.2);
     CHECK(host.visible && host.alpha==0);
+    CHECK(host.wrapsAdded==2 && host.livery==host.selectedWrap && host.liveryRequests==1);
+    host.livery=0x2222; // later customization is not overwritten
     advance(.45);
     CHECK(host.alpha>0 && host.alpha<128 && host.rectangles>0);
     auto partial=host.alpha;
@@ -510,6 +547,7 @@ void checkTransporter() {
     CHECK(host.alpha>partial && host.alpha<255);
     advance(.05);
     CHECK(host.restoredCars==1 && host.alpha==255 && host.rectangles>0);
+    CHECK(host.livery==0x2222 && host.wrapsAdded==2 && host.warps==0);
     advance(.7);
     CHECK(host.rectangles==0 && !spawn.takeSound());
     advance(1);
@@ -917,6 +955,7 @@ int wmain(int argc, wchar_t** argv) try {
     CHECK(host.warps == 1 && row("Spawn").info_text.starts_with("Entering "));
     CHECK(host.owned == 1 && host.notStolen == 1 && host.hotwires == 1);
     CHECK(host.unlocks == 1 && host.keys == 1 && host.neverUnlocks == 1);
+    CHECK(!host.tracker && host.trackerRemovals == 1);
     host.seated = true;
     host.frame(.2);
     CHECK(row("Spawn").info_text == "Entered fixture_105");
@@ -985,8 +1024,10 @@ int wmain(int argc, wchar_t** argv) try {
     host.frame(.2);
     host.frame(.2);
     CHECK(host.grounded==2 && host.warps==2 && host.valid);
+    CHECK(host.liveryRequests == 0);
     host.frame(3.1);
     host.highDetail=false;
+    host.livery = 0x4ae8bda5;
     host.wetFront=false;
     beginSpawn(14);
     host.frame(.1);
@@ -995,7 +1036,10 @@ int wmain(int argc, wchar_t** argv) try {
     host.highDetail=true;
     host.frame(.2);
     CHECK(!host.visible && host.restoredCars==0);
+    CHECK(host.liveryRequests == 0);
     host.frame(.65);
+    CHECK(host.valid && host.liveryRequests == 1);
+    host.livery = 0;
     CHECK(host.visible && host.restoredCars==1);
     host.frame(3.1);
     host.highDetail=false;

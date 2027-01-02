@@ -558,6 +558,7 @@ pub fn build(
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
     customized: bool,
+    auto_wrap: bool,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -626,6 +627,46 @@ pub fn build(
         }
     }
     options.livery = mods::resolve_livery(source, selected_mods)?;
+    // Verify the artwork and private layout before removing embedded colour
+    // from any panel. An incompatible Auto choice keeps the original material.
+    let mode = selected_mods.get("WORKSHOP_LIVERY_MODE").map(String::as_str);
+    let selectable = mode == Some("selectable");
+    let mut prepared_wrap = None;
+    if car && (auto_wrap || matches!(mode, Some("native" | "selectable"))) {
+        let measure = |model: &str| {
+            let dir = vi.join("native").join(&layouts.get(model)?.group);
+            fs::read(dir.join(format!("{model}.zft")))
+                .or_else(|_| fs::read(dir.join(format!("hash_{:016x}.zft", h(model)))))
+                .ok()
+                .and_then(|data| rageconv::gta6::from_v::NativeLivery::from_reference(&data))
+        };
+        if auto_wrap || selectable {
+            let prepare = || -> Result<_> {
+                let sign = options.livery.as_deref().filter(|s| !s.is_empty()).ok_or("Choose a source livery first")?;
+                let panels = measure(&t).or_else(|| measure(livery::REFERENCE))
+                    .ok_or("Missing native wrap panel reference")?;
+                let cpu = identity(vi, d, &t, name)?;
+                let wrap = livery::prepare(cpu, d, name, sign, &textures, || {
+                    let template = layouts.get(livery::REFERENCE).ok_or("Missing full-colour wrap reference")?;
+                    Doc::new(fs::read(vi.join(&template.identity))?, template.root, template.used)
+                })?;
+                Ok((panels.source_artwork(), wrap))
+            };
+            match prepare() {
+                Ok((panels, wrap)) => {
+                    options.native_livery = Some(panels);
+                    prepared_wrap = Some(wrap);
+                }
+                Err(e) if auto_wrap => println!("workshop:Keeping embedded livery ({e})"),
+                Err(e) => return Err(e),
+            }
+        } else {
+            options.native_livery = measure(&t);
+            if options.native_livery.is_none() {
+                eprintln!("No compatible native livery layout for {t}, keeping the source finish");
+            }
+        }
+    }
     options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
     options.livery_bg = mods::resolve_livery_bg(selected_mods);
     options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
@@ -861,7 +902,18 @@ pub fn build(
             serde_json::to_vec(&sockets[0])?,
         )?
     }
-    let cpu = identity(vi, d, &t, name)?;
+    let (cpu, wrap) = if let Some(wrap) = prepared_wrap.filter(|_| {
+        audit.as_object().into_iter().flat_map(|m| m.values())
+            .filter_map(|level| level["materials"].as_array()).flatten()
+            .any(|row| row["source_material"]["rule"] == rageconv::gta6::from_v::NativeLivery::SOURCE_RULE)
+    }) {
+        println!("workshop:Using native paint and selectable livery");
+        wrap.write(&folder)?
+    } else if selectable {
+        return Err("No compatible body panels for a native wrap. Choose Fixed for the original conversion.".into());
+    } else {
+        (identity(vi, d, &t, name)?, String::new())
+    };
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     // Plane donors span both flyers and military. Keep the selected airframe
@@ -878,6 +930,7 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    ini += &wrap;
     if police {
         ini.push_str("police = true\n");
     }

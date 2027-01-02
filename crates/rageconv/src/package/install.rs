@@ -307,6 +307,7 @@ fn generate(
     let mut report =
         json!({"templates":models,"records":{},"addons":models.keys().collect::<Vec<_>>()});
     let mut labels = vehicle_labels::Labels::new();
+    let mut wraps = livery::Wraps::default();
     let mut hashes = json!({"ground":{},"profiles":{}});
     for (n, t) in models {
         let p = &dirs[n];
@@ -360,6 +361,7 @@ fn generate(
             id.register(&mut d, n, &mut labels)?;
         }
         report["records"][n] = json!({"template":t});
+        wraps.register(&mut d, n, p, &ini, stage, &mut report)?;
         if lamps.police {
             report["records"][n]["police"] = json!(true);
         }
@@ -493,6 +495,7 @@ fn generate(
         fs::write(stage.join(vehicle_labels::SCRIPT), vehicle_labels::script(&labels)?)?;
         report["vehicle_labels"] = json!(labels);
     }
+    wraps.controller(stage, &mut report)?;
     let master = loose(3, d.data, &[]);
     report["sha256"] = json!(digest(&master));
     fs::write(stage.join(MASTER), master)?;
@@ -605,19 +608,27 @@ fn reuse_package(old: &Path, src: &Path, base: &str, rebuild: bool) -> Result<bo
         return Ok(false);
     }
     plain(src)?;
-    let key = stamp(src)?;
+    // Both parked and active vehicles are two levels below the mods folder.
+    let key = stamp_for(src, old.parent().ok_or("Missing vehicles folder")?)?;
     Ok(fs::read_to_string(old.join("rvr-source.txt")).is_ok_and(|s| s == key))
 }
 
+#[cfg(test)]
 pub(super) fn stamp(src: &Path) -> Result<String> {
+    stamp_for(src, Path::new(""))
+}
+
+fn stamp_for(src: &Path, root: &Path) -> Result<String> {
+    let selected = mods::load_selection(&src.join(mods::FILE))?;
     stamp_with(
         src,
         &tuning::load(src)?,
         plate::load(&src.join(plate::FILE))?.as_ref(),
         &Identifier::current(src)?,
-        &mods::load_selection(&src.join(mods::FILE))?,
+        &selected,
         wheels::choice(src)?,
         saved_paint(src)?,
+        livery::automatic(root, &selected),
     )
 }
 
@@ -637,6 +648,7 @@ fn stamp_with(
     selected_mods: &mods::Selection,
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
+    auto_wrap: bool,
 ) -> Result<String> {
     let mut files = vec![std::env::current_exe()?];
     for f in fs::read_dir(src)? {
@@ -682,6 +694,9 @@ fn stamp_with(
     }
     hash.update(b"native-windows-2");
     hash.update(b"shared-lods-2");
+    if auto_wrap {
+        hash.update(b"automatic-native-wrap-1");
+    }
     hash.update(workshop_version()?.to_string().as_bytes());
     hash.update([0]);
     for p in files {
@@ -754,6 +769,7 @@ fn stage_controllers(mods: &Path, stage: &Path, before: &Value, moves: &mut Vec<
         (popups::SCRIPT, "popup_script_sha256"),
         (hydraulics_script::SCRIPT, "hydraulics_script_sha256"),
         (vehicle_scripts::CLEAN_SCRIPT, vehicle_scripts::CLEAN_DIGEST),
+        (livery::SCRIPT, livery::SCRIPT_HASH),
     ] {
         stage_controller(mods, stage, file, before.get(key), moves)?;
     }
@@ -948,7 +964,7 @@ pub(super) fn current_package(
         return Ok(None);
     }
     plain(&src)?;
-    Ok(prepared(&ready, &stamp(&src)?, name, layouts)?.map(|template| (ready, template)))
+    Ok(prepared(&ready, &stamp_for(&src, root)?, name, layouts)?.map(|template| (ready, template)))
 }
 
 enum Output<'a> {
@@ -958,6 +974,7 @@ enum Output<'a> {
 }
 
 fn prepare(
+    root: &Path,
     vi: &Path,
     src: &Path,
     name: &str,
@@ -983,7 +1000,8 @@ fn prepare(
     let active_wheels = wheel_edit.unwrap_or(saved_wheels);
     let prior_paint = saved_paint(src)?;
     let colours = paint.unwrap_or(prior_paint);
-    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)?;
+    let auto_wrap = livery::automatic(root, selected_mods);
+    let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, auto_wrap)?;
     let temp;
     let (work, cache) = match output {
         Output::Rebuild(work) => (work, None),
@@ -997,12 +1015,12 @@ fn prepare(
         }
     };
     let customized = customized(src, tune, active, id, selected_mods, active_wheels, colours);
-    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized)?;
+    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized, auto_wrap)?;
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
     }
-    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours)? != key || tuning::load(src)? != saved
+    if stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, livery::automatic(root, selected_mods))? != key || tuning::load(src)? != saved
         || saved_paint(src)? != prior_paint
         || Identifier::current(src)? != saved_id
         || plate::load(&src.join(plate::FILE))? != saved_plate
@@ -1131,7 +1149,7 @@ pub fn change(
         }
         dir(&cache)?;
         let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some();
-        prepare(vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+        prepare(root, vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -1246,7 +1264,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+            let ready = prepare(root, vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -1403,7 +1421,7 @@ pub fn reconvert(
     if !has_source(&src, base) {
         return Err(REIMPORT.into());
     }
-    let incoming = prepare(vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None)?;
+    let incoming = prepare(root, vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None)?;
     verify_rebuilt(&active, &incoming, name, layouts)
 }
 
@@ -1524,7 +1542,7 @@ fn stage_rebuilt(
     if rebuild_state(&active, &incoming)? != item.checked {
         return Err("Vehicle files changed after verification. Rebuild this vehicle.".into());
     }
-    if fs::read_to_string(incoming.join("rvr-source.txt"))? != stamp(&src)? {
+    if fs::read_to_string(incoming.join("rvr-source.txt"))? != stamp_for(&src, root)? {
         return Err("Source changed during conversion".into());
     }
     if !current_rider(&incoming) {
@@ -1606,6 +1624,7 @@ pub(super) fn commit(
         time_machine::stage(mods, stage, dirs.get(name).map(PathBuf::as_path), &mut moves)?;
     }
     stage_controllers(mods, stage, &before.1, &mut moves)?;
+    livery::stage_textures(mods, stage, &before.1, &mut moves)?;
     for file in [MASTER, REPORT] {
         if !before.1.is_null() {
             moves.push((generated.join(file), stage.join(format!("old-{file}"))))
@@ -2037,6 +2056,36 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn auto_wrap_cache_tracks_runner_and_respects_explicit_modes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let src = tmp.path().join("source");
+        let root = tmp.path().join("mods/stream/vehicles");
+        fs::create_dir(&src)?;
+        let file = src.join(mods::FILE);
+        fs::write(&file, br#"{"WORKSHOP_LIVERY":"body_sign_9"}"#)?;
+        let original = stamp_for(&src, &root)?;
+        for path in ["plugins/vise-textures.asi", "plugins/vise-luau.asi",
+            "data/ttdb/vehicles/ttdb_vehicles_loose_0_1.ttpf"] {
+            let file = tmp.path().join(path);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, [])?;
+        }
+        assert_ne!(original, stamp_for(&src, &root)?);
+        let mut selection = mods::load_selection(&file)?;
+        assert!(livery::automatic(&root, &selection));
+        for mode in ["fixed", "paintable", "selectable"] {
+            selection.insert("WORKSHOP_LIVERY_MODE".into(), mode.into());
+            assert!(!livery::automatic(&root, &selection));
+        }
+        selection.clear();
+        assert!(!livery::automatic(&root, &selection));
+        selection.insert("WORKSHOP_LIVERY".into(), String::new());
+        assert!(!livery::automatic(&root, &selection));
+        fs::remove_file(tmp.path().join("plugins/vise-luau.asi"))?;
+        assert_eq!(original, stamp_for(&src, &root)?);
+        Ok(())
+    }
+    #[test]
     fn roof_dictionary_invalidates_the_prepared_package() -> Result<()> {
         let src = tempfile::tempdir()?;
         let path = src.path().join("va_example.ycd");
@@ -2065,7 +2114,7 @@ mod tests {
         publish(&moves)?;
         let applied = stamp(&src)?;
         assert_ne!(applied, original);
-        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
+        assert_eq!(applied, stamp_with(&src, &Settings::default(), Some(&first), &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, false)?);
         assert_eq!(stamp(&other)?, original);
         let second = design("XYZ")?;
         let mut other_moves = vec![];
@@ -2144,7 +2193,7 @@ mod tests {
         stage_tune(&src, tmp.path(), &first, &mut moves)?;
         publish(&moves)?;
         assert_ne!(stamp(&src)?, original);
-        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original)?);
+        assert_eq!(stamp(&src)?, stamp_with(&src, &first, None, &Identifier::default(), &mods::Selection::new(), wheels::Wheels::Own, PaintChoice::Original, false)?);
         let mut moves = vec![];
         stage_tune(&src, tmp.path(), &Settings::default(), &mut moves)?;
         moves.push((src.join("missing"), src.join("target")));

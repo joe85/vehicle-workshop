@@ -1,6 +1,6 @@
 //! Port of rageconv/convert/pipeline.py: end-to-end GTA V -> GTA VI vehicle conversion and the `convert` CLI.
 use super::bodies::{Body, BodySources};
-use crate::gta6::{from_v::{own_rig, PrepareOptions}, synth::Synthesis, writer::Built};
+use crate::gta6::{from_v::{own_rig, NativeLivery, PrepareOptions}, synth::Synthesis, writer::Built};
 use crate::ir::{ConversionReport, Fragment};
 use crate::lod::LodMap;
 use crate::skeleton::shared::SharedRig;
@@ -435,6 +435,7 @@ pub struct ConvertArgs {
     pub keep_unmapped_lods: bool,
     pub mods: Vec<crate::convert::mods::ModAttachment>,
     pub livery: Option<String>,
+    pub native_livery: Option<NativeLivery>,
     pub livery_paintable: Option<bool>,
     pub livery_bg: Option<[u8; 3]>,
     pub hidden_extras: std::collections::BTreeSet<String>,
@@ -701,6 +702,7 @@ pub struct ConvertOptions {
     pub mods: Vec<crate::convert::mods::ModAttachment>,
     pub mod_cache: Option<crate::convert::mods::ModCache>,
     pub livery: Option<String>,
+    pub native_livery: Option<NativeLivery>,
     pub livery_paintable: Option<bool>,
     pub livery_bg: Option<[u8; 3]>,
     pub hidden_extras: std::collections::BTreeSet<String>,
@@ -746,6 +748,7 @@ impl Default for ConvertOptions {
             mods: vec![],
             mod_cache: None,
             livery: None,
+            native_livery: None,
             livery_paintable: None,
             livery_bg: None,
             hidden_extras: Default::default(),
@@ -1394,6 +1397,7 @@ fn convert_level<R: LevelOutput>(
         alpha_badges: boat || fixed_wing,
         livery_bindings: local.bindings,
         livery: o.livery.clone(),
+        native_livery: o.native_livery,
         livery_paintable: o.livery_paintable,
         livery_bg: o.livery_bg.or_else(|| {
             g5.fragment.drawable.extras.get("kit_livery")?;
@@ -2030,6 +2034,7 @@ fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_colli
         secondary_color: a.secondary_color,
         mods: a.mods.clone(),
         livery: a.livery.clone(),
+        native_livery: a.native_livery,
         livery_paintable: a.livery_paintable,
         livery_bg: a.livery_bg,
         hidden_extras: a.hidden_extras.clone(),

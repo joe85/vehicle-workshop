@@ -27,6 +27,7 @@ struct Catalog {
     std::vector<Car> cars;
     Models favorites;
     RimList rims;
+    std::map<std::string, uint32_t> liveries;
 };
 enum class PromptStyle { Auto, Keys, Xbox, PlayStation };
 PromptStyle promptStyle(const fs::path& runner);

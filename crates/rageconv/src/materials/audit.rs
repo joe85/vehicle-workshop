@@ -233,6 +233,13 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
         row.set("outputs", Value::Dict(outs));
         row.set("target", m.schema.label());
         row.set("bucket", s.draw_bucket);
+        // A textured exterior uses the paired panel inputs. Its generic
+        // DiffuseTex is unused, including for paint and alpha checks.
+        let diffuse = if s.extras.get("exterior_wrap").is_some() {
+            m.schema.param(super::mapping::PANEL_COLOUR[0]).ok().and_then(|p| p.slot)
+        } else {
+            m.schema.param_by_label("DiffuseTex").and_then(|p| p.slot)
+        };
         let native_chrome = s.extras.get("explicit_chrome").is_some();
         if let Some(expected) = native_chrome.then_some("chrome").or_else(|| s
             .extras
@@ -247,10 +254,7 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
                     && s.extras.get("finish_override").is_none()
             })
         {
-            let base = m
-                .schema
-                .param_by_label("DiffuseTex")
-                .and_then(|p| p.slot)
+            let base = diffuse
                 .and_then(|slot| m.textures.get(slot as usize)?.as_ref())
                 .and_then(|t| t.get("source_texture"))
                 .and_then(Value::as_str);
@@ -296,7 +300,6 @@ pub fn inspect(drawable: &Drawable, assets: &HashMap<String, Texture>) -> Value 
         if s.draw_bucket == 3 && s.name.as_deref() == Some("standard_vehicle") {
             risks.push("single-layer bucket 3 substitution".into());
         }
-        let diffuse = m.schema.param_by_label("DiffuseTex").and_then(|p| p.slot);
         for (field, param) in [("specular", "SpecularTex"), ("normal", "BumpTex")] {
             let Some(slot) = m.schema.param_by_label(param).and_then(|p| p.slot) else {
                 continue;

@@ -252,6 +252,37 @@ impl Doc {
             }
         }
     }
+    /// A layout copied between private identities may introduce a record
+    /// type that the receiving file has never used. Keep schema data local.
+    pub(super) fn import_schema(&mut self, source: &Doc, ty: u32, size: u32) -> Result<()> {
+        let find = |b: &[u8]| {
+            let start = (q(b, 40) - BASE) as usize;
+            (0..u16at(b, 72))
+                .map(|i| start + i * 32)
+                .find(|&at| u(b, at) == ty)
+        };
+        let b = &source.data;
+        let at = find(b).ok_or("Missing wrap schema")?;
+        if u(b, at + 24) != size {
+            return Err("Incompatible wrap schema".into());
+        }
+        if let Some(r) = find(&self.data) {
+            if u(&self.data, r + 4) != u(b, at + 4) || u(&self.data, r + 24) != size {
+                return Err("Conflicting wrap schema".into());
+            }
+            return Ok(());
+        }
+        let fields = q(b, at + 16).checked_sub(BASE).ok_or("Missing schema fields")? as usize;
+        let count = u16at(b, at + 30);
+        let data = b.get(fields..fields + 16 * count).ok_or("Truncated schema fields")?;
+        let rows = data.chunks_exact(16)
+            .map(|field| std::array::from_fn(|i| u(field, 4 * i)))
+            .collect();
+        self.schemas_from(&[(
+            ty, u(b, at + 4), q(b, at + 8), size, u16at(b, at + 28) as u16, rows,
+        )]);
+        Ok(())
+    }
     pub fn registry(
         &mut self,
         d: &Layout,

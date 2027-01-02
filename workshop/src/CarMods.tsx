@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 export type ModSelection = Record<string, string>
 export type WheelChoice = "own" | "stock"
 const WHEELS_KEY = "__WHEELS__"
-type ModOption = { key: string; modelName: string; label: string; linkedModels: string[]; hasAlpha?: boolean }
+type ModOption = { key: string; modelName: string; label: string; linkedModels: string[]; hasAlpha?: boolean; selectableWrap?: boolean }
 type ModCategory = { type: string; options: ModOption[] }
 type ModCatalog = { categories: ModCategory[]; selected: ModSelection; wheels?: WheelChoice }
 
@@ -153,7 +153,7 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
     const base = found ? found.label : key
     if (cat.type !== "WORKSHOP_LIVERY") return base
     const rawMode = sel["WORKSHOP_LIVERY_MODE"]
-    const mode = rawMode === "fixed" || rawMode === "paintable" ? rawMode : "auto"
+    const mode = rawMode === "fixed" || rawMode === "paintable" || rawMode === "selectable" ? rawMode : "auto"
     const modeText = t(`mods.liveryMode.${mode}`)
     const bg = mode === "fixed" && sel["WORKSHOP_LIVERY_BG"] ? ` ${sel["WORKSHOP_LIVERY_BG"].toUpperCase()}` : ""
     return `${base} · ${modeText}${bg}`
@@ -409,7 +409,9 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
                 <small>{t("mods.liveryMode.help")}</small>
               </span>
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                {(["", "fixed", "paintable"] as const).map(mode => (
+                {(["", "fixed", "paintable", "selectable"] as const).filter(mode =>
+                  mode !== "selectable" || selectedOpt?.selectableWrap
+                ).map(mode => (
                   <label key={mode || "auto"} style={{ display: "inline-flex", alignItems: "center", gap: "4px", cursor: busy ? "default" : "pointer", fontSize: "12px" }}>
                     <input
                       type="radio"
@@ -431,6 +433,8 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
                   </label>
                 ))}
               </div>
+              {!draft["WORKSHOP_LIVERY_MODE"] && selectedOpt?.selectableWrap && <small>{t("mods.liveryMode.autoWrapHelp")}</small>}
+              {draft["WORKSHOP_LIVERY_MODE"] === "selectable" && <small>{t("mods.liveryMode.selectableHelp")}</small>}
               {draft["WORKSHOP_LIVERY_MODE"] === "fixed" && selectedOpt?.hasAlpha && (
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", marginTop: "4px", paddingTop: "6px", borderTop: "1px solid var(--border, rgba(255,255,255,0.08))" }}>
                   <span style={{ fontSize: "12px", color: "var(--muted)" }}>{t("mods.liveryBg.title")}</span>
@@ -457,6 +461,7 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
               onChange={() => {
                 const next = { ...draft }
                 delete next[active.type]
+                if (active.type === "WORKSHOP_LIVERY") delete next.WORKSHOP_LIVERY_MODE
                 setDraft(next)
               }}
             />
@@ -473,7 +478,13 @@ export function useMods(vehicle: string, busy: boolean, handlingSupported = true
                 value={opt.key}
                 disabled={busy}
                 checked={draft[active.type] === opt.key}
-                onChange={() => setDraft({ ...draft, [active.type]: opt.key })}
+                onChange={() => {
+                  const next = { ...draft, [active.type]: opt.key }
+                  if (active.type === "WORKSHOP_LIVERY" && !opt.selectableWrap && next.WORKSHOP_LIVERY_MODE === "selectable") {
+                    delete next.WORKSHOP_LIVERY_MODE
+                  }
+                  setDraft(next)
+                }}
               />
               <span className={"modThumb" + (!thumbs[opt.key] && renderingThumbs ? " isLoading" : "")}>
                 {thumbs[opt.key] ? (
