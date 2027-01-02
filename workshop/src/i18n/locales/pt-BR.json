@@ -415,6 +415,19 @@
       "title": "Biblioteca de importações",
       "description": "Os arquivos de origem extraídos e as prévias ficam separados do jogo."
     },
+    "proxy": {
+      "title": "Proxy de rede",
+      "description": "Usado ao verificar atualizações e baixar versões do Workshop ou VISE.",
+      "modes": {
+        "system": "Usar proxy do sistema",
+        "custom": "Proxy personalizado",
+        "none": "Sem proxy"
+      },
+      "placeholder": "http://127.0.0.1:7890 ou socks5://127.0.0.1:1080",
+      "save": "Salvar proxy",
+      "saving": "Salvando configurações de proxy…",
+      "saved": "Configurações de proxy salvas."
+    },
     "sharedTextures": {
       "title": "Pasta de texturas compartilhadas",
       "description": "Coloque aqui os arquivos .ytd compartilhados do GTA V (como vehshare*.ytd ou vehicle_*.ytd exportados de x64e.rpf) para que a conversão e as prévias possam usá-los como texturas de fallback.",
@@ -659,7 +672,7 @@
       "viewRight": "Direita",
       "hideBody": "Ocultar carroceria",
       "showBody": "Mostrar carroceria",
-      "hint": "Arraste para girar · Role para zoom · Clique em uma luz ({{count}} partes)",
+      "hint": "Arraste esq. girar · Dir. ou Shift mover · Role zoom · Clique na luz ({{count}} partes)",
       "selected": "Parte de luz selecionada",
       "detected": "Detectado",
       "typeLabel": "Tipo de luz",

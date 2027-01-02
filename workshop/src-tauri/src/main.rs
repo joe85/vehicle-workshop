@@ -100,6 +100,7 @@ struct Dashboard {
     library: PathBuf,
     shared_textures: PathBuf,
     shared_texture_files: usize,
+    proxy: updates::ProxySettings,
     online: bool,
     cars: Vec<Vehicle>,
 }
@@ -315,8 +316,15 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         library,
         shared_textures,
         shared_texture_files,
+        proxy: updates::load_proxy(&dir),
         cars,
     })
+}
+
+#[tauri::command]
+fn save_proxy_settings(app: tauri::AppHandle, proxy: updates::ProxySettings) -> Result<updates::ProxySettings> {
+    let dir = data(&app)?;
+    updates::save_proxy(&dir, &proxy)
 }
 
 #[tauri::command]
@@ -1090,6 +1098,7 @@ fn main() {
             open_repository,
             updates::check_update,
             updates::install_update,
+            save_proxy_settings,
             install_collection,
             install_gameconfig,
             converter::remove_import,

@@ -415,6 +415,19 @@
       "title": "Import library",
       "description": "Extracted source files and previews stay separate from your game."
     },
+    "proxy": {
+      "title": "Network proxy",
+      "description": "Used when checking for updates and downloading Workshop or VISE releases.",
+      "modes": {
+        "system": "Use system proxy",
+        "custom": "Custom proxy",
+        "none": "No proxy"
+      },
+      "placeholder": "http://127.0.0.1:7890 or socks5://127.0.0.1:1080",
+      "save": "Save proxy",
+      "saving": "Saving proxy settings…",
+      "saved": "Proxy settings saved."
+    },
     "sharedTextures": {
       "title": "Shared textures folder",
       "description": "Place GTA V shared .ytd files (such as vehshare*.ytd or vehicle_*.ytd exported from x64e.rpf) here so conversion and previews can use them as fallback textures.",
@@ -659,7 +672,7 @@
       "viewRight": "Right",
       "hideBody": "Hide body",
       "showBody": "Show body",
-      "hint": "Drag to orbit · Scroll to zoom · Click any glowing part ({{count}} parts)",
+      "hint": "Left-drag to orbit · Right-drag or Shift-drag to pan · Scroll to zoom · Click any glowing part ({{count}} parts)",
       "selected": "Selected lamp part",
       "detected": "Auto-detected",
       "typeLabel": "Light role",

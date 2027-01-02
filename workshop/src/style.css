@@ -123,6 +123,9 @@ article p,code{display:block;margin:14px 0;overflow-wrap:anywhere}
 .wheelWidthInput{display:flex;align-items:center;gap:4px;border:1px solid #505053;border-radius:7px;padding:6px 10px;background:#121214}
 .wheelWidthInput input{width:56px;text-align:right;font-variant-numeric:tabular-nums}
 .gpuChoice{margin-top:18px;flex-wrap:wrap;font-size:15px}
+.proxyInputRow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px}
+.proxyInputRow input{flex:1 1 260px;width:auto;min-width:0;padding:10px 14px;border:1px solid var(--border);border-radius:8px;background:#121214;font-size:14px}
+.proxyInputRow input:focus{outline:none;border-color:var(--amber)}
 .previewOptions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .previewOptions label{border:2px solid var(--border);border-radius:9px;overflow:hidden;background:#131316;cursor:pointer}
 .previewOptions label:hover{border-color:#857252}
