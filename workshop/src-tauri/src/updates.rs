@@ -15,8 +15,242 @@ const API: &str = "https://api.github.com/repos/joe85/vehicle-workshop/releases/
 const ZIP: &str = "Vehicle-Workshop-windows-x64.zip";
 const APP: &str = "vehicle-workshop.exe";
 const OLD: &str = "WORKSHOP_PREVIOUS_EXE";
+const PROXY_FILE: &str = "proxy-settings.json";
 const MAX_ZIP: u64 = 512 * 1024 * 1024;
 static INSTALL: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    #[default]
+    System,
+    Custom,
+    None,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxySettings {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    #[serde(default)]
+    pub custom_url: String,
+}
+
+fn normalize_proxy_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a proxy address (for example http://127.0.0.1:7890).".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Proxy address cannot contain spaces or control characters.".into());
+    }
+    if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let lower = scheme.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h")
+            || rest.is_empty()
+        {
+            return Err("Unsupported proxy URL. Use http://, https://, or socks5://.".into());
+        }
+        Ok(format!("{lower}://{rest}"))
+    } else {
+        Ok(format!("http://{trimmed}"))
+    }
+}
+
+pub(super) fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if !raw.contains('=') {
+        return normalize_proxy_url(raw).ok();
+    }
+    let mut http = None;
+    let mut https = None;
+    let mut socks = None;
+    let mut first = None;
+    for part in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let Some((scheme, addr)) = part.split_once('=') else { continue };
+        let addr = addr.trim();
+        if addr.is_empty() {
+            continue;
+        }
+        let s = scheme.trim().to_ascii_lowercase();
+        let url = match s.as_str() {
+            "https" => normalize_proxy_url(addr).ok(),
+            "http" => normalize_proxy_url(addr).ok(),
+            "socks" | "socks5" => Some(if addr.contains("://") {
+                addr.to_string()
+            } else {
+                format!("socks5://{addr}")
+            }),
+            _ => normalize_proxy_url(addr).ok(),
+        };
+        let Some(url) = url else { continue };
+        if first.is_none() {
+            first = Some(url.clone());
+        }
+        match s.as_str() {
+            "https" if https.is_none() => https = Some(url),
+            "http" if http.is_none() => http = Some(url),
+            "socks" | "socks5" if socks.is_none() => socks = Some(url),
+            _ => {}
+        }
+    }
+    https.or(http).or(socks).or(first)
+}
+
+#[cfg(windows)]
+fn read_reg_dword(hkey: windows_sys::Win32::System::Registry::HKEY, name: &[u16]) -> Option<u32> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegQueryValueExW, REG_DWORD};
+    let mut kind = 0u32;
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            (&mut value as *mut u32).cast::<u8>(),
+            &mut size,
+        )
+    };
+    (rc == ERROR_SUCCESS && kind == REG_DWORD && size == 4).then_some(value)
+}
+
+#[cfg(windows)]
+fn read_reg_sz(hkey: windows_sys::Win32::System::Registry::HKEY, name: &[u16]) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegQueryValueExW, REG_EXPAND_SZ, REG_SZ};
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if rc != ERROR_SUCCESS || !matches!(kind, REG_SZ | REG_EXPAND_SZ) || size < 2 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            name.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut size,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+#[cfg(windows)]
+fn system_proxy() -> Option<(String, Option<String>)> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_READ};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\0"
+        .encode_utf16()
+        .collect();
+    let mut hkey = std::ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let enabled = read_reg_dword(hkey, &"ProxyEnable\0".encode_utf16().collect::<Vec<_>>());
+    let server = read_reg_sz(hkey, &"ProxyServer\0".encode_utf16().collect::<Vec<_>>());
+    let overrides = read_reg_sz(hkey, &"ProxyOverride\0".encode_utf16().collect::<Vec<_>>());
+    unsafe { RegCloseKey(hkey) };
+    if enabled != Some(1) {
+        return None;
+    }
+    let url = parse_windows_proxy_server(server.as_deref()?)?;
+    let noproxy = overrides.and_then(|raw| {
+        let items: Vec<String> = raw
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .flat_map(|s| {
+                if s.eq_ignore_ascii_case("<local>") {
+                    vec!["localhost".to_string(), "127.0.0.1".to_string(), "[::1]".to_string()]
+                } else {
+                    vec![s.to_string()]
+                }
+            })
+            .collect();
+        (!items.is_empty()).then(|| items.join(","))
+    });
+    Some((url, noproxy))
+}
+
+#[cfg(not(windows))]
+fn system_proxy() -> Option<(String, Option<String>)> {
+    None
+}
+
+pub(super) fn load_proxy(dir: &Path) -> ProxySettings {
+    fs::read(dir.join(PROXY_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn save_proxy(dir: &Path, settings: &ProxySettings) -> Result<ProxySettings> {
+    let normalized = match settings.mode {
+        ProxyMode::System => ProxySettings {
+            mode: ProxyMode::System,
+            custom_url: settings.custom_url.trim().to_string(),
+        },
+        ProxyMode::None => ProxySettings {
+            mode: ProxyMode::None,
+            custom_url: settings.custom_url.trim().to_string(),
+        },
+        ProxyMode::Custom => ProxySettings {
+            mode: ProxyMode::Custom,
+            custom_url: normalize_proxy_url(&settings.custom_url)?,
+        },
+    };
+    fs::create_dir_all(dir).map_err(err)?;
+    fs::write(
+        dir.join(PROXY_FILE),
+        serde_json::to_vec_pretty(&normalized).map_err(err)?,
+    )
+    .map_err(err)?;
+    Ok(normalized)
+}
+
+fn apply_proxy(cmd: &mut Command, proxy: &ProxySettings) -> Result<()> {
+    match proxy.mode {
+        ProxyMode::None => {
+            cmd.args(["--noproxy", "*"]);
+        }
+        ProxyMode::Custom => {
+            let url = normalize_proxy_url(&proxy.custom_url)?;
+            cmd.arg("--proxy").arg(url);
+        }
+        ProxyMode::System => {
+            if let Some((url, noproxy)) = system_proxy() {
+                cmd.arg("--proxy").arg(url);
+                if let Some(np) = noproxy {
+                    cmd.arg("--noproxy").arg(np);
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 pub(super) struct Release {
@@ -42,30 +276,32 @@ pub struct Update {
     size: u64,
 }
 
-pub(super) fn download(url: &str, file: &Path, limit: u64, timeout: u32) -> Result<()> {
-    let output = setup::system("curl.exe")?
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "12",
-            "--user-agent",
-            "Vehicle-Workshop",
-            "--max-time",
-            &timeout.to_string(),
-            "--max-filesize",
-            &limit.to_string(),
-            "--write-out",
-            "%{http_code}",
-            "--output",
-        ])
-        .arg(file)
+pub(super) fn download(url: &str, file: &Path, limit: u64, timeout: u32, proxy: &ProxySettings) -> Result<()> {
+    let mut cmd = setup::system("curl.exe")?;
+    cmd.args([
+        "-q",
+        "--fail",
+        "--silent",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--connect-timeout",
+        "12",
+        "--user-agent",
+        "Vehicle-Workshop",
+        "--max-time",
+        &timeout.to_string(),
+        "--max-filesize",
+        &limit.to_string(),
+        "--write-out",
+        "%{http_code}",
+        "--output",
+    ])
+    .arg(file);
+    apply_proxy(&mut cmd, proxy)?;
+    let output = cmd
         .arg(url)
         .output()
         .map_err(|e| format!("Could not run Windows curl. {e}"))?;
@@ -120,21 +356,23 @@ fn newer(release: Release, installed: &Version) -> Result<Option<Update>> {
     }))
 }
 
-pub(super) fn latest_release(api: &str) -> Result<Release> {
+pub(super) fn latest_release(api: &str, proxy: &ProxySettings) -> Result<Release> {
     let tmp = tempfile::tempdir().map_err(err)?;
     let json = tmp.path().join("release.json");
-    download(api, &json, 2 * 1024 * 1024, 25)?;
+    download(api, &json, 2 * 1024 * 1024, 25, proxy)?;
     serde_json::from_slice(&fs::read(json).map_err(err)?)
         .map_err(|_| "GitHub returned invalid release information.".into())
 }
 
-fn latest(installed: &Version) -> Result<Option<Update>> {
-    newer(latest_release(API)?, installed)
+fn latest(installed: &Version, proxy: &ProxySettings) -> Result<Option<Update>> {
+    newer(latest_release(API, proxy)?, installed)
 }
 
 #[tauri::command]
 pub async fn check_update(app: tauri::AppHandle) -> Result<Option<Update>> {
-    tauri::async_runtime::spawn_blocking(move || latest(&app.package_info().version))
+    let dir = super::data(&app)?;
+    let proxy = load_proxy(&dir);
+    tauri::async_runtime::spawn_blocking(move || latest(&app.package_info().version, &proxy))
         .await
         .map_err(err)?
 }
@@ -153,6 +391,8 @@ pub fn installing() -> bool {
 
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle, version: String, digest: String) -> Result<()> {
+    let dir = super::data(&app)?;
+    let proxy = load_proxy(&dir);
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = install_lock()?;
         let root = converter::portable_dir()
@@ -161,12 +401,12 @@ pub async fn install_update(app: tauri::AppHandle, version: String, digest: Stri
         let stage = tempfile::Builder::new().prefix(".workshop-update-").tempdir_in(&root)
             .map_err(|_| "Workshop needs write access to its folder. Move it to a writable folder and try again.")?;
         // Never take a URL, path or trust decision from the webview or its saved state.
-        let update = latest(&app.package_info().version)?
+        let update = latest(&app.package_info().version, &proxy)?
             .filter(|u| u.version == version && u.digest == digest)
             .ok_or("The release changed. Cancel and check for updates again.")?;
         let zip = stage.path().join(ZIP);
         let url = format!("https://github.com/joe85/vehicle-workshop/releases/download/v{}/{ZIP}",update.version);
-        download(&url, &zip, update.size, 300)?;
+        download(&url, &zip, update.size, 300, &proxy)?;
         let files = unpack(&zip, stage.path(), &update)?;
         if jobs::busy()? {
             return Err("The queue is active. Try again after it finishes.".into());
@@ -549,7 +789,8 @@ mod tests {
     #[test]
     #[ignore = "downloads the current official Windows ZIP to an isolated directory"]
     fn published_release() {
-        let update = latest(&Version::new(0, 0, 0)).unwrap().unwrap();
+        let proxy = ProxySettings::default();
+        let update = latest(&Version::new(0, 0, 0), &proxy).unwrap().unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let stage = tempfile::Builder::new()
@@ -565,6 +806,7 @@ mod tests {
             &path,
             update.size,
             300,
+            &proxy,
         )
         .unwrap();
         let files = unpack(&path, stage.path(), &update).unwrap();
@@ -578,5 +820,33 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn proxy_parsing_and_persistence_work() {
+        assert_eq!(normalize_proxy_url("127.0.0.1:7890").unwrap(), "http://127.0.0.1:7890");
+        assert_eq!(normalize_proxy_url("SOCKS5://127.0.0.1:1080").unwrap(), "socks5://127.0.0.1:1080");
+        assert!(normalize_proxy_url("").is_err());
+        assert!(normalize_proxy_url("http://127.0.0.1:7890 bad").is_err());
+
+        assert_eq!(parse_windows_proxy_server("127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080").as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_proxy(dir.path()), ProxySettings::default());
+        let saved = save_proxy(
+            dir.path(),
+            &ProxySettings { mode: ProxyMode::Custom, custom_url: "127.0.0.1:7890".into() },
+        )
+        .unwrap();
+        assert_eq!(saved.custom_url, "http://127.0.0.1:7890");
+        assert_eq!(load_proxy(dir.path()), saved);
     }
 }

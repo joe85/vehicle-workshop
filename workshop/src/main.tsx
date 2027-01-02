@@ -25,7 +25,9 @@ type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";versi
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
 type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
-type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; bogdy:boolean; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; shared_textures:string; shared_texture_files:number; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type ProxyMode = "system"|"custom"|"none"
+type ProxySettings = {mode:ProxyMode; custom_url:string}
+type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; bogdy:boolean; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; shared_textures:string; shared_texture_files:number; proxy:ProxySettings; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Wheels"|"Stock Vehicles"|"Settings"|"Queue"
 type VehicleList = "imports"|"installed"|"all"
 type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
@@ -520,6 +522,8 @@ function Workshop(){
   const [liveFrames,setLiveFrames]=useState<Frames>({})
   const [previewErrors,setPreviewErrors]=useState<Record<string,string>>({})
   const matches=(c:Vehicle,text:string)=>(title(c)+" "+c.name).toLowerCase().includes(text.trim().toLowerCase())
+  const [proxyMode,setProxyMode]=useState<ProxyMode>("system")
+  const [proxyUrl,setProxyUrl]=useState("")
   const scanRevision=useRef(0)
   async function refresh():Promise<Dashboard>{
     const request=++scanRevision.current
@@ -529,8 +533,17 @@ function Workshop(){
     state.cars=combineVehicles(state.cars,state.root)
     if(request!==scanRevision.current)return state
     setNames(Object.fromEntries(state.cars.map(c=>[nameKey(c),localStorage.getItem(nameKey(c))??localStorage.getItem("workshop.name.package."+c.name)??""])))
+    setProxyMode(state.proxy.mode)
+    setProxyUrl(state.proxy.custom_url)
     setData(state)
     return state
+  }
+  async function saveProxy(mode:ProxyMode,custom_url:string){
+    const saved=await invoke<ProxySettings>("save_proxy_settings",{proxy:{mode,custom_url}})
+    setProxyMode(saved.mode)
+    setProxyUrl(saved.custom_url)
+    setData(prev=>prev?{...prev,proxy:saved}:prev)
+    setSuccess(t("settings.proxy.saved"))
   }
   // Imports open immediately. Reopening an older import also fills in a missing preview.
   // Keep preview jobs serialized even when the dialog closes mid-render.
@@ -616,9 +629,9 @@ function Workshop(){
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
     const modsChanged=!!(changes?.mods||changes?.wheels)
-    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged||changes.lights?"Handling and design":"Handling"):
-      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint&&!changes.lights?"Apply mods":
-      changes.identifier||changes.paint||modsChanged||changes.lights?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged||changes.lights||changes.materials?"Handling and design":"Handling"):
+      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint&&!changes.lights&&!changes.materials?"Apply mods":
+      changes.identifier||changes.paint||modsChanged||changes.lights||changes.materials?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")
@@ -1078,6 +1091,25 @@ function Workshop(){
         {collection&&<p role="status">{collection}</p>}
       </article>}
       <article><h3>{t("settings.library.title")}</h3><p>{t("settings.library.description")}</p><code>{data?.library}</code></article>
+      <article><h3 id="proxyLabel">{t("settings.proxy.title")}</h3><p>{t("settings.proxy.description")}</p>
+        <div className="rendererChoices" role="radiogroup" aria-labelledby="proxyLabel">
+          {(["system","custom","none"] as const).map(mode=><label key={mode}>
+            <input type="radio" name="proxyMode" checked={proxyMode===mode} disabled={exclusive} onChange={()=>{
+              setProxyMode(mode)
+              if(mode!=="custom")void run(t("settings.proxy.saving"),()=>saveProxy(mode,proxyUrl))
+            }}/>
+            <span>{t(`settings.proxy.modes.${mode}`)}</span>
+          </label>)}
+        </div>
+        {proxyMode==="custom"&&<form className="proxyInputRow" onSubmit={e=>{
+          e.preventDefault()
+          void run(t("settings.proxy.saving"),()=>saveProxy("custom",proxyUrl))
+        }}>
+          <input type="text" value={proxyUrl} disabled={exclusive} onChange={e=>setProxyUrl(e.target.value)}
+            placeholder={t("settings.proxy.placeholder")} aria-label={t("settings.proxy.placeholder")}/>
+          <button type="submit" className="outline" disabled={exclusive}>{t("settings.proxy.save")}</button>
+        </form>}
+      </article>
       <article><h3>{t("settings.sharedTextures.title")}</h3><p>{t("settings.sharedTextures.description")}</p>
         <p><small>{(data?.shared_texture_files??0)>0?t("settings.sharedTextures.count", { count: data?.shared_texture_files??0 }):t("settings.sharedTextures.empty")}</small></p>
         <code>{data?.shared_textures}</code>

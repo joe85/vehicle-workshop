@@ -276,7 +276,17 @@
     "registering": "正在向游戏注册…",
     "installed": "已安装 {{count}} 个轮毂，下次启动游戏时生效。",
     "uninstalled": "已卸载 {{count}} 个轮毂。",
-    "dropPrompt": "将轮毂包拖放到此处（ZIP、7z、RAR、文件夹或 .ydr 文件）"
+    "dropPrompt": "将轮毂包拖放到此处（ZIP、7z、RAR、文件夹或 .ydr 文件）",
+    "delete": "删除",
+    "deleteCount": "删除 ({{count}})",
+    "deleting": "正在删除轮毂…",
+    "deleted": "已从轮毂库删除 {{count}} 个轮毂。",
+    "tabOverview": "概览",
+    "savingMaterials": "正在保存轮毂材质…",
+    "saveMaterials": "保存材质",
+    "applyMaterials": "保存并更新到游戏",
+    "materialsSaved": "已保存 {{name}} 的材质设置。",
+    "materialsInGame": "已更新 {{name}} 的游戏内材质。"
   },
   "stock": {
     "title": "原版载具",
@@ -414,6 +424,19 @@
     "library": {
       "title": "导入库",
       "description": "解压后的源文件和预览图会与游戏文件分开存放。"
+    },
+    "proxy": {
+      "title": "网络代理",
+      "description": "用于软件更新检查、VISE 更新及下载相关文件。",
+      "modes": {
+        "system": "使用系统代理",
+        "custom": "指定代理",
+        "none": "不使用代理"
+      },
+      "placeholder": "http://127.0.0.1:7890 或 socks5://127.0.0.1:1080",
+      "save": "保存代理",
+      "saving": "正在保存代理设置…",
+      "saved": "代理设置已保存。"
     },
     "sharedTextures": {
       "title": "共享贴图目录",
@@ -659,7 +682,7 @@
       "viewRight": "右侧",
       "hideBody": "隐藏车身",
       "showBody": "显示车身",
-      "hint": "左键拖拽旋转 · 滚轮缩放 · 点击高亮部件进行编辑（共 {{count}} 个发光部件）",
+      "hint": "左键拖拽旋转 · 右键或 Shift+左键平移 · 滚轮缩放 · 点击高亮部件进行编辑（共 {{count}} 个发光部件）",
       "selected": "已选中发光部件",
       "detected": "自动识别",
       "typeLabel": "灯光类型",
@@ -689,7 +712,54 @@
         "reversinglight_r": "右倒车灯",
         "always_on": "常亮（示宽灯 / 线路牌）",
         "off": "关闭（不发光）"
-      }
+      },
+      "halogenFade": "卤素灯泡渐亮渐灭",
+      "halogenFadeHelp": "使用原版卤素灯类型替代瞬亮 LED（保存/重建后生效）"
+    },
+    "materials": {
+      "tab": "材质",
+      "loading": "正在加载载具材质模型…",
+      "unavailable": "此载具暂不支持材质检测。",
+      "hideGlass": "隐藏玻璃",
+      "showGlass": "显示玻璃",
+      "hint": "点击选中部件 · 重复点击同一位置可穿透选中内层（共 {{count}} 种材质）",
+      "layerInfo": "第 {{index}}/{{total}} 层",
+      "pickPrompt": "请在右侧 3D 模型上点击任意部件以编辑材质；重复点击同一位置可像 Blender 一样逐层穿透选中内层部件。",
+      "resetPart": "还原此材质",
+      "resetAll": "重置全部材质",
+      "overrideCount": "已自定义 {{count}} 个材质",
+      "emissiveBadge": "自发光",
+      "emissiveShort": "自发光 · ",
+      "emissiveNotice": "该部件为自发光材质，不支持在材质页面编辑，请前往「灯光」页面进行编辑。",
+      "goToLights": "前往灯光页面",
+      "colorLabel": "基础颜色 / 色调",
+      "colorMode": "着色模式",
+      "colorModeTint": "纹理染色",
+      "colorModeReplace": "纯色覆盖",
+      "chromeLabel": "镜面镀铬",
+      "metalness": "金属度",
+      "roughness": "粗糙度",
+      "specular": "高光强度",
+      "fresnel": "菲涅尔 / 反射强度",
+      "bumpiness": "法线 / 凹凸强度",
+      "opacity": "不透明度 / 玻璃透光",
+      "dirtIntensity": "脏污 / 泥土附着",
+      "presets": {
+        "auto": "默认（保持原样）",
+        "standard": "标准亮面漆",
+        "metallic": "金属漆",
+        "matte": "哑光",
+        "satin": "缎面 / 半哑光",
+        "chrome": "镜面镀铬",
+        "brushed": "拉丝金属",
+        "anodized": "阳极氧化金属",
+        "plastic": "塑料 / 橡胶",
+        "leather": "皮革内饰"
+      },
+      "filterPlaceholder": "搜索材质 / 贴图 / 序号…",
+      "showAll": "显示已隐藏 ({{count}})",
+      "hidePart": "隐藏此部件",
+      "showPart": "显示此部件"
     }
   },
   "mods": {

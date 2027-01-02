@@ -338,6 +338,74 @@ pub(super) async fn change_wheels(
     .map_err(err)?
 }
 
+/// Deletes wheels from the library (uninstalling from the game first if any are installed).
+#[tauri::command]
+pub(super) async fn delete_wheels(
+    app: tauri::AppHandle,
+    root: Option<PathBuf>,
+    ids: Vec<String>,
+    any_installed: bool,
+) -> Result<()> {
+    let dir = data(&app)?;
+    if ids.is_empty() || !ids.iter().all(|id| valid_id(id)) {
+        return Err("Invalid wheel".into());
+    }
+    if any_installed && root.as_ref() != Some(&vehicles_root(&dir)) {
+        return Err("Invalid wheel or changed VISE folder. Refresh Workshop.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = command("delete", &dir);
+        if any_installed {
+            launcher::ensure_game_closed().map_err(err)?;
+            let root = root.ok_or("Missing VISE folder")?;
+            let game = references::game(&dir).ok_or("Choose the GTA VI game folder in Settings.")?;
+            let vi = dir.join("references/1.0.2.1");
+            references::extract(&game, &vi, None, true)?;
+            cmd.arg("--game").arg(root).arg(vi);
+        }
+        cmd.args(&ids);
+        output(cmd).map(drop)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub(super) async fn wheel_materials(app: tauri::AppHandle, id: String) -> Result<serde_json::Value> {
+    if !valid_id(&id) {
+        return Err("Invalid wheel".into());
+    }
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = command("materials-inspect", &dir);
+        cmd.arg(&id);
+        serde_json::from_str(output(cmd)?.trim()).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+pub(super) async fn save_wheel_materials(
+    app: tauri::AppHandle,
+    id: String,
+    materials: serde_json::Value,
+) -> Result<()> {
+    if !valid_id(&id) {
+        return Err("Invalid wheel".into());
+    }
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+        serde_json::to_writer(file.as_file_mut(), &materials).map_err(err)?;
+        let mut cmd = command("materials-save", &dir);
+        cmd.arg(&id).arg(file.path());
+        output(cmd).map(drop)
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

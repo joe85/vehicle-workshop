@@ -560,6 +560,7 @@ pub fn build(
     customized: bool,
     auto_wrap: bool,
     light_overrides: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
+    material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<PathBuf> {
     let base = name
         .strip_suffix("_gta5")
@@ -676,6 +677,9 @@ pub fn build(
     options.light_overrides = light_overrides
         .filter(|l| !l.is_empty())
         .cloned();
+    options.material_overrides = material_overrides
+        .filter(|m| !m.is_empty())
+        .cloned();
     // The repair pass checks the source rig and preserves authored shapes.
     // The separate hinge experiment stays opt-in.
     options.plate = plate.map(|p| p.texture(name)).transpose()?;
@@ -709,7 +713,7 @@ pub fn build(
     let scale = if car { wheels::nominal_scale() } else { wheels::width_scale() };
     // Only the conversion tells whether a car has usable wheels, so it also runs while the donor's are selected.
     let assembly = own_wheels
-        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies, bike))
+        .then(|| assemblies::Assembly::convert(vi, source, name, &textures, &bodies, bike, material_overrides))
         .flatten();
     let custom_wheels = assembly.is_some();
     let assembly = assembly.filter(|_| wheel_choice == wheels::Wheels::Own);
@@ -960,6 +964,9 @@ pub fn build(
     }
     if !lamps.glowing.is_empty() {
         ini += &format!("glowing_lamps = {}\n", serde_json::to_string(&lamps.glowing)?);
+    }
+    if light_overrides.is_some_and(|l| l.halogen_fade) {
+        ini.push_str("halogen_fade = true\n");
     }
     // Keep the name for diagnostics. Only write a single layout identifier to the INI.
     if !source_layout.is_empty() && source_layout.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {

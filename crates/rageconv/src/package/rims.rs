@@ -15,6 +15,18 @@ const MAX_ID: usize = 40;
 fn stem(id: &str) -> String {
     format!("rim_ws_{id}")
 }
+fn materials_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}-materials.json"))
+}
+fn load_materials(dir: &Path, id: &str) -> Result<Option<rageconv::convert::material_overrides::MaterialOverridesFile>> {
+    let path = materials_path(dir, id);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let parsed: rageconv::convert::material_overrides::MaterialOverridesFile =
+        serde_json::from_slice(&fs::read(&path)?)?;
+    Ok((!parsed.is_empty()).then_some(parsed))
+}
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID
@@ -337,7 +349,8 @@ fn change(root: &Path, app: &Path, vi: &Path, add: bool, ids: &[String]) -> Resu
                         let (dir, addon, live) = (&dir, &addon, &live);
                         scope.spawn(move || -> std::result::Result<Value, String> {
                             let source = dir.join(format!("{id}.ydr"));
-                            let (files, report) = assemblies::shared_rim(vi, &source, &stem(id), *colour)
+                            let mats = load_materials(dir, id).map_err(|e| format!("{id}: {e}"))?;
+                            let (files, report) = assemblies::shared_rim(vi, &source, &stem(id), *colour, mats.as_ref())
                                 .map_err(|e| format!("{id}: {e}"))?;
                             for (file, data) in files {
                                 if live.join("addon").join(&file).to_string_lossy().len() > 250 {
@@ -425,9 +438,79 @@ pub(super) fn write_menu(stream: &Path, imports: &Path, models: &BTreeMap<String
     write_whole(&folder.join(MENU), &serde_json::to_vec_pretty(&json!({"rims":rims,"cars":cars}))?)
 }
 
+fn delete(root: Option<&Path>, app: &Path, vi: Option<&Path>, ids: &[String]) -> Result<()> {
+    let dir = app.join(LIBRARY);
+    if ids.is_empty() || !ids.iter().all(|id| valid_id(id)) {
+        return Err("Invalid wheel".into());
+    }
+    if let (Some(root), Some(vi)) = (root, vi) {
+        if let Some(stream) = root.parent() {
+            let active = installed(stream)?;
+            let installed_ids: Vec<String> = ids
+                .iter()
+                .filter(|id| active["rims"].get(stem(id)).is_some())
+                .cloned()
+                .collect();
+            if !installed_ids.is_empty() {
+                change(root, app, vi, false, &installed_ids)?;
+            }
+        }
+    }
+    let mut index = index(&dir)?;
+    for id in ids {
+        index.remove(id);
+        for path in [
+            dir.join(format!("{id}.ydr")),
+            dir.join(format!("{id}.png")),
+            materials_path(&dir, id),
+        ] {
+            if path.try_exists()? {
+                fs::remove_file(path)?;
+            }
+        }
+    }
+    write_whole(&dir.join(INDEX), &serde_json::to_vec_pretty(&index)?)?;
+    Ok(())
+}
+
+fn materials_inspect(app: &Path, id: &str) -> Result<()> {
+    if !valid_id(id) {
+        return Err("Invalid wheel".into());
+    }
+    let dir = app.join(LIBRARY);
+    let source = dir.join(format!("{id}.ydr"));
+    if !source.is_file() {
+        return Err("Unknown wheel".into());
+    }
+    let saved = load_materials(&dir, id)?;
+    let report = rageconv::convert::material_overrides::inspect_wheel(&source, saved.as_ref())
+        .map_err(|e| format!("{id}: {e}"))?;
+    println!("{}", serde_json::to_string(&report)?);
+    Ok(())
+}
+
+fn materials_save(app: &Path, id: &str, path: &Path) -> Result<()> {
+    if !valid_id(id) {
+        return Err("Invalid wheel".into());
+    }
+    let dir = app.join(LIBRARY);
+    let dst = materials_path(&dir, id);
+    let parsed: rageconv::convert::material_overrides::MaterialOverridesFile =
+        serde_json::from_slice(&fs::read(path)?)?;
+    if parsed.is_empty() {
+        if dst.try_exists()? {
+            fs::remove_file(dst)?;
+        }
+    } else {
+        write_whole(&dst, &serde_json::to_vec(&parsed)?)?;
+    }
+    Ok(())
+}
+
 /// `workshop rims import <storage> <folder>`, `pictures <storage> [id...]`, `list <storage> <vehicles>`,
-/// `colour <storage> <colour> <id...>`, and
-/// `install` or `uninstall <storage> <vehicles> <reference> <id...>`.
+/// `colour <storage> <colour> <id...>`, `delete <storage> [--game <vehicles> <reference>] <id...>`,
+/// `materials-inspect <storage> <id>`, `materials-save <storage> <id> <json>`,
+/// and `install` or `uninstall <storage> <vehicles> <reference> <id...>`.
 pub(super) fn run(args: &[String]) -> Result<()> {
     let [action, app, rest @ ..] = args else {
         return Err("Expected a wheel action and the Workshop storage folder".into());
@@ -442,6 +525,12 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         ("pictures", only) => pictures(app, only),
         ("list", [root]) => list(app, Path::new(root)),
         ("colour", [choice, ids @ ..]) => colour(app, choice, ids),
+        ("delete", [flag, root, vi, ids @ ..]) if flag == "--game" => {
+            delete(Some(Path::new(root)), app, Some(Path::new(vi)), ids)
+        }
+        ("delete", ids) => delete(None, app, None, ids),
+        ("materials-inspect", [id]) => materials_inspect(app, id),
+        ("materials-save", [id, path]) => materials_save(app, id, Path::new(path)),
         ("install" | "uninstall", [root, vi, ids @ ..]) => {
             change(Path::new(root), app, Path::new(vi), action == "install", ids)
         }

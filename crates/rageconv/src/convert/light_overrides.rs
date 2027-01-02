@@ -23,10 +23,16 @@ pub struct LightOverrideEntry {
     pub intensity: Option<f32>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct LightOverridesFile {
     #[serde(default)]
     pub overrides: Vec<LightOverrideEntry>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub halogen_fade: bool,
 }
 
 impl LightOverridesFile {
@@ -38,14 +44,14 @@ impl LightOverridesFile {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let parsed: Self = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{FILE}: {e}"))?;
-        if parsed.overrides.is_empty() {
+        if parsed.is_empty() {
             return Ok(None);
         }
         Ok(Some(parsed))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.overrides.is_empty()
+        self.overrides.is_empty() && !self.halogen_fade
     }
 }
 
@@ -74,6 +80,7 @@ pub struct LightsInspectReport {
     pub body: InspectedMesh,
     pub islands: Vec<InspectedIsland>,
     pub overrides: Vec<LightOverrideEntry>,
+    pub halogen_fade: bool,
 }
 
 /// Disjoint-set union-find for O(V + F) connected island partitioning.
@@ -335,6 +342,7 @@ pub fn inspect_vehicle(
         body,
         islands,
         overrides: saved.overrides,
+        halogen_fade: saved.halogen_fade,
     })
 }
 
@@ -644,6 +652,7 @@ mod tests {
             ..Default::default()
         };
         let overrides = LightOverridesFile {
+            halogen_fade: false,
             overrides: vec![LightOverrideEntry {
                 id: "x".into(),
                 center: [-0.9, 2.0, 0.1],

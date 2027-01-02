@@ -18,6 +18,7 @@ pub(super) struct Lamps {
     pub(super) positions: Positions,
     pub(super) strips: Strips,
     pub(super) glowing: Glowing,
+    pub(super) halogen: bool,
 }
 
 impl Lamps {
@@ -27,7 +28,9 @@ impl Lamps {
         positions.retain(|name, _| police || light_type(name).is_none());
         let strips = strips_from_manifest(ini, &positions)?;
         let glowing = glowing_from_manifest(ini, &positions)?;
-        Ok(Self { positions, strips, glowing, police })
+        let halogen = ini.lines().filter_map(|s| s.split_once('='))
+            .any(|(k, v)| k.trim() == "halogen_fade" && v.trim() == "true");
+        Ok(Self { positions, strips, glowing, halogen, police })
     }
 }
 
@@ -185,6 +188,8 @@ const HEADLIGHTS: [[u32; 3]; 5] = [
 /// The cool white ones, for cars with daytime lights. All 24 stock vehicles with them have such lights. It is a choice:
 /// 50 other stock vehicles with daytime lights have warmer headlights.
 const LED_HEADLIGHTS: [u32; 3] = HEADLIGHTS[3];
+/// Halogen headlights (like stock Sultan) with gradual bulb fade-in/fade-out.
+const HALOGEN_HEADLIGHTS: [u32; 3] = HEADLIGHTS[0];
 
 /// What a car needs to light its lamps.
 #[derive(Default)]
@@ -197,13 +202,20 @@ pub(super) struct Lighting<'a> {
     /// The beams that the car has lamps for.
     beams: Beams,
     daytime: bool,
+    halogen: bool,
 }
 
 impl Lighting<'_> {
     /// The type for the headlights of the car in place of `id` from its donor. Other types stay as they are.
     pub(super) fn headlight(&self, id: u32) -> u32 {
         let Some(own) = HEADLIGHTS.into_iter().find(|row| row.contains(&id)) else { return id };
-        let [shared, _, both] = if self.daytime { LED_HEADLIGHTS } else { own };
+        let [shared, _, both] = if self.halogen {
+            HALOGEN_HEADLIGHTS
+        } else if self.daytime {
+            LED_HEADLIGHTS
+        } else {
+            own
+        };
         match self.beams {
             Beams::None => id,
             Beams::Low => shared,
@@ -255,23 +267,28 @@ const STOPS: &[u32] = &[
 const OWN_STOPS: u32 = 0x75a1f609;
 /// LED stop lamps on the joints of the tail lamps.
 const TAIL_STOPS: u32 = 0x2c8e4080;
+/// Halogen stop lamps (gradual fade-in/fade-out, as on stock Sultan).
+const HALOGEN_STOP: u32 = STOPS[0];
 const HIGH_STOPS: &[u32] = &[0xee242f0a, 0xdbf83090, 0xc15521f8, 0x86eb1167];
 const HIGH_LED_STOP: u32 = 0xee242f0a;
+const HALOGEN_HIGH_STOP: u32 = HIGH_STOPS[1];
 const TAILS: &[u32] = &[
     0x93c5cfcd, 0x2e0e0ec9, 0x63ac267d, 0xd5a76d61, 0x7ba9fe70, 0xd84428db, 0x6b9a1add, 0xd98599ca, 0xf59269c9,
 ];
 const LED_TAILS: u32 = 0x2e0e0ec9;
+const HALOGEN_TAIL: u32 = TAILS[0];
 const SIGNALS: &[u32] = &[
     0x251c2940, 0x9d5ebd3a, 0x870c2e0f, 0xbdb01b77, 0xbc4c9f31, 0x6ff06648, 0xa98dffab, 0xab3d3396,
 ];
 const REAR_SIGNALS: u32 = 0x251c2940;
 const MIDDLE_SIGNALS: u32 = 0x57b2dfc6;
 const FRONT_SIGNALS: &[u32] = &[0xae7de710, 0x83204734, 0x1c9f6816];
+const HALOGEN_FRONT_SIGNAL: u32 = FRONT_SIGNALS[1];
 /// Lights of daytime strips. They differ in colour.
 const DAYTIME: &[u32] = &[0xf7da74a0, 0xe43a5b78, 0x54ff11ab];
 const REVERSING: &[u32] = &[0x9b80dbf4, 0x370f2290, 0xc8e4b5d0];
 
-pub(super) fn lighting(glowing: &Glowing) -> Lighting<'_> {
+pub(super) fn lighting(glowing: &Glowing, halogen: bool) -> Lighting<'_> {
     let any = |names: &[&str]| names.iter().any(|n| glowing.contains(*n));
     let mut types = vec![];
     let mut need = |wanted: bool, id: u32, family: &'static [u32], any: bool| {
@@ -283,18 +300,25 @@ pub(super) fn lighting(glowing: &Glowing) -> Lighting<'_> {
     // The outer tail lamps only have their light when the car brakes with them.
     let own = any(&["brakelight_l", "brakelight_r"]);
     let stops = tails || own || any(&["brakelight_m1", "brakelight_m2"]);
-    need(stops, if tails && !own { TAIL_STOPS } else { OWN_STOPS }, STOPS, false);
-    need(tails, LED_TAILS, TAILS, false);
-    need(any(&["brakelight_m"]), HIGH_LED_STOP, HIGH_STOPS, false);
-    need(any(&["indicator_lr", "indicator_rr"]), REAR_SIGNALS, SIGNALS, true);
+    let stop_id = if halogen {
+        HALOGEN_STOP
+    } else if tails && !own {
+        TAIL_STOPS
+    } else {
+        OWN_STOPS
+    };
+    need(stops, stop_id, STOPS, false);
+    need(tails, if halogen { HALOGEN_TAIL } else { LED_TAILS }, TAILS, false);
+    need(any(&["brakelight_m"]), if halogen { HALOGEN_HIGH_STOP } else { HIGH_LED_STOP }, HIGH_STOPS, false);
+    need(any(&["indicator_lr", "indicator_rr"]), REAR_SIGNALS, SIGNALS, !halogen);
     let middle = ["indicator_lm", "indicator_rm", "indicator_lm1", "indicator_rm1"];
     need(any(&middle), MIDDLE_SIGNALS, &[MIDDLE_SIGNALS], true);
     let reversing = ["reversinglight_l", "reversinglight_r", "reversinglight_m", "reversinglight_m1"];
-    need(any(&reversing), REVERSING[0], REVERSING, true);
+    need(any(&reversing), REVERSING[0], REVERSING, !halogen);
     let daytime = any(&["drlight_lf", "drlight_rf"]);
     let signals = any(&["indicator_lf", "indicator_rf"]);
     need(daytime, DAYTIME[0], DAYTIME, true);
-    need(signals, FRONT_SIGNALS[0], FRONT_SIGNALS, true);
+    need(signals, if halogen { HALOGEN_FRONT_SIGNAL } else { FRONT_SIGNALS[0] }, FRONT_SIGNALS, !halogen);
     let blinking = match (signals, daytime) {
         (true, _) => Some(Blinking::Signals),
         (false, true) => Some(Blinking::Daytime),
@@ -311,7 +335,7 @@ pub(super) fn lighting(glowing: &Glowing) -> Lighting<'_> {
     } else {
         Beams::None
     };
-    Lighting { levels, types, unwanted, blinking, beams, daytime }
+    Lighting { levels, types, unwanted, blinking, beams, daytime, halogen }
 }
 
 /// Only lamps with a known place can glow.
@@ -802,7 +826,7 @@ mod tests {
     #[test]
     fn evenly_glowing_lamps_get_led_lights_and_the_stock_level() {
         let glowing = |names: &[&str]| -> Glowing { names.iter().map(|n| n.to_string()).collect() };
-        let ids = |g: &Glowing| lighting(g).types.iter().map(|t| t.id).collect::<Vec<_>>();
+        let ids = |g: &Glowing| lighting(g, false).types.iter().map(|t| t.id).collect::<Vec<_>>();
         assert!(ids(&Glowing::new()).is_empty());
         assert_eq!(ids(&glowing(&["brakelight_l", "brakelight_m", "indicator_lr"])), [OWN_STOPS, HIGH_LED_STOP, REAR_SIGNALS]);
         // Without stop lamps on the body, the tail lamps brake.
@@ -811,7 +835,10 @@ mod tests {
             assert_eq!(types.iter().collect::<HashSet<_>>().len(), types.len());
         }
         let g = glowing(&["brakelight_l", "brakelight_m"]);
-        assert_eq!(lighting(&g).levels, [("brakelight_l", EVEN_LEVEL), ("brakelight_m", EVEN_LEVEL)]);
+        assert_eq!(lighting(&g, false).levels, [("brakelight_l", EVEN_LEVEL), ("brakelight_m", EVEN_LEVEL)]);
+        let h_ids = lighting(&glowing(&["taillight_l", "brakelight_l", "brakelight_m", "indicator_lf"]), true)
+            .types.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(h_ids, [HALOGEN_STOP, HALOGEN_TAIL, HALOGEN_HIGH_STOP, HALOGEN_FRONT_SIGNAL]);
     }
 
     #[test]
@@ -819,16 +846,16 @@ mod tests {
         let glowing = |names: &[&str]| -> Glowing { names.iter().map(|n| n.to_string()).collect() };
         let (own, day) = (glowing(&["indicator_lf"]), glowing(&["drlight_lf", "indicator_lm1"]));
         let both = glowing(&["drlight_lf", "headlight_l", "indicator_lf"]);
-        let l = lighting(&own);
+        let l = lighting(&own, false);
         assert_eq!((l.types[0].id, l.unwanted, l.blinking), (FRONT_SIGNALS[0], &[][..], Some(Blinking::Signals)));
-        let l = lighting(&day);
+        let l = lighting(&day, false);
         assert_eq!(l.types.iter().map(|t| t.id).collect::<Vec<_>>(), [MIDDLE_SIGNALS, DAYTIME[0]]);
         assert_eq!((l.unwanted, l.blinking), (FRONT_SIGNALS, Some(Blinking::Daytime)));
         // Daytime lights next to front signals don't blink.
-        let l = lighting(&both);
+        let l = lighting(&both, false);
         assert_eq!(l.types.iter().map(|t| t.id).collect::<Vec<_>>(), [DAYTIME[0], FRONT_SIGNALS[0]]);
         assert_eq!((l.unwanted, l.blinking), (&[][..], Some(Blinking::Signals)));
-        assert_eq!(lighting(&Glowing::new()).blinking, None);
+        assert_eq!(lighting(&Glowing::new(), false).blinking, None);
         // The entries of the donor change in place.
         let ([a, b], [x, y]) = (Blinking::SIGNALS, Blinking::DAYTIME);
         assert_eq!(Blinking::Daytime.apply(vec![1, a, b, 2]), [1, x, y, 2]);
@@ -842,7 +869,7 @@ mod tests {
     fn headlights_glow_with_both_beams() {
         let types = |names: &[&str]| {
             let glowing: Glowing = names.iter().map(|n| n.to_string()).collect();
-            [0x468a453e, 0xf9d9cf8d, 0x1e8ea06a, DAYTIME[0]].map(|id| lighting(&glowing).headlight(id))
+            [0x468a453e, 0xf9d9cf8d, 0x1e8ea06a, DAYTIME[0]].map(|id| lighting(&glowing, false).headlight(id))
         };
         assert_eq!(types(&["taillight_l"]), [0x468a453e, 0xf9d9cf8d, 0x1e8ea06a, DAYTIME[0]]);
         assert_eq!(types(&["headlight_l"]), [0xf9d9cf8d, 0xf9d9cf8d, 0xc46244b3, DAYTIME[0]]);

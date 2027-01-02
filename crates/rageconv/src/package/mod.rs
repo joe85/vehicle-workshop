@@ -170,6 +170,22 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("{}", serde_json::to_string(&report)?);
             return Ok(());
         }
+        if action == "materials-inspect" {
+            let source = Path::new(path);
+            install::plain(source)?;
+            let base = source.file_name().and_then(|s| s.to_str()).ok_or("Invalid vehicle folder")?;
+            let selected_mods = match rest {
+                [] => mods::load_selection(&source.join(mods::FILE))?,
+                [flag, raw] if flag == "--mods" => mods::parse_selection(raw.as_bytes())?,
+                _ => return Err("Invalid materials-inspect arguments".into()),
+            };
+            let mod_atts = mods::resolve(source, base, &selected_mods)?;
+            let hidden = mods::resolve_hidden_extras(&selected_mods);
+            let shells = mods::remaining_shells(source, base, &selected_mods, rageconv::convert::shell::find_shells(source, base))?;
+            let report = rageconv::convert::material_overrides::inspect_vehicle(source, &mod_atts, &hidden, &shells)?;
+            println!("{}", serde_json::to_string(&report)?);
+            return Ok(());
+        }
     }
     if let [action, path] = args {
         if action == "mods" {
@@ -243,6 +259,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut mod_selection = None;
     let mut wheel_choice = None;
     let mut light_overrides = None;
+    let mut material_overrides = None;
     let mut args = extra.iter();
     while let Some(flag) = args.next() {
         if !matches!(action.as_str(), "prepare" | "rebuild") {
@@ -282,10 +299,16 @@ pub fn run(args: &[String]) -> Result<()> {
                 let parsed: rageconv::convert::light_overrides::LightOverridesFile = serde_json::from_slice(&bytes)?;
                 light_overrides = Some(parsed);
             }
+            "--materials" if material_overrides.is_none() => {
+                let path = args.next().ok_or("Missing materials path")?;
+                let bytes = fs::read(path)?;
+                let parsed: rageconv::convert::material_overrides::MaterialOverridesFile = serde_json::from_slice(&bytes)?;
+                material_overrides = Some(parsed);
+            }
             _ => return Err("Invalid customization arguments".into()),
         }
     }
-    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint, light_overrides.as_ref(), force)
+    install::change(Path::new(root), Path::new(lib), name, action, vi, &layouts, tune.as_ref(), plate.as_ref(), identifier.as_ref(), mod_selection.as_ref(), wheel_choice, paint, light_overrides.as_ref(), material_overrides.as_ref(), force)
 }
 #[cfg(test)]
 mod tests {

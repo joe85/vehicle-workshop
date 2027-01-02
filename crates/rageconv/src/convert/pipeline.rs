@@ -441,6 +441,7 @@ pub struct ConvertArgs {
     pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<String>,
     pub light_overrides: Option<crate::convert::light_overrides::LightOverridesFile>,
+    pub material_overrides: Option<crate::convert::material_overrides::MaterialOverridesFile>,
 }
 
 const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
@@ -709,6 +710,7 @@ pub struct ConvertOptions {
     pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<PathBuf>,
     pub light_overrides: Option<crate::convert::light_overrides::LightOverridesFile>,
+    pub material_overrides: Option<crate::convert::material_overrides::MaterialOverridesFile>,
 }
 
 impl Default for ConvertOptions {
@@ -718,6 +720,7 @@ impl Default for ConvertOptions {
             rider: None,
             paint: Default::default(),
             light_overrides: None,
+            material_overrides: None,
             group_draw_buckets: false,
             recover_physics: false,
             door_hinges: false,
@@ -882,6 +885,7 @@ fn rig_options(yft: &str, o: &ConvertOptions) -> PrepareOptions {
         derived_bones: o.derived_bones.clone(),
         tank: crate::convert::tank::tank_source(Path::new(yft)),
         shared_rig: o.shared_rig.clone(),
+        material_overrides: o.material_overrides.clone(),
         ..Default::default()
     }
 }
@@ -1400,6 +1404,7 @@ fn convert_level<R: LevelOutput>(
         dashboard: factory.dashboard.or_else(|| crate::preview_style::dashboard_paint(folder, &model)),
         secondary_trim: secondary_paint,
         bike_livery_colour,
+        material_overrides: o.material_overrides.clone(),
         paint_layers,
         paint_swatch,
         secondary_swatch,
@@ -2051,6 +2056,7 @@ fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_colli
         hidden_extras: a.hidden_extras.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
         light_overrides: a.light_overrides.clone(),
+        material_overrides: a.material_overrides.clone(),
         ..Default::default()
     }
 }

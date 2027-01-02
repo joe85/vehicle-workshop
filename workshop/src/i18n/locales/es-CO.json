@@ -276,7 +276,17 @@
     "registering": "Registrando en el juego…",
     "installed": "Rines instalados: {{count}}. Inicia el juego para usarlos.",
     "uninstalled": "Rines desinstalados: {{count}}.",
-    "dropPrompt": "Suelta aquí un paquete de rines (ZIP, 7z, RAR, carpeta o archivos .ydr)"
+    "dropPrompt": "Suelta aquí un paquete de rines (ZIP, 7z, RAR, carpeta o archivos .ydr)",
+    "delete": "Delete",
+    "deleteCount": "Delete ({{count}})",
+    "deleting": "Deleting wheels…",
+    "deleted": "Deleted {{count}} wheel(s) from library.",
+    "tabOverview": "Overview",
+    "savingMaterials": "Saving wheel materials…",
+    "saveMaterials": "Save materials",
+    "applyMaterials": "Save & update in game",
+    "materialsSaved": "Saved materials for {{name}}.",
+    "materialsInGame": "Updated materials for {{name}} in game."
   },
   "stock": {
     "title": "Vehículos originales",
@@ -414,6 +424,19 @@
     "library": {
       "title": "Biblioteca de importaciones",
       "description": "Los archivos de origen extraídos y las vistas previas se guardan por separado del juego."
+    },
+    "proxy": {
+      "title": "Proxy de red",
+      "description": "Se usa al buscar actualizaciones y descargar versiones de Workshop o VISE.",
+      "modes": {
+        "system": "Usar proxy del sistema",
+        "custom": "Proxy personalizado",
+        "none": "Sin proxy"
+      },
+      "placeholder": "http://127.0.0.1:7890 o socks5://127.0.0.1:1080",
+      "save": "Guardar proxy",
+      "saving": "Guardando configuración de proxy…",
+      "saved": "Configuración de proxy guardada."
     },
     "sharedTextures": {
       "title": "Carpeta de texturas compartidas",
@@ -659,7 +682,7 @@
       "viewRight": "Derecha",
       "hideBody": "Ocultar carrocería",
       "showBody": "Mostrar carrocería",
-      "hint": "Arrastra para rotar · Rueda para zoom · Haz clic en una luz ({{count}} partes)",
+      "hint": "Clic izq. rotar · Clic der. o Shift mover · Rueda zoom · Clic en luz ({{count}} partes)",
       "selected": "Parte de luz seleccionada",
       "detected": "Detectado",
       "typeLabel": "Tipo de luz",
@@ -689,7 +712,54 @@
         "reversinglight_r": "Luz de reversa derecha",
         "always_on": "Siempre encendida",
         "off": "Apagada"
-      }
+      },
+      "halogenFade": "Halogen bulb fade-in / fade-out",
+      "halogenFadeHelp": "Use stock halogen light types instead of instant-on LEDs (takes effect after rebuild)"
+    },
+    "materials": {
+      "tab": "Materials",
+      "loading": "Loading vehicle materials…",
+      "unavailable": "Material inspection is unavailable for this vehicle.",
+      "hideGlass": "Hide glass",
+      "showGlass": "Show glass",
+      "hint": "Click to select · Click same spot again to pick layers behind ({{count}} materials)",
+      "layerInfo": "Layer {{index}}/{{total}}",
+      "pickPrompt": "Click any part on the 3D vehicle to edit its material. Click the same spot repeatedly to cycle through inner layers.",
+      "resetPart": "Reset this material",
+      "resetAll": "Reset all materials",
+      "overrideCount": "{{count}} custom material overrides",
+      "emissiveBadge": "Emissive",
+      "emissiveShort": "Emissive · ",
+      "emissiveNotice": "This part uses an emissive shader and cannot be edited here. Please edit it on the Lights page.",
+      "goToLights": "Go to Lights",
+      "colorLabel": "Base Color / Tint",
+      "colorMode": "Color Mode",
+      "colorModeTint": "Tint Texture",
+      "colorModeReplace": "Solid Color",
+      "chromeLabel": "Mirror Chrome",
+      "metalness": "Metalness",
+      "roughness": "Roughness",
+      "specular": "Specular Intensity",
+      "fresnel": "Fresnel / Reflectivity",
+      "bumpiness": "Normal / Bump Strength",
+      "opacity": "Opacity / Glass Tint",
+      "dirtIntensity": "Dirt / Mud Intensity",
+      "presets": {
+        "auto": "Default (Keep Original)",
+        "standard": "Standard Gloss",
+        "metallic": "Metallic Paint",
+        "matte": "Matte",
+        "satin": "Satin",
+        "chrome": "Mirror Chrome",
+        "brushed": "Brushed Metal",
+        "anodized": "Anodized",
+        "plastic": "Plastic / Rubber",
+        "leather": "Leather"
+      },
+      "filterPlaceholder": "Filter materials…",
+      "showAll": "Show hidden ({{count}})",
+      "hidePart": "Hide part",
+      "showPart": "Show part"
     }
   },
   "mods": {

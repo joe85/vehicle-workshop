@@ -100,6 +100,7 @@ struct Dashboard {
     library: PathBuf,
     shared_textures: PathBuf,
     shared_texture_files: usize,
+    proxy: updates::ProxySettings,
     online: bool,
     cars: Vec<Vehicle>,
 }
@@ -315,8 +316,15 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         library,
         shared_textures,
         shared_texture_files,
+        proxy: updates::load_proxy(&dir),
         cars,
     })
+}
+
+#[tauri::command]
+fn save_proxy_settings(app: tauri::AppHandle, proxy: updates::ProxySettings) -> Result<updates::ProxySettings> {
+    let dir = data(&app)?;
+    updates::save_proxy(&dir, &proxy)
 }
 
 #[tauri::command]
@@ -441,6 +449,26 @@ async fn car_lights(app: tauri::AppHandle, name: String, mods: Option<serde_json
 }
 
 #[tauri::command]
+async fn car_materials(app: tauri::AppHandle, name: String, mods: Option<serde_json::Value>) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.current_dir(project()).args(["workshop", "materials-inspect"]).arg(source);
+        if let Some(mods) = mods {
+            cmd.arg("--mods").arg(serde_json::to_string(&mods).map_err(err)?);
+        }
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_features(app: tauri::AppHandle, name: String, root: PathBuf, wheel_width_pct: u32) -> Result<Vec<String>> {
     let dir = data(&app)?;
     if !safe(&name) || root != vehicles_root(&dir) {
@@ -504,6 +532,7 @@ async fn change_package(
     wheels: Option<String>,
     paint: Option<String>,
     lights: Option<serde_json::Value>,
+    materials: Option<serde_json::Value>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -596,6 +625,17 @@ async fn change_package(
             let mut file = tempfile::NamedTempFile::new().map_err(err)?;
             serde_json::to_writer(file.as_file_mut(), &lights).map_err(err)?;
             cmd.arg("--lights").arg(file.path());
+            Some(file)
+        } else {
+            None
+        };
+        let _materials_file = if let Some(materials) = materials {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected material overrides for this operation".into());
+            }
+            let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(file.as_file_mut(), &materials).map_err(err)?;
+            cmd.arg("--materials").arg(file.path());
             Some(file)
         } else {
             None
@@ -1090,6 +1130,7 @@ fn main() {
             open_repository,
             updates::check_update,
             updates::install_update,
+            save_proxy_settings,
             install_collection,
             install_gameconfig,
             converter::remove_import,
@@ -1105,6 +1146,7 @@ fn main() {
             car_mods,
             car_paint,
             car_lights,
+            car_materials,
             engine_audio,
             engine_clip,
             car_plate,
@@ -1118,7 +1160,10 @@ fn main() {
             wheels::choose_wheel_files,
             wheels::import_wheels,
             wheels::change_wheels,
+            wheels::delete_wheels,
             wheels::color_wheel,
+            wheels::wheel_materials,
+            wheels::save_wheel_materials,
             jobs::cancel_vehicle_jobs,
             gallery_image
         ])

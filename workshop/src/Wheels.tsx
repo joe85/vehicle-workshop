@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { Channel, invoke } from "@tauri-apps/api/core"
-import { Check, ChevronRight, Disc3, Download, ListChecks, LoaderCircle, Search, Trash2, Upload, X } from "lucide-react"
+import { Check, ChevronRight, Disc3, Download, Layers, ListChecks, LoaderCircle, Palette, Search, Trash2, Upload, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { CarMaterials, useWheelMaterials } from "./CarMaterials"
 
 type Wheel={id:string;name:string;pack:string;picture:string|null;installed:boolean;color:string}
 // The game has few fixed wheel paints. These are the ones the converter knows, as they look in the game.
@@ -71,9 +72,11 @@ export function Wheels({root,busy,run,done,drop}:Props){
   const [picking,setPicking]=useState(false)
   const [picked,setPicked]=useState(new Set<string>())
   const [selection,select]=useState("")
+  const [tab,setTab]=useState<"overview"|"materials">("overview")
   const dialog=useRef<HTMLDialogElement>(null)
   const all=wheels??[]
   const selected=all.find(w=>w.id===selection)
+  const wheelMat=useWheelMaterials(selected?.id??"",busy,!!selected?.picture&&tab==="materials")
   const packs=useMemo(()=>[...new Set(all.map(w=>w.pack))].sort(),[wheels])
   const count=all.filter(w=>w.installed).length
   const term=query.trim().toLowerCase()
@@ -90,6 +93,7 @@ export function Wheels({root,busy,run,done,drop}:Props){
     if(selected)dialog.current?.showModal()
     else dialog.current?.close()
   },[selected?.id])
+  useEffect(()=>{setTab("overview")},[selected?.id])
   useEffect(()=>{
     if(!picking)return
     function exit(e:KeyboardEvent){if(e.key==="Escape"&&!document.querySelector("dialog[open]"))stopPicking()}
@@ -145,6 +149,34 @@ export function Wheels({root,busy,run,done,drop}:Props){
       }finally{setStatus("");await refresh()}
     },setMessage)
   }
+  function remove(list:Wheel[]){
+    if(!list.length)return
+    const anyInstalled=list.some(w=>w.installed)
+    if(anyInstalled&&!root)return
+    void run(t("wheels.deleting"),async()=>{
+      setStatus(t("wheels.deleting"))
+      try{
+        await invoke("delete_wheels",{root:root??null,ids:list.map(w=>w.id),anyInstalled})
+        if(selected&&list.some(w=>w.id===selected.id))select("")
+        stopPicking()
+        done(t("wheels.deleted",{count:list.length}))
+      }finally{setStatus("");await refresh()}
+    },setMessage)
+  }
+  function saveMaterials(){
+    if(!selected||!wheelMat.dirty||selected.installed&&!root)return
+    void run(t("wheels.savingMaterials"),async()=>{
+      setStatus(t("wheels.savingMaterials"))
+      try{
+        await invoke("save_wheel_materials",{id:selected.id,materials:wheelMat.value})
+        if(selected.installed){
+          await invoke("change_wheels",{root,ids:[selected.id],install:true,progress:new Channel<string>()})
+        }
+        wheelMat.markSaved()
+        done(t(selected.installed?"wheels.materialsInGame":"wheels.materialsSaved",{name:selected.name}))
+      }finally{setStatus("");await refresh()}
+    },setMessage)
+  }
   drop.current=add
   useEffect(()=>()=>{drop.current=null},[])
   const blocked=busy||!root
@@ -155,8 +187,10 @@ export function Wheels({root,busy,run,done,drop}:Props){
         <h2 aria-live="polite">{t("bulk.count",{count:chosen.length})}</h2>
         <button className="installPicked" disabled={blocked||!toInstall.length} onClick={()=>change(toInstall,true)}>
           <Download size={16}/>{t("bulk.install",{count:toInstall.length})}</button>
-        <button className="deletePicked" disabled={blocked||!toRemove.length} onClick={()=>change(toRemove,false)}>
-          <Trash2 size={16}/>{t("wheels.uninstallCount",{count:toRemove.length})}</button>
+        <button className="outline" disabled={blocked||!toRemove.length} onClick={()=>change(toRemove,false)}>
+          <X size={16}/>{t("wheels.uninstallCount",{count:toRemove.length})}</button>
+        <button className="deletePicked" disabled={busy||!chosen.length||(chosen.some(w=>w.installed)&&!root)} onClick={()=>remove(chosen)}>
+          <Trash2 size={16}/>{t("wheels.deleteCount",{count:chosen.length})}</button>
       </div>:<h2>{t("wheels.title")} <span>{shown.length}</span></h2>}
       <select aria-label={t("wheels.filterAria")} value={filter} onChange={e=>setFilter(e.target.value)}>
         <option value="">{t("wheels.all",{count:all.length})}</option>
@@ -190,24 +224,47 @@ export function Wheels({root,busy,run,done,drop}:Props){
             {t(w.installed?"vehicle.status.installed":w.picture?"vehicle.status.notInstalled":"wheels.unreadable")}<em/><span>{w.pack}</span></small>
         </span>
       </button>)}</div>
-    <dialog className="details stockDetails wheelDetails" ref={dialog} aria-label={selected?.name} onClose={()=>{select("");setMessage("")}}>
+    <dialog className="details wheelDialogWide" ref={dialog} aria-label={selected?.name} onClose={()=>{select("");setMessage("")}}>
       {selected&&<article>
         <button className="close" aria-label={t("common.close")} onClick={()=>select("")}><X/></button>
-        <div className="vehicleTitle"><h2>{selected.name}</h2>
+        <div className="vehicleTitle">
+          <h2>{selected.name}</h2>
+          <button type="button" className="deleteVehicle" disabled={busy||(selected.installed&&!root)} onClick={()=>remove([selected])}>
+            <Trash2 size={16}/>{t("wheels.delete")}
+          </button>
           {selected.installed?
-            <button className="outline" disabled={blocked} onClick={()=>change([selected],false)}><Trash2 size={17}/>{t("wheels.uninstall")}</button>:
-            <button className="install" disabled={blocked||!selected.picture} onClick={()=>change([selected],true)}><Download size={17}/>{t("wheels.install")}</button>}
+            <button type="button" className="outline action remove" disabled={blocked} onClick={()=>change([selected],false)}>{t("wheels.uninstall")}</button>:
+            <button type="button" className="action install" disabled={blocked||!selected.picture} onClick={()=>change([selected],true)}>{t("wheels.install")}</button>}
+          {selected.picture&&<div className="vehicleTabs" role="group">
+            <button type="button" aria-pressed={tab==="overview"} onClick={()=>setTab("overview")}><Palette size={16}/>{t("wheels.tabOverview")}</button>
+            <button type="button" aria-pressed={tab==="materials"} onClick={()=>setTab("materials")}><Layers size={16}/>{t("tune.materials.tab")}{wheelMat.dirty?" *":""}</button>
+          </div>}
         </div>
         {status&&<p className="wheelStatus" role="status"><LoaderCircle className="spin" size={18}/>{status}</p>}
         {message&&<div role="alert">{message}</div>}
-        <div className="stage"><Picture wheel={selected}/></div>
-        {selected.picture&&<fieldset className="wheelColors" disabled={busy||selected.installed&&!root}>
-          <legend>{t("wheels.color")}</legend>
-          <div>{colors.map(([id,css])=><button key={id} type="button" aria-pressed={selected.color===id} onClick={()=>recolor(selected,id)}>
-            {css&&<i style={{background:css}}/>}{t(`wheels.colors.${id}`)}</button>)}</div>
-          <small>{t(selected.color==="original"?"wheels.colorOriginal":selected.color==="paintable"?"wheels.colorPaintable":"wheels.colorFixed")}</small>
-        </fieldset>}
-        <p>{t(selected.installed?"wheels.inGame":selected.picture?"wheels.notInGame":"wheels.unreadableDetail")}</p>
+        {tab==="materials"&&selected.picture?<>
+          <div className="wheelMatWrap">
+            <CarMaterials materials={wheelMat} busy={busy} onGoLights={()=>{}}/>
+          </div>
+          <div className="wheelMatActions">
+            <button type="button" className="install" disabled={busy||!wheelMat.dirty||(selected.installed&&!root)} onClick={saveMaterials}>
+              {selected.installed?t("wheels.applyMaterials"):t("wheels.saveMaterials")}
+            </button>
+          </div>
+        </>:<>
+          <div className="wheelOverviewGrid">
+            <div className="stage"><Picture wheel={selected}/></div>
+            <div className="wheelOverviewInfo">
+              {selected.picture&&<fieldset className="wheelColors" disabled={busy||selected.installed&&!root}>
+                <legend>{t("wheels.color")}</legend>
+                <div>{colors.map(([id,css])=><button key={id} type="button" aria-pressed={selected.color===id} onClick={()=>recolor(selected,id)}>
+                  {css&&<i style={{background:css}}/>}{t(`wheels.colors.${id}`)}</button>)}</div>
+                <small>{t(selected.color==="original"?"wheels.colorOriginal":selected.color==="paintable"?"wheels.colorPaintable":"wheels.colorFixed")}</small>
+              </fieldset>}
+              <p className="wheelOverviewNote">{t(selected.installed?"wheels.inGame":selected.picture?"wheels.notInGame":"wheels.unreadableDetail")}</p>
+            </div>
+          </div>
+        </>}
       </article>}
     </dialog>
   </>
