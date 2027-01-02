@@ -51,6 +51,18 @@ void fixtures() {
     CHECK((discover(f.root) == Models{"a_b_gta5_gta5", "zero"}));
     const auto dir = s.imports / "a_b_gta5";
     constexpr auto id = "a_b_gta5_gta5";
+    const auto report = f.root / "mods/stream/rvr_generated/rvr-generated.txt";
+    fs::create_directories(report.parent_path());
+    std::ofstream(report) << R"({"records":{"zero":{"livery":{"item":3907941502}}},"livery_textures":{"zero":"digest"}})";
+    CHECK(catalog(s).liveries.empty());
+    fs::create_directories(f.root / "mods/textures");
+    std::ofstream(f.root / "mods/textures/rvr-zero-wrap.dgtex") << "test";
+    const auto wraps = catalog(s).liveries;
+    CHECK(wraps.size() == 1 && wraps.at("zero") == 3907941502u);
+    std::ofstream(report) << R"({"records":{"zero":{"livery":{"item":1.2}}},"livery_textures":{"zero":"digest"}})";
+    CHECK(catalog(s).liveries.empty());
+    std::ofstream(report) << "bad";
+    CHECK(catalog(s).cars.size() == 2 && catalog(s).liveries.empty());
     CHECK(!preview(s, id));
     png(s.fallback / "a_b_gta5_gta5.png", green);
     CHECK(preview(s, id).width == 1);

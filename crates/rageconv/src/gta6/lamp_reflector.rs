@@ -96,6 +96,46 @@ impl Front {
     }
 }
 
+/// The common emergency bar has a different region of the reflector atlas
+/// for the actual LED faces. Fit it to each separate lens, including the
+/// angled end pieces, without changing the surrounding case or glass.
+pub(super) fn siren_pattern(g: &mut Geometry, roof: bool) {
+    let pos = rows3_f32(&g.vertices.positions);
+    let n = pos.len();
+    let faces = tris(&g.indices);
+    let shape: Vec<_> = faces.iter().map(|f| f.map(|i| pos[i])).collect();
+    let mut uv = [[0.9375, 0.7185], [0.207, 0.84], [0.0039, 0.9965], [0.5, 1.]].map(|p| vec![p; n]);
+    for island in super::recovery::island_indices(&shape) {
+        let piece: Vec<_> = island.iter().map(|&i| shape[i]).collect();
+        let front = Front::new(&piece);
+        // The bright band of a square LED cup runs across the module.
+        // On thin bars keep the stripe tall enough to survive mipmapping.
+        let [width, height] = front.extent;
+        let square = roof && height >= 0.013 && width < 2.4 * height;
+        let span = if roof && height < 0.013 {
+            [0.018, 0.026]
+        } else if square {
+            [0.022, 0.032]
+        } else {
+            [0.033, 0.042]
+        };
+        for i in island.into_iter().flat_map(|i| faces[i]) {
+            let [s, t] = [0, 1].map(|k| (dot(pos[i], front.axes[k]) - front.middle[k]) / front.extent[k].max(1e-6));
+            // One LED per panel. Sample the light and the dark surround,
+            // leaving the yellow backing to the car's own housing.
+            let (u, v) = if square { (t, -s) } else { (s, t) };
+            uv[0][i] = [0.90625 + u * span[0], 0.7185 + v * span[1]];
+            uv[1][i] = [0.207 + s * 0.046, 0.840 + t * 0.008];
+            uv[3][i] = [0.5 + s * 0.958, 1.];
+        }
+    }
+    g.vertices.uvs = uv.map(|x| Some(NdArray::from_f32(vec![n, 2], &x.concat()))).to_vec();
+    g.vertices.colors = [[0u8, 0, 0, 11], [0, 128, 128, 63], [255, 35, 0, 0]]
+        .map(|c| Some(NdArray::from_u8(vec![n, 4], &c.repeat(n)))).to_vec();
+    g.vertices.tangents = None;
+    g.vertices.extra_tangents = Default::default();
+}
+
 /// Lay out the native glow on UV1. Only the stock reflector needs new diffuse coordinates.
 pub(super) fn lay_pattern(g: Geometry, keep_diffuse: bool) -> Geometry {
     let pos = rows3_f32(&g.vertices.positions);
@@ -228,6 +268,28 @@ mod tests {
             let twin = right.iter().find(|r| (r.0[0] + p[0]).abs() < 1e-6 && r.0[2] == p[2]).unwrap();
             assert!((0..2).all(|k| (twin.1[k] - uv[k]).abs() < 1e-5));
         }
+    }
+
+    #[test]
+    fn each_separate_siren_lens_gets_the_full_led_pattern() {
+        let mut g = lamps(&[(0, rear([-0.52, -0.4], [0.45, 0.49])), (0, rear([-0.2, -0.13], [0.45, 0.49]))]);
+        let positions = g.vertices.positions.to_f32();
+        siren_pattern(&mut g, false);
+        assert_eq!(positions, g.vertices.positions.to_f32());
+        let c = corners(&g);
+        for face in c.chunks_exact(6) {
+            for (k, range) in [(0, 0.033), (1, 0.042)] {
+                let lo = face.iter().map(|v| v.1[k]).fold(f32::INFINITY, f32::min);
+                let hi = face.iter().map(|v| v.1[k]).fold(f32::NEG_INFINITY, f32::max);
+                assert!((hi - lo - range).abs() < 1e-5);
+            }
+        }
+        siren_pattern(&mut g, true);
+        let roof = corners(&g);
+        let span = |face: &[(Vec3, [f32; 2], [f32; 2])]| {
+            face.iter().map(|v| (v.1[0] - 0.90625).abs()).fold(0., f32::max)
+        };
+        assert!(span(&roof[6..]) < span(&roof[..6]));
     }
 
     #[test]

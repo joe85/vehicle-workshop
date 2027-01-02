@@ -158,6 +158,8 @@ struct OptionSummary {
     linked_models: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     has_alpha: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selectable_wrap: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -471,16 +473,15 @@ fn texture_has_alpha(t: &rageconv::ir::Texture) -> bool {
     let Some(mip) = t.mips.first().filter(|m| !m.is_empty()) else {
         return false;
     };
-    if t.dxgi_format == 77 {
-        // Fast BC3 alpha block scan: each 16-byte block starts with 2 alpha endpoints (a0, a1).
-        return mip.chunks_exact(16).any(|blk| blk[0] < 255 || blk[1] < 255);
+    if matches!(t.dxgi_format, 77 | 78) {
+        return mip.chunks_exact(16).any(|blk| !super::livery::opaque_bc3(blk));
     }
     rageconv::textures::decode::decode_rgba(mip, t.width as usize, t.height as usize, t.dxgi_format)
         .map(|d| d.data.chunks_exact(4).any(|p| p[3] < 255))
         .unwrap_or(false)
 }
 
-fn livery_alpha_map(source: &Path) -> HashMap<String, bool> {
+fn livery_formats(source: &Path) -> HashMap<String, (bool, bool)> {
     let mut map = HashMap::new();
     let Ok(rd) = fs::read_dir(source) else {
         return map;
@@ -499,7 +500,7 @@ fn livery_alpha_map(source: &Path) -> HashMap<String, bool> {
             };
             let low = name.to_ascii_lowercase();
             if parse_sign_name(&low).is_some() {
-                map.entry(low).or_insert_with(|| texture_has_alpha(tex));
+                map.entry(low).or_insert_with(|| (texture_has_alpha(tex), super::livery::supported(tex)));
             }
         }
     }
@@ -562,25 +563,27 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
                 label: item.label.clone(),
                 linked_models: item.linked_models.clone(),
                 has_alpha: None,
+                selectable_wrap: None,
             });
         }
     }
 
     let liveries = livery_textures(source)?;
     if !liveries.is_empty() {
-        let alpha_map = livery_alpha_map(source);
+        let formats = livery_formats(source);
         let idx = categories.len();
         index_by_type.insert("WORKSHOP_LIVERY".into(), idx);
         let options = liveries
             .into_iter()
             .map(|name| {
-                let has_alpha = alpha_map.get(&name.to_ascii_lowercase()).copied();
+                let format = formats.get(&name.to_ascii_lowercase());
                 OptionSummary {
                     key: name.clone(),
                     model_name: name.clone(),
                     label: name,
                     linked_models: vec![],
-                    has_alpha,
+                    has_alpha: format.map(|v| v.0),
+                    selectable_wrap: format.filter(|v| v.1).map(|_| true),
                 }
             })
             .collect();
@@ -602,6 +605,7 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
                 label: name,
                 linked_models: vec![],
                 has_alpha: None,
+                selectable_wrap: None,
             })
             .collect();
         categories.push(CategorySummary {
@@ -614,7 +618,7 @@ pub(super) fn catalog_json(source: &Path) -> Result<serde_json::Value> {
     selected.retain(|mod_type, key| {
         (mod_type == "WORKSHOP_LIVERY_MODE"
             && index_by_type.contains_key("WORKSHOP_LIVERY")
-            && matches!(key.as_str(), "fixed" | "paintable"))
+            && matches!(key.as_str(), "fixed" | "paintable" | "selectable"))
             || (mod_type == "WORKSHOP_LIVERY_BG"
                 && index_by_type.contains_key("WORKSHOP_LIVERY")
                 && resolve_livery_bg(&BTreeMap::from([(mod_type.clone(), key.clone())])).is_some())

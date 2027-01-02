@@ -1295,6 +1295,9 @@ const LAMP_SPECULAR: (&str, i64, &str) = ("C519947BDA597C29", 0xF16081FC, "nativ
 pub const SECOND_DIFFUSE: u32 = 0x0DF47048;
 pub const SECOND_NORMAL: u32 = 0xCC226BC0;
 
+/// Paired base colour textures in the exterior panel template (slots 0 and 8).
+pub(crate) const PANEL_COLOUR: [u32; 2] = [0x346394ea, 0x7d4f12e2];
+
 /// `rageconv.textures.decode.decode_rgba(data, width, height, dxgi)` -> RGBA8 (h*w*4). An `Err` stands for
 /// NotImplementedError / RuntimeError, which the callers catch.
 pub type DecodeRgba<'a> = &'a dyn Fn(&[u8], i64, i64, i64) -> Result<Vec<u8>, String>;

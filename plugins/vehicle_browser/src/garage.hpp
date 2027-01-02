@@ -73,6 +73,10 @@ public:
     Section section() const { return section_; }
     bool showMake() const { return showMake_; }
     SpawnEffect spawnEffect() const { return effect_; }
+    uint32_t livery(const std::string& id) const {
+        const auto it = catalog_.liveries.find(id);
+        return it == catalog_.liveries.end() ? 0 : it->second;
+    }
     bool soundEnabled() const { return sound_; }
     bool inGrid() const { return grid_; }
     bool inDetail() const { return detail_; }

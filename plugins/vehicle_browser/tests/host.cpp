@@ -60,9 +60,16 @@ struct Host {
     uint64_t playerGeneration = 7;
     std::string log;
     int sets{}, destroyedSets{}, warps{}, vehicles = 1;
+    int unlocks{}, keys{}, neverUnlocks{}, hotwires{}, owned{}, notStolen{}, ignitions{};
+    bool stolen{};
     bool occupied{}, seated{}, lookupFailed{}, road{}, wet{};
     int grounded{}, hiddenCars{}, restoredCars{};
     bool highDetail=true;
+    uint32_t livery{};
+    uint32_t selectedWrap{};
+    int liveryRequests{}, wrapsAdded{};
+    uint32_t tracker{0x8bc8be8d};
+    int trackerRemovals{};
     bool visible=true;
     int alpha=255;
     float sparkle{};
@@ -161,6 +168,28 @@ struct Host {
         } else if (native == VEHICLE::REQUEST_VEHICLE_HIGH_DETAIL_MODEL || native == VEHICLE::IS_VEHICLE_HIGH_DETAIL) {
             valid &= call.arg_count==2 && call.args[0]==42 && call.args[1]==102;
             call.returns[0]=highDetail;
+        } else if (native == VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102;
+            const bool tracking = call.args[2] == vise::game::joaat32("tracker");
+            valid &= tracking || call.args[2] == vise::game::joaat32("livery");
+            call.returns[0] = tracking ? tracker : livery;
+        } else if (native == VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102;
+            const auto item = uint32_t(call.args[2]);
+            valid &= item == tracker || item == 0x8bc8be8d || item == 0x3a402c7e ||
+                     item == 0xbcd8a25f || item == 0x2147f71c || item == 0x6cfddd3e || item == 0x8c570222;
+            if (tracker && item == tracker) { tracker = 0; ++trackerRemovals; }
+        } else if (native == VEHICLE::_GET_VEHICLE_MOD_ITEM_SLOT) {
+            valid &= call.arg_count == 1 && call.args[0] != 0;
+            call.returns[0] = call.args[0] == selectedWrap ? vise::game::joaat32("livery") : 0;
+        } else if (native == VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE) {
+            valid &= call.arg_count == 4 && call.args[0] == 42 && call.args[1] == 102
+                && selectedWrap && call.args[2] == selectedWrap && !call.args[3];
+            ++wrapsAdded;
+            livery = selectedWrap;
+        } else if (native == VEHICLE::_PRELOAD_MOD_ITEM_ASSET) {
+            valid &= call.arg_count == 1 && call.args[0] != 0 && call.args[0] == livery;
+            ++liveryRequests;
         } else if (native == ENTITY::SET_ENTITY_VISIBLE) {
             valid &= call.arg_count==3 && call.args[0]==42 && call.args[1]==102;
             visible=call.args[2]!=0;
@@ -218,7 +247,33 @@ struct Host {
             call.return_count = 2;
             call.returns[0] = seated ? 1 : occupied ? 9 : 0;
             call.returns[1] = seated ? playerGeneration : 0;
+        } else if (native == VEHICLE::SET_VEHICLE_ENGINE_ON) {
+            valid &= seated && call.arg_count == 5 && call.args[0] == 42 && call.args[1] == 102;
+            valid &= call.args[2] && call.args[3] && !call.args[4];
+            ++ignitions;
+            stolen = true;
+        } else if (native == VEHICLE::IS_VEHICLE_STOLEN) {
+            call.returns[0] = stolen;
+        } else if (native == VEHICLE::SET_VEHICLE_DOORS_LOCKED ||
+                   native == VEHICLE::_SET_VEHICLE_NEEDS_KEYS ||
+                   native == VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS ||
+                   native == VEHICLE::SET_VEHICLE_NEEDS_TO_BE_HOTWIRED ||
+                   native == VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER ||
+                   native == VEHICLE::SET_VEHICLE_IS_STOLEN) {
+            valid &= call.arg_count == 3 && call.args[0] == 42 && call.args[1] == 102;
+            valid &= call.args[2] == uint64_t(native == VEHICLE::SET_VEHICLE_DOORS_LOCKED ||
+                                               native == VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER);
+            if (native == VEHICLE::SET_VEHICLE_DOORS_LOCKED) ++unlocks;
+            if (native == VEHICLE::_SET_VEHICLE_NEEDS_KEYS) ++keys;
+            if (native == VEHICLE::_SET_VEHICLE_NEVER_UNLOCKS) ++neverUnlocks;
+            if (native == VEHICLE::SET_VEHICLE_NEEDS_TO_BE_HOTWIRED) ++hotwires;
+            if (native == VEHICLE::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER) ++owned;
+            if (native == VEHICLE::SET_VEHICLE_IS_STOLEN) {
+                ++notStolen;
+                stolen = false;
+            }
         } else if (native == TASK::TASK_WARP_PED_INTO_VEHICLE) {
+            valid &= hotwires > 0 && owned <= notStolen && hotwires == keys;
             valid &= call.arg_count == 5 && call.args[0] == 1 && call.args[1] == playerGeneration
                 && call.args[2] == 42 && call.args[3] == 102 && int32_t(call.args[4]) == -1;
             ++warps;
@@ -441,6 +496,8 @@ void checkTransporter() {
     Host host;
     host.road=true;
     host.highDetail=false;
+    host.selectedWrap = 0xe8ee747e;
+    host.livery = 0x1111; // donor default
     host.draw.draw_line=[](void*,float,float,float,float,float,float,float,float,float){};
     workshop::Spawn spawn;
     auto advance=[&](double dt) {
@@ -451,7 +508,7 @@ void checkTransporter() {
         spawn.draw(host.draw);
         CHECK(host.valid);
     };
-    CHECK(spawn.request("focusrs_gta5",false,workshop::SpawnEffect::Transporter));
+    CHECK(spawn.request("focusrs_gta5",false,workshop::SpawnEffect::Transporter,host.selectedWrap));
     advance(.01);
     advance(.01);
     const auto shimmer=spawn.takeSound();
@@ -461,10 +518,16 @@ void checkTransporter() {
     CHECK(host.creates==0 && !spawn.takeSound());
     advance(.06);
     CHECK(spawn.submitted() && host.creates==1);
+    CHECK(!host.liveryRequests && !host.wrapsAdded);
     host.vehicles=3;
     advance(.1);
     CHECK(!host.visible && host.alpha==0 && host.rectangles>0);
+    CHECK(host.wrapsAdded==1 && host.livery==host.selectedWrap && !host.warps);
+    CHECK(!host.tracker && host.trackerRemovals==1);
+    host.tracker=0x2147f71c; // installed by the streamed kit
+    host.livery=0; // the high detail body lost the initial selection
     advance(.6);
+    CHECK(!host.tracker && host.trackerRemovals==2);
     CHECK(!host.visible && host.alpha==0 && host.rectangles>0);
     const auto sparkle=host.sparkle;
     advance(.1);
@@ -475,6 +538,8 @@ void checkTransporter() {
     CHECK(!host.visible && host.alpha==0);
     advance(.2);
     CHECK(host.visible && host.alpha==0);
+    CHECK(host.wrapsAdded==2 && host.livery==host.selectedWrap && host.liveryRequests==1);
+    host.livery=0x2222; // later customization is not overwritten
     advance(.45);
     CHECK(host.alpha>0 && host.alpha<128 && host.rectangles>0);
     auto partial=host.alpha;
@@ -482,6 +547,7 @@ void checkTransporter() {
     CHECK(host.alpha>partial && host.alpha<255);
     advance(.05);
     CHECK(host.restoredCars==1 && host.alpha==255 && host.rectangles>0);
+    CHECK(host.livery==0x2222 && host.wrapsAdded==2 && host.warps==0);
     advance(.7);
     CHECK(host.rectangles==0 && !spawn.takeSound());
     advance(1);
@@ -866,30 +932,38 @@ int wmain(int argc, wchar_t** argv) try {
     host.until([]{ return selector().handle; });
     selectVehicle(5);
     CHECK(row("Position").info_text == "6 / 66" && row("Preview unavailable").handle);
-    CHECK(!host.sets && !host.warps && !row("Spawn inside").toggle_state);
+    // Even instant outside spawns now take a pre-create handle snapshot.
+    const auto beforeEntry = host.sets;
+    CHECK(beforeEntry > 0 && beforeEntry == host.destroyedSets && !host.warps && !row("Spawn inside").toggle_state);
     CHECK(registry.invoke_toggle(row("Spawn inside").handle, true));
     action("Refresh vehicles");
     host.until([]{ return selector().handle; });
-    CHECK(row("Spawn inside").toggle_state && !host.sets);
+    CHECK(row("Spawn inside").toggle_state && host.sets == beforeEntry);
     const auto released = host.releases;
     host.result = 1;
     selectVehicle(5);
     CHECK(registry.invoke_toggle(row("Spawn inside").handle, false));
     host.frame();
     host.frame();
-    CHECK(host.sets == 1 && !host.warps);
+    CHECK(host.sets == beforeEntry + 1 && !host.warps);
     host.vehicles = 2; // existing vehicle plus unrelated new vehicle
     host.frame(.2);
-    CHECK(!host.warps);
+    CHECK(!host.warps && !host.hotwires && !host.owned);
     host.vehicles = 3;
     host.frame(.2);
     host.frame(.2);
     CHECK(host.warps == 1 && row("Spawn").info_text.starts_with("Entering "));
+    CHECK(host.owned == 1 && host.notStolen == 1 && host.hotwires == 1);
+    CHECK(host.unlocks == 1 && host.keys == 1 && host.neverUnlocks == 1);
+    CHECK(!host.tracker && host.trackerRemovals == 1);
     host.seated = true;
     host.frame(.2);
     CHECK(row("Spawn").info_text == "Entered fixture_105");
     host.frame(3.1);
     CHECK(host.sets == host.destroyedSets && host.releases == released + 1);
+    host.frame(1.2);
+    CHECK(host.hotwires == 3 && host.keys == 3 && host.owned == 1);
+    CHECK(host.ignitions == 1 && !host.stolen && host.notStolen == 2);
     host.seated = false;
     CHECK(registry.invoke_toggle(row("Spawn inside").handle, true));
     auto beginSpawn = [&](int index) {
@@ -923,6 +997,7 @@ int wmain(int argc, wchar_t** argv) try {
     beginSpawn(10);
     CHECK(row("Spawn").info_text.starts_with("Vehicle lookup unavailable"));
     CHECK(host.warps == 1 && host.sets == host.destroyedSets && host.releases == released + 6);
+    CHECK(host.owned == 1 && host.hotwires == 3);
     CHECK(host.grounded==0);
     host.lookupFailed=false;
     host.road=true;
@@ -949,8 +1024,10 @@ int wmain(int argc, wchar_t** argv) try {
     host.frame(.2);
     host.frame(.2);
     CHECK(host.grounded==2 && host.warps==2 && host.valid);
+    CHECK(host.liveryRequests == 0);
     host.frame(3.1);
     host.highDetail=false;
+    host.livery = 0x4ae8bda5;
     host.wetFront=false;
     beginSpawn(14);
     host.frame(.1);
@@ -959,7 +1036,10 @@ int wmain(int argc, wchar_t** argv) try {
     host.highDetail=true;
     host.frame(.2);
     CHECK(!host.visible && host.restoredCars==0);
+    CHECK(host.liveryRequests == 0);
     host.frame(.65);
+    CHECK(host.valid && host.liveryRequests == 1);
+    host.livery = 0;
     CHECK(host.visible && host.restoredCars==1);
     host.frame(3.1);
     host.highDetail=false;

@@ -1029,6 +1029,7 @@ mod tests {
         let mats = [Material {
             tire: false,
             glass: false,
+            mirror: false,
             inner: false,
             paint: false,
             gloss: 0.,
@@ -1036,6 +1037,7 @@ mod tests {
             color: [220., 40., 40.],
             uses_livery_uv: false,
             body_atlas: false,
+            trim_metal: None,
             pearl: None,
             lit: false,
         }];

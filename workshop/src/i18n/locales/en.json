@@ -774,7 +774,10 @@
       "help": "Choose whether the selected livery keeps fixed colors or tints with car paint",
       "auto": "Auto",
       "fixed": "Non-paintable (Fixed)",
-      "paintable": "Paintable"
+      "paintable": "Paintable",
+      "selectable": "Native wrap (experimental)",
+      "autoWrapHelp": "Workshop applies a native wrap at spawn when the body and VISE support it. Otherwise Auto keeps the original conversion. Choose Fixed to keep the artwork on the body.",
+      "selectableHelp": "Workshop applies this wrap at spawn. Requires compatible body panels, VISE Textures with access to the game files, and Luau. Choose Fixed for the original conversion."
     },
     "liveryBg": {
       "title": "Transparent Base Color"

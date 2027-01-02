@@ -175,7 +175,7 @@ struct Browser {
         // VISE Select re-emits the current integer. A choice row would advance
         // instead. Extra stops on both ends distinguish wrapping from Select.
         if (value == int(index - first) + 1) {
-            if (currentPage() == Page::Workshop) spawn.request(models[index], spawnInside);
+            if (currentPage() == Page::Workshop) requestSpawn(models[index], spawnInside);
             return;
         }
         if (value == 0 || value == count + 1) {
@@ -459,7 +459,7 @@ struct Browser {
                     // The previous spawn may still be finishing its effect.
                     // Never close a new pause menu while waiting for that slot.
                     if (!pending.empty()) resume.resumed=true;
-                    if (!pending.empty() && spawn.request(pending,pendingInside,garage.spawnEffect())) {
+                    if (!pending.empty() && requestSpawn(pending,pendingInside,garage.spawnEffect())) {
                         pending.clear();
                         resume={};
                         vise::Host(host).log(VISE_LOG_INFO,"[workshop-browser] Resumed, requesting vehicle");
@@ -508,6 +508,10 @@ struct Browser {
             if (submenu && !rows()) detach();
         }
         if (!submenu) attach();
+    }
+
+    bool requestSpawn(const std::string& id, bool insideCar, SpawnEffect effect=SpawnEffect::Instant) {
+        return spawn.request(id, insideCar, effect, garage.livery(id));
     }
 
     // During a native pause the game can suspend all script ticks. The HUD
@@ -610,7 +614,7 @@ struct Browser {
                             VISE_TEXT_WEIGHT_SEMIBOLD,1,1,1,1,VISE_TEXT_ALIGN_CENTER);
         }
         const auto current = submenu && !scanning && !models.empty() ? currentPage() : Page::Other;
-        if (shortcut.poll(current == Page::Workshop)) spawn.request(models[index], spawnInside);
+        if (shortcut.poll(current == Page::Workshop)) requestSpawn(models[index], spawnInside);
         if (current == Page::Other) hidden = false;
         if (current != Page::Workshop || !Panel::supported(*d)) {
             panel.release(*d);

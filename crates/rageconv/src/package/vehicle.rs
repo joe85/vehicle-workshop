@@ -558,6 +558,7 @@ pub fn build(
     wheel_choice: wheels::Wheels,
     paint: PaintChoice,
     customized: bool,
+    auto_wrap: bool,
     light_overrides: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
     material_overrides: Option<&rageconv::convert::material_overrides::MaterialOverridesFile>,
 ) -> Result<PathBuf> {
@@ -579,6 +580,21 @@ pub fn build(
     let tune = &settings.values;
     let d = &layouts[&t];
     let car = settings.donor.is_some() || d.group.starts_with("cars_");
+    let police = if car || d.group == "trucks" {
+        let xml = vehicle_xml(source);
+        let xml = rageconv::gta5::MetaXml::new(&xml);
+        let doc = xml.parse()?;
+        let law = has_flag(model_row(&doc, base), "FLAG_LAW_ENFORCEMENT");
+        let body = bodies.fragment(primary_body(source, base))?;
+        let els = police::els(source, base);
+        let bones = &body.drawable.skeleton.as_ref().ok_or("Missing vehicle rig")?.bones;
+        if police::detect(base, law || els.is_some(), bones.iter().map(|b| b.name.as_str())) {
+            options.emergency = rageconv::convert::emergency::Layout::measure(&body.drawable, els.as_deref());
+        }
+        options.emergency.joints().next().is_some()
+    } else {
+        false
+    };
     let time_machine = name == time_machine::MODEL && source.join(time_machine::PACK).try_exists()?;
     let kind = handling_kind(car, hydraulics, time_machine);
     if settings.donor.is_some() && !handling::ai_path(vi, &t).is_file() {
@@ -613,6 +629,46 @@ pub fn build(
         }
     }
     options.livery = mods::resolve_livery(source, selected_mods)?;
+    // Verify the artwork and private layout before removing embedded colour
+    // from any panel. An incompatible Auto choice keeps the original material.
+    let mode = selected_mods.get("WORKSHOP_LIVERY_MODE").map(String::as_str);
+    let selectable = mode == Some("selectable");
+    let mut prepared_wrap = None;
+    if car && (auto_wrap || matches!(mode, Some("native" | "selectable"))) {
+        let measure = |model: &str| {
+            let dir = vi.join("native").join(&layouts.get(model)?.group);
+            fs::read(dir.join(format!("{model}.zft")))
+                .or_else(|_| fs::read(dir.join(format!("hash_{:016x}.zft", h(model)))))
+                .ok()
+                .and_then(|data| rageconv::gta6::from_v::NativeLivery::from_reference(&data))
+        };
+        if auto_wrap || selectable {
+            let prepare = || -> Result<_> {
+                let sign = options.livery.as_deref().filter(|s| !s.is_empty()).ok_or("Choose a source livery first")?;
+                let panels = measure(&t).or_else(|| measure(livery::REFERENCE))
+                    .ok_or("Missing native wrap panel reference")?;
+                let cpu = identity(vi, d, &t, name)?;
+                let wrap = livery::prepare(cpu, d, name, sign, &textures, || {
+                    let template = layouts.get(livery::REFERENCE).ok_or("Missing full-colour wrap reference")?;
+                    Doc::new(fs::read(vi.join(&template.identity))?, template.root, template.used)
+                })?;
+                Ok((panels.source_artwork(), wrap))
+            };
+            match prepare() {
+                Ok((panels, wrap)) => {
+                    options.native_livery = Some(panels);
+                    prepared_wrap = Some(wrap);
+                }
+                Err(e) if auto_wrap => println!("workshop:Keeping embedded livery ({e})"),
+                Err(e) => return Err(e),
+            }
+        } else {
+            options.native_livery = measure(&t);
+            if options.native_livery.is_none() {
+                eprintln!("No compatible native livery layout for {t}, keeping the source finish");
+            }
+        }
+    }
     options.livery_paintable = mods::resolve_livery_paintable(selected_mods);
     options.livery_bg = mods::resolve_livery_bg(selected_mods);
     options.hidden_extras = mods::resolve_hidden_extras(selected_mods);
@@ -688,7 +744,7 @@ pub fn build(
     );
     let mut sockets = vec![];
     let mut rig = None;
-    let mut lamps = lights::Lamps::default();
+    let mut lamps = lights::Lamps { police, ..Default::default() };
     let mut axles = None;
     let mut right_hand_drive = false;
     let mut audit = json!({});
@@ -706,6 +762,11 @@ pub fn build(
         // The game addresses the joints of every body by number and crashes when a number does not exist.
         let mut body = level.cpu;
         let (own, table) = joints(&body)?;
+        for joint in options.emergency.joints() {
+            if !own.iter().any(|j| j.0 == joint) {
+                return Err(format!("{stem}: missing emergency joint {joint}").into());
+            }
+        }
         // Never bind a controller to a missing or authored nonstandard mover.
         for (pane, track) in rageconv::gta6::window_tracks::PANES.iter().zip(&mut windows.0) {
             let mover = format!("{pane}_mover");
@@ -794,6 +855,11 @@ pub fn build(
         if s == high {
             right_hand_drive = report["right_hand_drive"] == true;
             lamps.positions = lights::resolve(serde_json::from_value(report["lamp_positions"].clone())?);
+            for joint in options.emergency.joints() {
+                if !lamps.positions.contains_key(joint) {
+                    return Err(format!("{stem}: missing emergency position {joint}").into());
+                }
+            }
             if options.cabin_light.is_none() {
                 lamps.positions.remove("interiorlight");
             }
@@ -845,7 +911,18 @@ pub fn build(
             serde_json::to_vec(&sockets[0])?,
         )?
     }
-    let cpu = identity(vi, d, &t, name)?;
+    let (cpu, wrap) = if let Some(wrap) = prepared_wrap.filter(|_| {
+        audit.as_object().into_iter().flat_map(|m| m.values())
+            .filter_map(|level| level["materials"].as_array()).flatten()
+            .any(|row| row["source_material"]["rule"] == rageconv::gta6::from_v::NativeLivery::SOURCE_RULE)
+    }) {
+        println!("workshop:Using native paint and selectable livery");
+        wrap.write(&folder)?
+    } else if selectable {
+        return Err("No compatible body panels for a native wrap. Choose Fixed for the original conversion.".into());
+    } else {
+        (identity(vi, d, &t, name)?, String::new())
+    };
     write(format!("{name}_vehicleinfostr.zmt"), loose(3, cpu, &[]))?;
     let mut handling = "none";
     // Plane donors span both flyers and military. Keep the selected airframe
@@ -862,6 +939,10 @@ pub fn build(
     fs::write(folder.join("rvr-delta.txt"), &delta)?;
     let mut ini=format!("[package]\nformat = 1\nname = {name}\nmodel_hash64 = {:016x}\ntitle_build = 1.0.2.1\ntemplate = {t}\nclass = {}\nhandling = {handling}\nconverter = rageconv\n",h(name),d.group);
     ini += &format!("workshop_version = {}\n", install::workshop_version()?);
+    ini += &wrap;
+    if police {
+        ini.push_str("police = true\n");
+    }
     if body_lods != LodMap::DISTINCT {
         ini += &format!("body_lods = {}\n", serde_json::to_string(&body_lods)?);
     }

@@ -2,6 +2,7 @@
 pub mod bodies;
 pub mod chunks;
 pub mod driver;
+pub mod emergency;
 pub mod entry;
 pub mod extras;
 pub mod geometry;

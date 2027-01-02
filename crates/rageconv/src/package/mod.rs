@@ -22,6 +22,8 @@ pub(crate) mod mods;
 mod native_audio;
 pub(crate) mod plate;
 mod lights;
+mod livery;
+mod police;
 mod clip;
 mod roof;
 mod vehicle;
