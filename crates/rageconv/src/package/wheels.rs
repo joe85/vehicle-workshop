@@ -190,15 +190,17 @@ pub(super) fn width_scale() -> f64 {
     pct / 100.0
 }
 
-/// The wheel sizes of the source car, with the widths times `width_scale`.
+/// The wheel sizes of the source vehicle (4 wheels for cars, 2 left-side wheels for motorbikes), with widths times `width_scale`.
 pub(super) fn dimensions(report: &Value, width_scale: f64) -> Option<Axles> {
     let wheels = report["wheels"].as_array()?;
-    if wheels.len() != 4 {
-        return None;
-    }
+    let sides: &[&str] = match wheels.len() {
+        4 => &["l", "r"],
+        2 => &["l"],
+        _ => return None,
+    };
     let axle = |suffix: &str| {
         let mut pair = Vec::new();
-        for side in ["l", "r"] {
+        for side in sides {
             let target = format!("wheel_{side}{suffix}");
             let w = wheels.iter().find(|w| {
                 w["bone"]
@@ -210,10 +212,11 @@ pub(super) fn dimensions(report: &Value, width_scale: f64) -> Option<Axles> {
             }
             pair.push([w["radius"].as_f64()?, w["width"].as_f64()? * width_scale]);
         }
-        if (0..2).any(|k| (pair[0][k] - pair[1][k]).abs() > 0.01) {
+        if pair.len() == 2 && (0..2).any(|k| (pair[0][k] - pair[1][k]).abs() > 0.01) {
             return None;
         }
-        Some([0, 1].map(|k| (pair[0][k] + pair[1][k]) * 0.5))
+        let n = pair.len() as f64;
+        Some([0, 1].map(|k| pair.iter().map(|p| p[k]).sum::<f64>() / n))
     };
     let axles = [axle("f")?, axle("r")?];
     valid_axles(axles).then_some(axles)
@@ -388,54 +391,61 @@ pub(super) fn fit_axles(
     axles: Axles,
     custom_rims: Option<[Rim; 2]>,
 ) -> Result<()> {
-    let (_, row) = d
+    let mut ratios = [1.; 2];
+    let row = d
         .rows(0x6b510a2, 56)
         .find(|(_, r)| q(r, 8) == h(name))
-        .ok_or("Missing wheel registry")?;
-    if u(row, 16) != 4 {
-        return Ok(());
-    }
-    let (bi, pos) = loc(q(row, 24));
-    let (t, b) = &mut d.blocks[bi];
-    if *t != 0xfa7cf588 || pos != 0 || b.len() != 112 {
-        return Err("Unexpected wheel layout".into());
-    }
-    if !["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
-        .iter()
-        .all(|k| b.chunks_exact(28).any(|r| u(r, 0) == j(k)))
-    {
-        return Ok(());
-    }
-    let mut ratios = [1.; 2];
-    for r in b.chunks_exact_mut(28) {
-        let f = |o| f32::from_bits(u(r, o)) as f64;
-        let (w, rad) = (f(4), f(8));
-        if !(w > 0. && rad > 0.) {
-            return Err("Invalid donor wheel dimensions".into());
+        .map(|(_, r)| (u(r, 16), q(r, 24)));
+    if let Some((count, ptr)) = row {
+        let expected: &[&str] = match count {
+            4 => &["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"],
+            2 => &["wheel_lf", "wheel_lr"],
+            _ => return Ok(()),
+        };
+        let (bi, pos) = loc(ptr);
+        let (t, b) = &mut d.blocks[bi];
+        if *t != 0xfa7cf588 || pos != 0 || b.len() != count as usize * 28 {
+            return Err("Unexpected wheel layout".into());
         }
-        let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
-        let [outer, width] = axles[axle];
-        ratios[axle] = outer / rad;
-        let rim = custom_rims.map_or_else(
-            || Rim {
-                radius: f(16) * ratios[axle],
-                width: width * f(12) / w,
-            },
-            |rims| rims[axle],
-        );
-        for (k, v) in [
-            width,
-            outer,
-            rim.width,
-            rim.radius,
-            f(20) * width / w,
-            f(24) * outer / rad,
-        ]
-        .into_iter()
-        .enumerate()
+        if !expected
+            .iter()
+            .all(|k| b.chunks_exact(28).any(|r| u(r, 0) == j(k)))
         {
-            put(r, 4 + 4 * k, (v as f32).to_bits())
+            return Ok(());
         }
+        for r in b.chunks_exact_mut(28) {
+            let f = |o| f32::from_bits(u(r, o)) as f64;
+            let (w, rad) = (f(4), f(8));
+            if !(w > 0. && rad > 0.) {
+                return Err("Invalid donor wheel dimensions".into());
+            }
+            let axle = usize::from([j("wheel_lr"), j("wheel_rr")].contains(&u(r, 0)));
+            let [outer, width] = axles[axle];
+            ratios[axle] = outer / rad;
+            let rim = custom_rims.map_or_else(
+                || Rim {
+                    radius: f(16) * ratios[axle],
+                    width: width * f(12) / w,
+                },
+                |rims| rims[axle],
+            );
+            for (k, v) in [
+                width,
+                outer,
+                rim.width,
+                rim.radius,
+                f(20) * width / w,
+                f(24) * outer / rad,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                put(r, 4 + 4 * k, (v as f32).to_bits())
+            }
+        }
+    } else if custom_rims.is_none() {
+        // Motorbikes have no 0x6b510a2 axle table; only custom rims (which size wheelScale directly) can bypass it.
+        return Err("Missing wheel registry".into());
     }
     // Only the shared vehicleinfo has the model with wheelScale fields.
     let Some((i, r)) = d.model(name) else {
@@ -897,4 +907,24 @@ fn measured_wheels_complete_only_partial_profiles() {
     }
     assert!(!complete_pair(&mut vec![], [0, 0], [7, 8], true).unwrap());
     assert!(complete_pair(&mut vec![], [2, 1], [7, 8], true).is_err());
+}
+
+#[test]
+fn motorbike_axle_dimensions_work_for_two_wheels() -> Result<()> {
+    let rows = ["lf", "lr"].map(|c| {
+        json!({
+            "bone": format!("wheel_{c}"),
+            "radius": 0.239,
+            "width": if c == "lf" { 0.118 } else { 0.149 },
+            "source": DISC_SOURCE
+        })
+    });
+    let report = json!({"wheels": rows});
+    let axles = dimensions(&report, 1.0).unwrap();
+    assert_eq!(axles, [[0.239, 0.118], [0.239, 0.149]]);
+    assert_eq!(
+        from_manifest(&format!("wheel_axles = {}", json!(axles)))?,
+        Some(axles)
+    );
+    Ok(())
 }

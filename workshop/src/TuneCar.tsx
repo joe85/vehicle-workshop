@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
-import { ChevronRight, LoaderCircle, RotateCcw, SlidersHorizontal, Palette, AudioLines, RectangleEllipsis, IdCard, Wrench, PaintBucket } from "lucide-react"
+import { ChevronRight, LoaderCircle, RotateCcw, SlidersHorizontal, Palette, AudioLines, RectangleEllipsis, IdCard, Wrench, PaintBucket, Lightbulb } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Performance } from "./Performance"
 import { stockGears, type Transmission } from "./simulation"
@@ -8,6 +8,7 @@ import { TransmissionEditor, savedRatios, transmissionEdits } from "./Transmissi
 import {useIdentifier, type Identifier} from "./CarIdentifier"
 import {useMods, type ModSelection, type WheelChoice} from "./CarMods"
 import {usePaint, type Paint} from "./CarPaint"
+import {CarLights, useLights, type LightsConfig} from "./CarLights"
 import {usePlateEditor} from "./Customize"
 import {renderPlate,original as defaultLayout,type PlateChange} from "./plate"
 import {EngineAudio} from "./EngineAudio"
@@ -21,7 +22,7 @@ type Profile = DonorSetup & {
   donor:string; recommended:string; donorOverride:string|null; donors:Record<string,DonorSetup>
   handling:string|null; skipped:string[]; overrides:Tune
 }
-export type Changes={tune?:Tune,donor?:string|null,plate?:PlateChange,restorePlates?:true,identifier?:Identifier,mods?:ModSelection,wheels?:WheelChoice,paint?:Paint}
+export type Changes={tune?:Tune,donor?:string|null,plate?:PlateChange,restorePlates?:true,identifier?:Identifier,mods?:ModSelection,wheels?:WheelChoice,paint?:Paint,lights?:LightsConfig}
 type Props = {name:string; visible:boolean; installed:boolean; handlingSupported?:boolean; busy:boolean; stage:string; opponents:{name:string;title:string}[]; queued?:Changes; apply:(changes:Changes)=>void}
 
 const groups = ["Powertrain","Transmission","Grip","Brakes","Body"] as const
@@ -76,7 +77,7 @@ function original(p:Profile):Tune{
 export function TuneCar({name,visible,opponents,installed,handlingSupported=true,busy,stage,queued,apply}:Props){
   const [handlingUnavailable,setHandlingUnavailable]=useState(false)
   const canTuneHandling=handlingSupported&&!handlingUnavailable
-  const [section,setSection]=useState<"handling"|"design"|"mods"|"audio">(handlingSupported?"handling":"design")
+  const [section,setSection]=useState<"handling"|"design"|"mods"|"lights"|"audio">(handlingSupported?"handling":"design")
   const [part,setPart]=useState<"plate"|"id"|"paint">(handlingSupported?"plate":"paint")
   const identifier=useIdentifier(name,busy,queued?.identifier)
   const [review,setReview]=useState(!!queued)
@@ -86,6 +87,7 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
     else if(!canTuneHandling)setSection(prev=>prev==="handling"?"design":prev)
   },[canTuneHandling,mods.available])
   const paint=usePaint(name,busy,queued?.paint)
+  const lights=useLights(name,busy,visible&&section==="lights"&&!review,queued?.lights,mods.change??queued?.mods)
   const plate=usePlateEditor(name,busy,queued?.restorePlates?null:queued?.plate)
   const [texture,setTexture]=useState<PlateChange>()
   const [renderError,setRenderError]=useState("")
@@ -166,7 +168,7 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
     if(saved&&!gearbox?.modified)setRatioDraft(savedRatios(saved.donors[next??saved.recommended].transmission,{}))
     setChoice(next)
   }
-  const count=handlingCount+Number(plate.dirty)+Number(identifier.dirty)+mods.changeCount+Number(paint.dirty)
+  const count=handlingCount+Number(plate.dirty)+Number(identifier.dirty)+mods.changeCount+Number(paint.dirty)+Number(lights.dirty)
   function submit(){
     const changes:Changes={}
     if(handlingCount){
@@ -182,6 +184,7 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
     if(mods.change)changes.mods=mods.change
     if(mods.wheelChange)changes.wheels=mods.wheelChange
     if(paint.change)changes.paint=paint.change
+    if(lights.dirty)changes.lights=lights.value
     apply(changes)
   }
   const bad=fields.find(invalid)
@@ -207,9 +210,10 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
       {canTuneHandling&&<button aria-pressed={section==="handling"} onClick={()=>setSection("handling")}><SlidersHorizontal size={18}/>{t("tune.handling")}{!!handlingCount&&<i/>}</button>}
       <button aria-pressed={design} onClick={()=>setSection("design")}><Palette size={18}/>{t("tune.design")}{(plate.dirty||identifier.dirty||paint.dirty)&&<i/>}</button>
       {mods.available&&<button aria-pressed={modding} onClick={()=>setSection("mods")}><Wrench size={18}/>{t("mods.title")}{mods.dirty&&<i/>}</button>}
+      <button aria-pressed={section==="lights"} onClick={()=>setSection("lights")}><Lightbulb size={18}/>{t("tune.lights.tab")}{lights.dirty&&<i/>}</button>
       <button aria-pressed={section==="audio"} onClick={()=>setSection("audio")}><AudioLines size={18}/>{t("audio.tab")}</button>
     </div>}
-    {section==="audio"&&!review?(visible&&<EngineAudio key={name} name={name}/>):design&&!review?<div className="labView customize">
+    {section==="audio"&&!review?(visible&&<EngineAudio key={name} name={name}/>):section==="lights"&&!review?<CarLights lights={lights} busy={busy}/>:design&&!review?<div className="labView customize">
       <div className="tuneNav" role="group" aria-label={t("identifier.categories")}>
         <button aria-pressed={part==="plate"} onClick={()=>setPart("plate")}>
           <RectangleEllipsis size={18}/>{t("plate.title")}{plate.dirty&&<i/>}
@@ -256,6 +260,9 @@ export function TuneCar({name,visible,opponents,installed,handlingSupported=true
             </button>)}
             {paint.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setSection("design");setPart("paint")}}>
               {t("paint.title")}<span>{paint.summary}</span>
+            </button>}
+            {lights.dirty&&<button disabled={busy} onClick={()=>{setReview(false);setSection("lights")}}>
+              {t("tune.lights.tab")}<span>{t("tune.lights.overrideCount", { count: lights.overrides.length })}</span>
             </button>}
             {installed?<p className="saveRisk">{t("tune.installedRisk")}</p>:
               <p>{t("tune.uninstalledNote")}</p>}

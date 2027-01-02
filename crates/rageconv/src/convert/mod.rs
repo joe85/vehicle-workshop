@@ -15,6 +15,7 @@ pub mod lamp_glass;
 pub mod lamps;
 pub mod lens_colour;
 pub mod lenses;
+pub mod light_overrides;
 pub mod model_customizations;
 pub mod fixed_glass;
 pub mod mods;

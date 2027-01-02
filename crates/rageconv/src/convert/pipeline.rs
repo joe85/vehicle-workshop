@@ -440,6 +440,7 @@ pub struct ConvertArgs {
     pub livery_bg: Option<[u8; 3]>,
     pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<String>,
+    pub light_overrides: Option<crate::convert::light_overrides::LightOverridesFile>,
 }
 
 const USAGE: &str = "usage: rageconv convert [-h] -o OUT [--ytd YTD] --name NAME [--levels] \
@@ -707,6 +708,7 @@ pub struct ConvertOptions {
     pub livery_bg: Option<[u8; 3]>,
     pub hidden_extras: std::collections::BTreeSet<String>,
     pub shells: Vec<PathBuf>,
+    pub light_overrides: Option<crate::convert::light_overrides::LightOverridesFile>,
 }
 
 impl Default for ConvertOptions {
@@ -715,6 +717,7 @@ impl Default for ConvertOptions {
             driver_seat: None,
             rider: None,
             paint: Default::default(),
+            light_overrides: None,
             group_draw_buckets: false,
             recover_physics: false,
             door_hinges: false,
@@ -834,6 +837,12 @@ fn prepare_body(mut g5: Body, yft: &str, o: &ConvertOptions, report: &mut Conver
     }
     for (joint, n) in crate::convert::lamps::bind_lamps_to_joints(&mut g5.fragment, o.derived_bones == "native")? {
         report.add("info", "lights", format!("{n} lamp triangles moved to {joint}"));
+    }
+    if let Some(overrides) = &o.light_overrides {
+        let n = crate::convert::light_overrides::apply_overrides(&mut g5.fragment, overrides)?;
+        if n > 0 {
+            report.add("info", "lights", format!("Applied {n} custom light overrides"));
+        }
     }
     let parted = crate::convert::lamp_glass::part_lamps_from_glass(&mut g5.fragment);
     if parted > 0 {
@@ -1205,6 +1214,7 @@ fn convert_level<R: LevelOutput>(
             texs.push(tx);
         }
     }
+    crate::textures::embedded::append_shared_textures(&mut texs, o.name.as_deref(), Some(&mut report));
     crate::textures::embedded::resolve_mesh_colours(&g5.fragment.drawable.shaders, &mut texs, &mut report);
     // A8 has no RGB channels. Give the solid black placeholder explicit RGB
     // before it is used as diffuse colour. Leave masks with coverage intact.
@@ -1233,6 +1243,7 @@ fn convert_level<R: LevelOutput>(
     texs.extend(solids);
     crate::textures::material_colour::draw_plain_glass(shaders, &mut texs, name);
     crate::textures::material_colour::multiply_material_colours(shaders, &mut texs, name, &mut report);
+    crate::textures::material_colour::premultiply_emissive_alpha(shaders, &mut texs, name, &mut report);
     for (lamp, colour) in crate::convert::lens_colour::colour_lamps(&mut g5.fragment.drawable, &mut texs, name) {
         report.add("approximation", "lights", format!("{lamp}: colour {colour:?} of what lies behind the lens"));
     }
@@ -2039,6 +2050,7 @@ fn command_options(a: &ConvertArgs, window_movers: Vec<crate::gta6::window_colli
         livery_bg: a.livery_bg,
         hidden_extras: a.hidden_extras.clone(),
         shells: a.shells.iter().map(PathBuf::from).collect(),
+        light_overrides: a.light_overrides.clone(),
         ..Default::default()
     }
 }

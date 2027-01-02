@@ -280,10 +280,15 @@ fn axle_sizes(
 }
 /// The levels of detail of the front and of the rear wheel model.
 type Models = [Option<Vec<Split>>; 2];
-/// Reads the wheel models of a car. Most cars have a single one, at the front.
-fn models(f: &Fragment) -> Result<Models> {
+/// Reads the wheel models of a vehicle. Most cars have a single one, at the front; motorbikes have only left-side bones.
+fn models(f: &Fragment, bike: bool) -> Result<Models> {
     let bones = &f.drawable.skeleton.as_ref().ok_or("No wheel rig")?.bones;
-    if !["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
+    let required: &[&str] = if bike {
+        &LEFT_WHEELS
+    } else {
+        &["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"]
+    };
+    if !required
         .iter()
         .all(|k| bones.iter().any(|b| b.name.eq_ignore_ascii_case(k)))
     {
@@ -725,8 +730,9 @@ impl Assembly {
         name: &str,
         paths: &[PathBuf],
         bodies: &rageconv::convert::bodies::BodySources,
+        bike: bool,
     ) -> Option<Self> {
-        generate(vi, source, name, paths, bodies)
+        generate(vi, source, name, paths, bodies, bike)
             .inspect_err(|e| println!("workshop:Keeping native wheels ({e})"))
             .ok()
     }
@@ -865,6 +871,7 @@ fn generate(
     name: &str,
     paths: &[PathBuf],
     bodies: &rageconv::convert::bodies::BodySources,
+    bike: bool,
 ) -> Result<Assembly> {
     let base = name.strip_suffix("_gta5").unwrap();
     let path = source.join(format!("{base}.yft"));
@@ -872,7 +879,7 @@ fn generate(
     let f = bodies.fragment(if hi.is_file() { &hi } else { &path })?;
     let mut addon = AddonWheel::read(source, name)?;
     // The car's own wheels still give the size, but an add-on wheel does not need them to convert.
-    let own = |f: &Fragment| if addon.is_some() { Ok(models(f).unwrap_or_default()) } else { models(f) };
+    let own = |f: &Fragment| if addon.is_some() { Ok(models(f, bike).unwrap_or_default()) } else { models(f, bike) };
     let high = own(f)?;
     let low = if hi.is_file() && path.is_file() { bodies.fragment(path)? } else { f };
     let lower = (!std::ptr::eq(f, low)).then(|| own(low)).transpose()?;

@@ -98,6 +98,8 @@ struct Dashboard {
     previews: bool,
     root: PathBuf,
     library: PathBuf,
+    shared_textures: PathBuf,
+    shared_texture_files: usize,
     online: bool,
     cars: Vec<Vehicle>,
 }
@@ -284,6 +286,14 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
     }
     cars.sort_by_key(|v| (v.image.is_none(), std::cmp::Reverse(v.name.clone())));
     let runner = setup::runner(&dir);
+    let shared_textures = dir.join("shared_textures");
+    let shared_texture_files = fs::read_dir(&shared_textures)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_file() && e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("ytd")))
+                .count()
+        })
+        .unwrap_or(0);
     let (gameconfig, current_limit) = setup::capacity(&dir, &root);
     Ok(Dashboard {
         vehicle_limit: gameconfig.limit(),
@@ -303,6 +313,8 @@ fn scan(app: tauri::AppHandle, view: Option<String>) -> Result<Dashboard> {
         online: fs::read_dir(&root).is_ok() || setup::target(&dir).as_ref() == Some(&root),
         root,
         library,
+        shared_textures,
+        shared_texture_files,
         cars,
     })
 }
@@ -409,6 +421,26 @@ async fn car_paint(app: tauri::AppHandle, name: String) -> Result<serde_json::Va
 }
 
 #[tauri::command]
+async fn car_lights(app: tauri::AppHandle, name: String, mods: Option<serde_json::Value>) -> Result<serde_json::Value> {
+    let dir = data(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = name.strip_suffix("_gta5").ok_or("Expected an imported vehicle")?;
+        let source = converter::source(&dir.join("imports"), base)?;
+        let mut cmd = std::process::Command::new(converter::binary());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        cmd.current_dir(project()).args(["workshop", "lights-inspect"]).arg(source);
+        if let Some(mods) = mods {
+            cmd.arg("--mods").arg(serde_json::to_string(&mods).map_err(err)?);
+        }
+        command_json(cmd)
+    }).await.map_err(err)?
+}
+
+#[tauri::command]
 async fn car_features(app: tauri::AppHandle, name: String, root: PathBuf, wheel_width_pct: u32) -> Result<Vec<String>> {
     let dir = data(&app)?;
     if !safe(&name) || root != vehicles_root(&dir) {
@@ -471,6 +503,7 @@ async fn change_package(
     mods: Option<serde_json::Value>,
     wheels: Option<String>,
     paint: Option<String>,
+    lights: Option<serde_json::Value>,
     tune: Option<TuneSettings>,
     wheel_width_pct: Option<u32>,
     progress: tauri::ipc::Channel<String>,
@@ -552,6 +585,17 @@ async fn change_package(
             let mut file = tempfile::NamedTempFile::new().map_err(err)?;
             serde_json::to_writer(file.as_file_mut(), &plate).map_err(err)?;
             cmd.arg("--plate").arg(file.path());
+            Some(file)
+        } else {
+            None
+        };
+        let _lights_file = if let Some(lights) = lights {
+            if !matches!(action.as_str(), "prepare" | "rebuild") {
+                return Err("Unexpected lights overrides for this operation".into());
+            }
+            let mut file = tempfile::NamedTempFile::new().map_err(err)?;
+            serde_json::to_writer(file.as_file_mut(), &lights).map_err(err)?;
+            cmd.arg("--lights").arg(file.path());
             Some(file)
         } else {
             None
@@ -842,7 +886,11 @@ async fn render_preview(
         }
         use std::io::{Read, Seek};
         let mut errors = tempfile::tempfile().map_err(err)?;
-        cmd.current_dir(project()).env("RAGECONV_ROOT",project()).arg("gallery").arg(folder)
+        cmd.current_dir(project())
+            .env("RAGECONV_ROOT", project())
+            .env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
+            .arg("gallery")
+            .arg(folder)
             .env("RAGECONV_RENDERER", renderer)
             .env("RAGECONV_PREVIEW_STREAM", "1")
             .stdout(std::process::Stdio::piped())
@@ -892,6 +940,7 @@ async fn render_mod_previews(
         let workers = threads.unwrap_or(4).clamp(1, 16);
         cmd.current_dir(project())
             .env("RAGECONV_ROOT", project())
+            .env("RAGECONV_SHARED_TEXTURES", dir.join("shared_textures"))
             .env("RAGECONV_RENDER_THREADS", workers.to_string())
             .arg("gallery-mods")
             .arg(folder)
@@ -965,6 +1014,33 @@ async fn gallery_image(
 }
 
 #[tauri::command]
+fn open_shared_textures(app: tauri::AppHandle) -> Result<String> {
+    let folder = data(&app)?.join("shared_textures");
+    fs::create_dir_all(&folder).map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::{null, null_mut};
+        use windows_sys::{core::w, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
+        let wide: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                w!("open"),
+                wide.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err("Could not open shared textures folder".into());
+        }
+    }
+    Ok(folder.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn open_repository() -> Result<()> {
     #[cfg(windows)]
     {
@@ -1010,6 +1086,7 @@ fn main() {
             setup::install_vise,
             setup::check_vise_update,
             setup::install_plugin,
+            open_shared_textures,
             open_repository,
             updates::check_update,
             updates::install_update,
@@ -1027,6 +1104,7 @@ fn main() {
             car_identifier,
             car_mods,
             car_paint,
+            car_lights,
             engine_audio,
             engine_clip,
             car_plate,

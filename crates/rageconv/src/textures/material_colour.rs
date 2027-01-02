@@ -301,6 +301,92 @@ pub(crate) fn multiply_material_colours(
     }
 }
 
+/// Premultiply RGB by alpha on textures used by emissive shaders when transparent pixels carry bright RGB
+/// (e.g. `[255, 255, 255, 0]`). VI `standard_vehicle_emissive_layer` is opaque and would otherwise show white.
+pub(crate) fn premultiply_emissive_alpha(
+    shaders: &mut [Shader],
+    textures: &mut Vec<Texture>,
+    model: &str,
+    report: &mut ConversionReport,
+) {
+    let is_emissive = |name: Option<&str>| {
+        matches!(
+            name,
+            Some(
+                "vehicle_lightsemissive"
+                    | "vehicle_lightsemissive_siren"
+                    | "vehicle_dash_emissive"
+                    | "vehicle_dash_emissive_opaque"
+                    | "vehicle_emissive_opaque"
+                    | "vehicle_emissive_alpha"
+            )
+        )
+    };
+    let mut built: HashMap<String, String> = HashMap::new();
+    for shader in shaders.iter_mut() {
+        if !is_emissive(shader.name.as_deref()) {
+            continue;
+        }
+        let Some((reference, name)) = picture(shader) else {
+            continue;
+        };
+        let low = name.to_lowercase();
+        if let Some(copy) = built.get(&low) {
+            rename(reference, copy);
+            continue;
+        }
+        let Some(tex) = textures.iter().find(|t| is_named(t, &name)) else {
+            continue;
+        };
+        let Some(mip0) = tex.mips.first() else { continue };
+        let Ok(dec0) = decode_rgba(mip0, tex.width as usize, tex.height as usize, tex.dxgi_format) else {
+            continue;
+        };
+        let needs_premul = dec0
+            .data
+            .chunks_exact(4)
+            .any(|px| px[3] < 128 && px[0].max(px[1]).max(px[2]) >= 16);
+        if !needs_premul {
+            continue;
+        }
+        let copy_id = copy_name(&name, "opaque");
+        if !textures.iter().any(|t| is_named(t, &copy_id)) {
+            let mut mips = Vec::with_capacity(tex.mips.len());
+            let mut ok = true;
+            for (level, mip) in tex.mips.iter().enumerate() {
+                let (w, h) = mip_dims(tex.width, tex.height, level as u32);
+                let Ok(mut dec) = decode_rgba(mip, w as usize, h as usize, tex.dxgi_format) else {
+                    ok = false;
+                    break;
+                };
+                for px in dec.data.chunks_exact_mut(4) {
+                    let a = u16::from(px[3]);
+                    for c in &mut px[..3] {
+                        *c = ((u16::from(*c) * a + 127) / 255) as u8;
+                    }
+                    px[3] = 255;
+                }
+                mips.push(dec.data);
+            }
+            if !ok || mips.is_empty() {
+                continue;
+            }
+            let srgb = info(tex.dxgi_format).is_ok_and(|f| f.srgb);
+            let mut copy = named_copy(tex.clone(), model, &copy_id);
+            copy.dxgi_format = if srgb { RGBA8_UNORM_SRGB } else { RGBA8_UNORM };
+            copy.mips = mips.into();
+            textures.push(copy);
+        }
+        rename(reference, &copy_id);
+        built.insert(low, copy_id.clone());
+        report.add(
+            "approximation",
+            "materials",
+            format!("Premultiplied transparent RGB on emissive texture {name} -> {copy_id}"),
+        );
+    }
+}
+
 /// Position of the picture among the textures of a material.
 fn picture_slot(record: &ShaderRecord, names: &HashMap<u32, String>) -> Option<usize> {
     let is_picture = |hash| names.get(&hash).is_some_and(|n: &String| n.eq_ignore_ascii_case("DiffuseTex"));
@@ -624,5 +710,20 @@ mod tests {
         let bgra = multiplied(&picture("lamp", 87, [10, 20, 200, 9].repeat(16)), [1., 0.5, 0.]).unwrap();
         assert_eq!(bgra.mips[0][..4], [0, 10, 200, 9]);
         assert!(multiplied(&picture("mask", 65, vec![255; 16]), [1., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn emissive_alpha_background_is_premultiplied_to_black() {
+        let mut s = shader("display_number", [1., 1., 1., 1.]);
+        s.name = Some("vehicle_lightsemissive".into());
+        let mut pixels = [255, 255, 255, 0].repeat(12);
+        pixels.extend([0, 161, 213, 255].repeat(4));
+        let mut textures = vec![picture("display_number", 87, pixels)];
+        let mut shaders = [s];
+        premultiply_emissive_alpha(&mut shaders, &mut textures, "bus", &mut ConversionReport::default());
+        assert_eq!(picture_of(&shaders[0]), "display_number_rvc_opaque");
+        assert_eq!(textures.len(), 2);
+        assert_eq!(&textures[1].mips[0][..4], &[0, 0, 0, 255]);
+        assert_eq!(&textures[1].mips[0][48..52], &[213, 161, 0, 255]);
     }
 }

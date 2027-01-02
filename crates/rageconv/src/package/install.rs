@@ -418,6 +418,8 @@ fn generate(
             } else if fixed {
                 report["records"][n]["roof"] = json!("fixed");
             }
+        }
+        if car || layouts[t].group == "motorbikes" {
             if let Some(axles) = wheels::from_manifest(&ini)? {
                 wheels::fit_axles(&mut d, n, axles, None)?;
                 report["records"][n]["wheel_axles"] = json!(axles);
@@ -877,6 +879,25 @@ fn stage_paint(src: &Path, temp: &Path, paint: PaintChoice, moves: &mut Vec<(Pat
     Ok(())
 }
 
+fn stage_lights(
+    src: &Path,
+    temp: &Path,
+    lights: &rageconv::convert::light_overrides::LightOverridesFile,
+    moves: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
+    let file = src.join(rageconv::convert::light_overrides::FILE);
+    if file.try_exists()? {
+        plain(&file)?;
+        moves.push((file.clone(), temp.join("prior-lights")));
+    }
+    if !lights.is_empty() {
+        let staged = temp.join("new-lights");
+        fs::write(&staged, serde_json::to_vec(lights)?)?;
+        moves.push((staged, file));
+    }
+    Ok(())
+}
+
 /// Conversion that is ready to install, inside of a vehicle's cache folder.
 const READY: &str = "rust-ready";
 
@@ -986,6 +1007,7 @@ fn prepare(
     mod_edits: Option<&mods::Selection>,
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
+    lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
 ) -> Result<PathBuf> {
     plain(src)?;
     let saved = tuning::load(src)?;
@@ -1000,6 +1022,9 @@ fn prepare(
     let active_wheels = wheel_edit.unwrap_or(saved_wheels);
     let prior_paint = saved_paint(src)?;
     let colours = paint.unwrap_or(prior_paint);
+    let saved_lights = rageconv::convert::light_overrides::LightOverridesFile::load(src)
+        .map_err(|e| format!("{name}: {e}"))?;
+    let active_lights = lights_edit.or(saved_lights.as_ref());
     let auto_wrap = livery::automatic(root, selected_mods);
     let key = stamp_with(src, tune, active, id, selected_mods, active_wheels, colours, auto_wrap)?;
     let temp;
@@ -1014,8 +1039,12 @@ fn prepare(
             (temp.path(), Some(ready))
         }
     };
-    let customized = customized(src, tune, active, id, selected_mods, active_wheels, colours);
-    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized, auto_wrap)?;
+    let customized = customized(src, tune, active, id, selected_mods, active_wheels, colours)
+        || active_lights.is_some_and(|l| !l.is_empty());
+    let folder = vehicle::build(vi, src, name, work, layouts, tune, active, selected_mods, active_wheels, colours, customized, auto_wrap, active_lights)?;
+    if name == time_machine::MODEL && src.join(time_machine::PACK).try_exists()? {
+        fs::write(folder.join(time_machine::PACK), time_machine::read_pack(&src.join(time_machine::PACK))?)?;
+    }
     native_audio::prepare(src, &folder)?;
     if *id != Identifier::default() {
         fs::write(folder.join(identifier::PACKAGE), serde_json::to_vec(id)?)?;
@@ -1115,6 +1144,7 @@ pub fn change(
     mod_edits: Option<&mods::Selection>,
     wheel_edit: Option<wheels::Wheels>,
     paint: Option<PaintChoice>,
+    lights_edit: Option<&rageconv::convert::light_overrides::LightOverridesFile>,
     force: bool,
 ) -> Result<()> {
     let base = imported_base(name)?;
@@ -1148,8 +1178,8 @@ pub fn change(
             }
         }
         dir(&cache)?;
-        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some();
-        prepare(root, vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+        let changed = edits.is_some() || design.is_some() || identifier.is_some() || mod_edits.is_some() || wheel_edit.is_some() || paint.is_some() || lights_edit.is_some();
+        prepare(root, vi, &src, name, Output::Cache { path: &cache, force: changed || force }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
         if changed {
             let temp = tempfile::tempdir_in(app)?;
             let mut moves = vec![];
@@ -1170,6 +1200,9 @@ pub fn change(
             }
             if let Some(paint) = paint {
                 stage_paint(&src, temp.path(), paint, &mut moves)?;
+            }
+            if let Some(lights) = lights_edit {
+                stage_lights(&src, temp.path(), lights, &mut moves)?;
             }
             publish(&moves)?;
         }
@@ -1264,7 +1297,7 @@ pub fn change(
             }
             plain(library)?;
             dir(&cache)?;
-            let ready = prepare(root, vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint)?;
+            let ready = prepare(root, vi, &src, name, Output::Cache { path: &cache, force: rebuild }, layouts, edits, design, identifier, mod_edits, wheel_edit, paint, lights_edit)?;
             if let Some(tune) = edits {
                 stage_tune(&src, trash.path(), tune, &mut moves)?;
             }
@@ -1282,6 +1315,9 @@ pub fn change(
             }
             if let Some(paint) = paint {
                 stage_paint(&src, trash.path(), paint, &mut moves)?;
+            }
+            if let Some(lights) = lights_edit {
+                stage_lights(&src, trash.path(), lights, &mut moves)?;
             }
             let dst = stage.join("vehicle");
             stage_package(&ready, replacing.then_some(old.as_path()), &active, &dst)?;
@@ -1421,7 +1457,7 @@ pub fn reconvert(
     if !has_source(&src, base) {
         return Err(REIMPORT.into());
     }
-    let incoming = prepare(root, vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None)?;
+    let incoming = prepare(root, vi, &src, name, Output::Rebuild(&work), layouts, None, None, None, None, None, None, None)?;
     verify_rebuilt(&active, &incoming, name, layouts)
 }
 

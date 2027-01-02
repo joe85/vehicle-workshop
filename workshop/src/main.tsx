@@ -25,7 +25,7 @@ type PackageBuild = {status:"unknown"} | {status:"older"|"current"|"newer";versi
 type Vehicle = {name:string; imported_at:number; installed_at?:number; files:string[]; missing:string[]; image:string|null; folder:string; installed:boolean; package:boolean; build?:PackageBuild; source?:string; sourceReady?:boolean; usePackageGallery?:boolean; dimensions?:{kind:"aircraft"|"bike"|"boat";metres:[number,number,number]}|null}
 type PluginState = "missing"|"installed"|"different"
 type Gameconfig = {status:"missing"|"unreadable"|"browser"}|{status:"override";pool:number}
-type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; bogdy:boolean; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
+type Dashboard = {gameconfig:Gameconfig; current_limit:number; vehicle_limit:number; expanded_limit:number; limit_warning:string; browser:PluginState; vtol:PluginState; runner:string|null; bogdy:boolean; vise_version:string|null; manual:boolean; launcher:string|null; root:string; library:string; shared_textures:string; shared_texture_files:number; online:boolean; cars:Vehicle[]; packaging:boolean; previews:boolean}
 type Page = "Import vehicle"|"Installed vehicles"|"All Vehicles"|"Wheels"|"Stock Vehicles"|"Settings"|"Queue"
 type VehicleList = "imports"|"installed"|"all"
 type QueueItem = {name:string;kind:"Preview"|"Preparation"|VehicleJob<Changes>["kind"];running:boolean}
@@ -616,9 +616,9 @@ function Workshop(){
     const {name}=car
     const plateChanged=!!(changes?.plate||changes?.restorePlates)
     const modsChanged=!!(changes?.mods||changes?.wheels)
-    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged?"Handling and design":"Handling"):
-      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint?"Apply mods":
-      changes.identifier||changes.paint||modsChanged?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
+    const kind=!changes?"Install":changes.tune?(plateChanged||changes.identifier||changes.paint||modsChanged||changes.lights?"Handling and design":"Handling"):
+      modsChanged&&!plateChanged&&!changes.identifier&&!changes.paint&&!changes.lights?"Apply mods":
+      changes.identifier||changes.paint||modsChanged||changes.lights?"Apply design":changes.restorePlates?"Restore plates":"Apply plate"
     const reserved=packages.items.filter(j=>j.kind==="Install"&&!installed.some(c=>c.name===j.name))
     if(kind==="Install"&&installed.length+reserved.length>=vehicle_limit){
       if(installed.length>=vehicle_limit)setLimitReason("blocked")
@@ -1078,6 +1078,14 @@ function Workshop(){
         {collection&&<p role="status">{collection}</p>}
       </article>}
       <article><h3>{t("settings.library.title")}</h3><p>{t("settings.library.description")}</p><code>{data?.library}</code></article>
+      <article><h3>{t("settings.sharedTextures.title")}</h3><p>{t("settings.sharedTextures.description")}</p>
+        <p><small>{(data?.shared_texture_files??0)>0?t("settings.sharedTextures.count", { count: data?.shared_texture_files??0 }):t("settings.sharedTextures.empty")}</small></p>
+        <code>{data?.shared_textures}</code>
+        <button className="outline" disabled={exclusive} onClick={()=>run(t("settings.sharedTextures.opening"),async()=>{
+          await invoke<string>("open_shared_textures")
+          await refresh()
+          setSuccess(t("settings.sharedTextures.openedPrompt"))
+        })}><FolderOpen size={18}/>{t("settings.sharedTextures.open")}</button></article>
       <article><details><summary>{t("settings.notices.summary")}</summary><pre style={{whiteSpace:"pre-wrap"}}>{pictureNotices}</pre></details></article>
     </>:<>
     {page==="Import vehicle"&&<section className="hero">
