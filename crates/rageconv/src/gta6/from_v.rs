@@ -1015,6 +1015,16 @@ pub(crate) fn prepare_level(
             bone.name.clone_from(&sk5.bones[place].name);
         }
     }
+    let (rim, wheel_bind) = match rim {
+        Some(rim) => match rim.align(&mut sk5.bones, report) {
+            Ok(bind) => (Some(rim), bind),
+            Err(reason) => {
+                report.add("approximation", SUB, format!("Skipped tilted steering grip: {reason}"));
+                (None, None)
+            }
+        },
+        None => (None, None),
+    };
     let mut tsk = translate_skeleton(&sk5, limits, Some(&mut *report))?;
     tsk.bone_remap = places.iter().map(|&place| tsk.bone_remap[place]).collect();
     if let Some(plan) = o.aircraft_entries {
@@ -1100,7 +1110,7 @@ pub(crate) fn prepare_level(
     };
     let mut finishes = Vec::new();
     let (mut shaders, mut lods, sel) = translate_drawable(
-        rsc, source.name.as_deref(), d5, &stage, &reg, o, report, &mut finishes,
+        rsc, source.name.as_deref(), d5, &stage, &reg, o, report, &mut finishes, wheel_bind.as_ref(),
     )?;
     if o.prune_shaders {
         let mut used: Vec<i64> = lods.iter().flatten().flat_map(|l| &l.models).flat_map(|m| &m.geometries).map(|g| g.shader_index).collect();
@@ -1685,7 +1695,7 @@ pub fn materials_and_geometry(
     report: &mut ConversionReport,
     finishes: &mut Vec<Texture>,
 ) -> Result<(Vec<Shader>, Vec<Option<Lod>>, Vec<usize>), String> {
-    translate_drawable(&g5.rsc, g5.fragment.name.as_deref(), src_drawable, skel, reg, o, report, finishes)
+    translate_drawable(&g5.rsc, g5.fragment.name.as_deref(), src_drawable, skel, reg, o, report, finishes, None)
 }
 
 // GTA V can attach a rigid model by index alone. VI body models are emitted
@@ -1693,6 +1703,7 @@ pub fn materials_and_geometry(
 // skinned wheel. Explicit vertex assignments always take precedence.
 fn bind_rigid_steering(
     source: i64, panels: &mut [Geometry], bones: &[crate::ir::Bone], remap: &[i64],
+    original: Option<&crate::skeleton::la::M4>,
 ) -> Result<bool, String> {
     let Some(wheel) = remap.get(source as usize).and_then(|&i| bones.get(i as usize)) else {
         return Ok(false);
@@ -1702,10 +1713,15 @@ fn bind_rigid_steering(
     }) {
         return Ok(false);
     }
-    // Undo the exact inverse bind that the target skin will apply. Some
-    // source files store mesh offsets relative to a different rest frame.
-    let inverse = wheel.inverse_bind.as_ref().ok_or("missing steering wheel inverse bind")?;
-    let bind = crate::skeleton::la::try_inv4(&crate::skeleton::vi_skeleton::m4_of_nd(inverse))?;
+    // Bake the original bind, before any tilt correction. Using the new
+    // frame here would move rigid wheels relative to the dashboard.
+    let bind = match original {
+        Some(bind) => *bind,
+        None => {
+            let inverse = wheel.inverse_bind.as_ref().ok_or("missing steering wheel inverse bind")?;
+            crate::skeleton::la::try_inv4(&crate::skeleton::vi_skeleton::m4_of_nd(inverse))?
+        }
+    };
     for g in panels {
         crate::convert::mods::place_geometry(g, &bind, Some(source));
     }
@@ -1721,6 +1737,7 @@ fn translate_drawable(
     o: &PrepareOptions,
     report: &mut ConversionReport,
     finishes: &mut Vec<Texture>,
+    wheel_bind: Option<&crate::skeleton::la::M4>,
 ) -> Result<(Vec<Shader>, Vec<Option<Lod>>, Vec<usize>), String> {
     let bones = &skel.bones;
     let remap = &skel.remap;
@@ -2580,7 +2597,7 @@ fn translate_drawable(
         for m in &l.models {
             let mut geos = vec![];
             let mut panels: Vec<Geometry> = m.geometries.clone();
-            let skinned = m.skinned || bind_rigid_steering(m.bone_index, &mut panels, bones, remap)?;
+            let skinned = m.skinned || bind_rigid_steering(m.bone_index, &mut panels, bones, remap, wheel_bind)?;
             panels.extend(door_returns(&m.geometries, d5, report)?);
             panels.extend(dash_backs(&m.geometries, d5, report)?);
             let lenses = SplitLenses::new(&panels, v5_bones, &shaders)?;
@@ -3068,10 +3085,15 @@ mod tests {
         v.positions = NdArray::from_f32(vec![1, 3], &[0.1, 0., 0.]);
         v.normals = Some(NdArray::from_f32(vec![1, 3], &[0., 1., 0.]));
         v.uvs.push(Some(NdArray::from_f32(vec![1, 2], &[0.25, 0.75])));
-        assert!(!bind_rigid_steering(0, &mut panels, &bones, &remap).unwrap());
-        assert!(bind_rigid_steering(2, &mut panels, &bones, &remap).unwrap());
+        let mut corrected = panels.clone();
+        let mut original = bind;
+        original[1][3] += 0.1;
+        assert!(bind_rigid_steering(2, &mut corrected, &bones, &remap, Some(&original)).unwrap());
+        assert_eq!(corrected[0].vertices.positions.to_f32(), [-0.2, 0.3, 0.5]);
+        assert!(!bind_rigid_steering(0, &mut panels, &bones, &remap, None).unwrap());
+        assert!(bind_rigid_steering(2, &mut panels, &bones, &remap, None).unwrap());
         // A second pass over already weighted geometry must not bake the transform again.
-        assert!(!bind_rigid_steering(2, &mut panels, &bones, &remap).unwrap());
+        assert!(!bind_rigid_steering(2, &mut panels, &bones, &remap, None).unwrap());
         let g = &panels[0];
         assert_eq!(g.shader_index, 4);
         assert_eq!(g.bone_palette.as_deref(), Some(&[2i64][..]));

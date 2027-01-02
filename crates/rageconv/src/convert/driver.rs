@@ -85,6 +85,8 @@ pub(crate) struct Rim {
     pub depth: f32,
     pub radius: f32,
     pub half_width: f32,
+    /// Rotation about the wheel's lateral axis needed to align its shaft.
+    rake: f64,
 }
 
 impl Rim {
@@ -144,19 +146,24 @@ impl Rim {
     }
 
     fn fit(points: &[[f64; 3]]) -> Option<Self> {
+        Self::fit_frame(points, 0.)
+    }
+
+    fn fit_frame(points: &[[f64; 3]], rake: f64) -> Option<Self> {
         if points.len() < 64 || !points.iter().flatten().all(|x| x.is_finite()) {
             return None;
         }
         // Give every part of the rim equal influence, even on a dense hub,
         // a wheel with a flattened bottom or a heavily tessellated logo.
         const N: usize = 12;
-        let mut sectors: [Vec<(f64, f64)>; N] = std::array::from_fn(|_| vec![]);
+        let mut sectors: [Vec<(f64, f64, f64)>; N] = std::array::from_fn(|_| vec![]);
         for &[x, y, z] in points {
             let angle = (z.atan2(x) / std::f64::consts::TAU + 1.).fract();
-            sectors[(angle * N as f64) as usize % N].push((x.hypot(z), y));
+            sectors[(angle * N as f64) as usize % N].push((x.hypot(z), y, z));
         }
         let mut radii = [0.; N];
         let mut depths = [0.; N];
+        let mut heights = [0.; N];
         let mut widths = [0.; N];
         for (i, sector) in sectors.iter_mut().enumerate() {
             sector.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -164,15 +171,13 @@ impl Rim {
             if !(0.12..=0.26).contains(&outer) {
                 return None;
             }
-            let mut ys: Vec<_> = sector
-                .iter()
-                .filter(|(r, _)| *r >= outer * 0.84)
-                .map(|p| p.1)
-                .collect();
-            let n = ys.len();
+            let edge = &sector[sector.partition_point(|p| p.0 < outer * 0.84)..];
+            let n = edge.len();
             if n < 4 {
                 return None;
             }
+            heights[i] = edge.iter().map(|p| p.2).sum::<f64>() / n as f64;
+            let mut ys: Vec<_> = edge.iter().map(|p| p.1).collect();
             ys.sort_unstable_by(f64::total_cmp);
             let (near, far) = (ys[n / 20], ys[n - 1 - n / 20]);
             radii[i] = outer;
@@ -190,15 +195,106 @@ impl Rim {
             || depth.abs() >= radius
             || !(0.006..=0.032).contains(&half)
             || radii.iter().any(|r| (r - radius).abs() > 0.2 * radius)
-            || depths.iter().any(|y| (y - depth).abs() > 0.025)
         {
             return None;
+        }
+        // A tilted rim can be circular even when its authored spin axis is
+        // wrong. Only retry a rejected fit if the whole ring agrees on one
+        // plane. A protruding spoke or a stepped rim must not steer the shaft.
+        if depths.iter().any(|y| (y - depth).abs() > 0.025) {
+            if rake != 0. {
+                return None;
+            }
+            let z = heights.iter().sum::<f64>() / N as f64;
+            let y = depths.iter().sum::<f64>() / N as f64;
+            let slope = (0..N)
+                .map(|i| (heights[i] - z) * (depths[i] - y))
+                .sum::<f64>()
+                / heights.iter().map(|h| (h - z).powi(2)).sum::<f64>();
+            let angle = -slope.atan();
+            if !(0.10..=0.35).contains(&angle.abs())
+                || (0..N).any(|i| (depths[i] - y - slope * (heights[i] - z)).abs() > 0.008)
+            {
+                return None;
+            }
+            let (s, c) = angle.sin_cos();
+            let aligned: Vec<_> = points
+                .iter()
+                .map(|&[x, y, z]| [x, c * y + s * z, c * z - s * y])
+                .collect();
+            return Self::fit_frame(&aligned, angle);
         }
         Some(Self {
             depth: depth as f32,
             radius: radius as f32,
             half_width: half as f32,
+            rake,
         })
+    }
+
+    /// Rotate the derived column and counter-rotate the skin's inverse bind.
+    /// The neutral mesh stays put. A model stored in wheel-local coordinates
+    /// still needs its original bind when converted to skinned vertices.
+    pub(crate) fn align(
+        self,
+        bones: &mut [crate::ir::Bone],
+        report: &mut ConversionReport,
+    ) -> Result<Option<M4>, String> {
+        use crate::skeleton::{
+            derive::set_local,
+            vi_skeleton::{local_affine_parts, m4_of_nd},
+        };
+        if self.rake == 0. {
+            return Ok(None);
+        }
+        let wheel = bones
+            .iter()
+            .position(|b| b.name.eq_ignore_ascii_case("steeringwheel"))
+            .ok_or("Missing steering wheel")?;
+        let column = bones[wheel].parent as usize;
+        if !bones
+            .get(column)
+            .is_some_and(|b| b.name == "steeringcolumn")
+        {
+            return Err("Missing derived steering column".into());
+        }
+        // A coarser detail file can add children after the high-detail
+        // wheel was measured. Rotating their parent would move them too.
+        if bones
+            .iter()
+            .enumerate()
+            .any(|(i, b)| b.parent == wheel as i64 || (b.parent == column as i64 && i != wheel))
+        {
+            return Err("Additional joints on steering assembly".into());
+        }
+        let world = worlds_any(bones)?;
+        let parent = world
+            .get(bones[column].parent as usize)
+            .ok_or("Missing steering column parent")?;
+        let (s, c) = (self.rake * 0.5).sin_cos();
+        let turn = local_affine_parts([s, 0., 0., c], [0.; 3], [1.; 3]);
+        let axis = la::matmul4(&world[wheel], &turn);
+        let (t, q) = local(parent, &axis)?;
+        let inverse = match &bones[wheel].inverse_bind {
+            Some(m) => m4_of_nd(m),
+            None => la::try_inv4(&world[wheel])?,
+        };
+        let original = la::try_inv4(&inverse)?;
+        let skin = la::matmul4(&la::transpose4(&turn), &inverse);
+        let column_inverse = la::try_inv4(&axis)?;
+        set_local(&mut bones[column], t, q);
+        bones[column].inverse_bind = Some(m4_nd(&column_inverse));
+        set_local(&mut bones[wheel], [0.; 3], [0., 0., 0., 1.]);
+        bones[wheel].inverse_bind = Some(m4_nd(&skin));
+        report.add(
+            "approximation",
+            "skeleton",
+            format!(
+                "Aligned steering shaft to rim ({:+.2} degrees)",
+                self.rake.to_degrees()
+            ),
+        );
+        Ok(Some(original))
     }
 }
 
@@ -362,6 +458,58 @@ mod tests {
     }
 
     #[test]
+    fn tilted_grip_follows_the_rim_without_moving_the_rest_mesh() {
+        use crate::skeleton::{derive::plate_tests::bone, vi_skeleton::m4_of_nd};
+        let mut points = vec![];
+        for i in 0..120 {
+            let (z, x) = (std::f64::consts::TAU * (i as f64 + 0.5) / 120.).sin_cos();
+            for side in [-0.016, 0.016] {
+                points.push([0.18 * x, 0.18 * z * 0.2 + side, 0.18 * z]);
+            }
+        }
+        let rim = Rim::fit(&points).unwrap();
+        assert!((rim.rake + 0.2f64.atan()).abs() < 0.005);
+        assert!(rim.depth.abs() < 0.001);
+        let mut bones = cabin(-0.1).skeleton.unwrap().bones;
+        bones[2].name = "steeringcolumn".into();
+        bones.push(bone("steeringwheel", 2, [0.; 3]));
+        let old = worlds_any(&bones).unwrap()[3];
+        let mut inv = la::try_inv4(&old).unwrap();
+        inv[1][3] += 0.012;
+        bones[3].inverse_bind = Some(m4_nd(&inv));
+        let mut shared = bones.clone();
+        shared.push(bone("switch", 3, [0.1, 0., 0.]));
+        assert!(rim
+            .align(&mut shared, &mut ConversionReport::default())
+            .is_err());
+        assert_eq!(worlds_any(&shared).unwrap()[3], old);
+        let rigid = rim
+            .align(&mut bones, &mut ConversionReport::default())
+            .unwrap()
+            .unwrap();
+        let world = worlds_any(&bones).unwrap();
+        let skin = la::matmul4(
+            &world[3],
+            &m4_of_nd(bones[3].inverse_bind.as_ref().unwrap()),
+        );
+        let before = la::matmul4(&old, &inv);
+        let bind = la::try_inv4(&inv).unwrap();
+        assert_eq!(world[2], world[3]);
+        assert!((world[3][2][1] - (-0.25 + rim.rake).sin()).abs() < 1e-6);
+        for row in 0..3 {
+            for col in 0..4 {
+                assert!((skin[row][col] - before[row][col]).abs() < 1e-6);
+                assert!((rigid[row][col] - bind[row][col]).abs() < 1e-6);
+            }
+        }
+        // A single displaced sector is not evidence of a tilted shaft.
+        for p in &mut points[..20] {
+            p[1] += 0.05;
+        }
+        assert!(Rim::fit(&points).is_none());
+    }
+
+    #[test]
     fn grip_plane_uses_the_full_rim_in_shaft_space() {
         let mut d = cabin(-0.1);
         let w = worlds_any(&d.skeleton.as_ref().unwrap().bones).unwrap()[2];
@@ -385,6 +533,7 @@ mod tests {
             "steeringcolumn".into(),
         ));
         let rim = Rim::measure(&d, &plan).unwrap();
+        assert_eq!(rim.rake, 0.);
         assert!((rim.depth + 0.12).abs() < 1e-6);
         assert!((rim.radius - 0.18).abs() < 1e-6);
         assert!((rim.half_width - 0.015).abs() < 1e-6);
